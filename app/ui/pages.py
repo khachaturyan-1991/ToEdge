@@ -189,8 +189,7 @@ def vendor_config_page(slug: str):
             # Open a new section card when the section name changes
             if section != current_section:
                 if current_section is not None:
-                    # close previous nicegui context (handled by with-block)
-                    pass
+                    section_container.__exit__(None, None, None)
                 current_section = section
                 section_container = ui.element("div").classes("config-section")
                 section_container.__enter__()
@@ -207,57 +206,37 @@ def vendor_config_page(slug: str):
             label = field["label"]
             help_text = field.get("help", "")
 
-            if ftype == "text":
-                display_value = (
-                    str(current_value) if current_value is not None else ""
-                )
-                inp = ui.input(
-                    label=label,
-                    value=display_value,
-                    placeholder=help_text,
-                ).props("outlined dense").classes("w-full").style(
-                    "margin-bottom:14px;"
-                )
-                inp.on(
-                    "update:model-value",
-                    lambda e, k=key: _autosave(k, e.args),
-                )
-                if help_text:
-                    ui.label(help_text).style(
-                        "font-size:0.75rem; color:var(--text-muted); "
-                        "margin-top:-10px; margin-bottom:12px;"
-                    )
+            input_id = f"config-{key.replace('.', '-')}"
+            with ui.element("div").classes("config-field"):
+                with ui.element("label").props(f'for="{input_id}"').classes(
+                    "config-field-label"
+                ):
+                    ui.label(label)
+                with ui.element("div").classes("config-field-control"):
+                    if ftype == "text":
+                        display_value = (
+                            str(current_value) if current_value is not None else ""
+                        )
+                        control = ui.input(value=display_value)
+                    elif ftype == "number":
+                        control = ui.number(value=current_value or 0)
+                    elif ftype == "select":
+                        control = ui.select(
+                            options=field.get("options", []),
+                            value=current_value,
+                        )
+                    else:
+                        continue
 
-            elif ftype == "number":
-                inp = ui.number(
-                    label=label,
-                    value=current_value or 0,
-                ).props("outlined dense").classes("w-full").style(
-                    "margin-bottom:14px;"
-                )
-                inp.on(
-                    "update:model-value",
-                    lambda e, k=key: _autosave(k, e.args),
-                )
-
-            elif ftype == "select":
-                options = field.get("options", [])
-                sel = ui.select(
-                    label=label,
-                    options=options,
-                    value=current_value,
-                ).props("outlined dense").classes("w-full").style(
-                    "margin-bottom:14px;"
-                )
-                sel.on(
-                    "update:model-value",
-                    lambda e, k=key: _autosave(k, e.args),
-                )
-                if help_text:
-                    ui.label(help_text).style(
-                        "font-size:0.75rem; color:var(--text-muted); "
-                        "margin-top:-10px; margin-bottom:12px;"
+                    control.props(
+                        f'outlined dense input-id="{input_id}"'
+                    ).classes("w-full")
+                    control.on(
+                        "update:model-value",
+                        lambda e, k=key: _autosave(k, e.args),
                     )
+                    if help_text:
+                        ui.label(help_text).classes("config-field-help")
 
         # close the last section context
         if current_section is not None:

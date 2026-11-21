@@ -208,6 +208,44 @@ body {
     color: var(--accent);
 }
 
+.config-field {
+    display: grid;
+    grid-template-columns: 190px minmax(0, 1fr);
+    align-items: start;
+    gap: 16px;
+    margin-bottom: 18px;
+}
+
+.config-field-label {
+    padding-top: 10px;
+    font-size: 0.85rem;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--text-primary);
+}
+
+.config-field-control {
+    min-width: 0;
+}
+
+.config-field-help {
+    margin-top: 5px;
+    font-size: 0.75rem;
+    line-height: 1.5;
+    color: var(--text-secondary);
+}
+
+@media (max-width: 600px) {
+    .config-field {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 6px;
+    }
+
+    .config-field-label {
+        padding-top: 0;
+    }
+}
+
 /* ── Status pill ───────────────────────────────────────────── */
 .save-indicator {
     display: inline-flex;
