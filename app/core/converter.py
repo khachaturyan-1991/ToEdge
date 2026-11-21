@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from app.core.config import save_config
 from app.core.docker_runner import DockerRunner
+from app.core.model_inputs import inspect_inputs, config_with_inputs, local_model_path
 
 _EXPORT_LOCK = Lock()
 
@@ -32,6 +33,11 @@ class ConversionJob:
             if not str(self.config.get('model', {}).get('path', '')).strip():
                 raise ValueError('Enter a model path before exporting.')
             root = adapter.active_config_path.parent
+            inputs = inspect_inputs(local_model_path(root, self.config['model']['path']))
+            error = adapter.input_error(inputs)
+            if error:
+                raise ValueError(error)
+            self.config = config_with_inputs(self.config, self.config['model']['path'], inputs)
             job_dir = root / 'output' / '.jobs' / uuid4().hex
             job_dir.mkdir(parents=True)
             snapshot = job_dir / 'config.yaml'

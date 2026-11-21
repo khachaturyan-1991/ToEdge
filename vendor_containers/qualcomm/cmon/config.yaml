@@ -1,5 +1,13 @@
 model:
-  path: models/yolov8n.onnx
+  path: models/516e0a59def64114b16b45fbcfe78589/yolov8n.onnx
+  inputs:
+  - name: images
+    shape:
+    - 1
+    - 3
+    - 640
+    - 640
+    dtype: float32
 calibration:
   directory: calibration/
   input_shape:

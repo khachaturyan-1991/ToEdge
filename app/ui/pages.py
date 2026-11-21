@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from uuid import uuid4
 
 from nicegui import app, ui, run
 
 from app.core.config import load_config, save_config
 from app.core.converter import ConversionJob
+from app.core.model_inputs import inspect_inputs, config_with_inputs, local_model_path
 from app.vendors.qualcomm import QualcommAdapter
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -166,6 +168,78 @@ def vendor_config_page(slug: str):
         )
 
         export_job = None
+        model_error = 'Inspecting model inputs…'
+        model_revision = 0
+
+        @ui.refreshable
+        def model_details():
+            ui.label('Model inputs').classes('text-lg font-medium')
+            ui.input('Model file', value=config.get('model', {}).get('path', '')).props('readonly outlined').classes('w-full')
+            for tensor in config.get('model', {}).get('inputs', []):
+                with ui.row().classes('w-full'):
+                    for label, value in [('Input name', tensor['name']), ('Shape', json.dumps(tensor['shape'])), ('Data type', tensor['dtype'])]:
+                        with ui.column().classes('gap-1 flex-1'):
+                            ui.label(label)
+                            ui.input(value=str(value)).props('readonly outlined').classes('w-full')
+            if model_error:
+                ui.label(model_error).classes('text-negative').props('role=alert')
+
+        def apply_inspection(model_path, inputs):
+            nonlocal model_error
+            updated = config_with_inputs(config, model_path, inputs)
+            save_config(updated, config_path)
+            config.clear()
+            config.update(updated)
+            model_error = adapter.input_error(inputs)
+            save_label.set_text('● All changes saved')
+            model_details.refresh()
+            export_button.set_enabled(model_error is None)
+
+        async def upload_model(event):
+            nonlocal model_error, model_revision
+            model_revision += 1
+            revision = model_revision
+            export_button.disable()
+            uploader.disable()
+            model_error = 'Inspecting uploaded model…'
+            model_details.refresh()
+            try:
+                if Path(event.file.name).suffix.lower() != '.onnx':
+                    raise ValueError('Please upload an .onnx model.')
+                relative = Path('models') / uuid4().hex / Path(event.file.name.replace('\\', '/')).name
+                destination = adapter.active_config_path.parent / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                await event.file.save(destination)
+                inputs = await run.io_bound(inspect_inputs, destination)
+                if revision == model_revision:
+                    apply_inspection(relative.as_posix(), inputs)
+            except Exception as exc:
+                model_error = f'Model upload failed: {exc}'
+                model_details.refresh()
+                export_button.disable()
+            finally:
+                uploader.enable()
+
+        uploader = ui.upload(label='Upload ONNX model', auto_upload=True, on_upload=upload_model).props('accept=.onnx').classes('w-full')
+        model_details()
+
+        async def inspect_current_model():
+            nonlocal model_error
+            revision = model_revision
+            try:
+                value = config.get('model', {}).get('path', '')
+                if not value:
+                    raise ValueError('Upload an ONNX model before exporting.')
+                inputs = await run.io_bound(inspect_inputs, local_model_path(adapter.active_config_path.parent, value))
+                if revision == model_revision:
+                    apply_inspection(value, inputs)
+            except Exception as exc:
+                if revision == model_revision:
+                    model_error = f'Model inspection failed: {exc}'
+                    model_details.refresh()
+                    export_button.disable()
+
+        ui.timer(0.1, inspect_current_model, once=True)
 
         def refresh_export():
             if export_job is not None:
@@ -173,7 +247,11 @@ def vendor_config_page(slug: str):
 
         async def export_model():
             nonlocal export_job
+            if model_error:
+                export_status.set_text(model_error)
+                return
             export_button.disable()
+            uploader.disable()
             export_status.set_text('Exporting…')
             export_job = ConversionJob(slug, config)
             export_log.set_value('')
@@ -187,10 +265,12 @@ def vendor_config_page(slug: str):
             except Exception as exc:
                 export_status.set_text(f'Export failed: {exc}')
             finally:
-                export_button.enable()
+                export_button.set_enabled(model_error is None)
+                uploader.enable()
 
         with ui.row().classes('items-center w-full'):
             export_button = ui.button('Export', icon='play_arrow', on_click=export_model)
+            export_button.disable()
             export_status = ui.label('Ready to export').classes('text-sm')
         ui.label('Exports QNN .cpp and .bin files. Paths must be visible inside the conversion container.').classes('text-sm')
         with ui.expansion('Export log', icon='terminal').classes('w-full'):

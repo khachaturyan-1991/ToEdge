@@ -30,38 +30,12 @@ class QualcommAdapter(VendorAdapter):
     @property
     def config_fields(self) -> list[dict]:
         return [
-            # ── Model ──
-            {
-                "key": "model.path",
-                "label": "Model Path",
-                "type": "text",
-                "help": "Relative or absolute path to the ONNX model file.",
-                "section": "Model",
-                "icon": "smart_toy",
-            },
             # ── Calibration ──
             {
                 "key": "calibration.directory",
                 "label": "Calibration Directory",
                 "type": "text",
                 "help": "Directory containing preprocessed .npy calibration tensors.",
-                "section": "Calibration",
-                "icon": "tune",
-            },
-            {
-                "key": "calibration.input_shape",
-                "label": "Input Shape",
-                "type": "text",
-                "help": "Model input tensor shape, e.g. [1, 3, 640, 640].",
-                "section": "Calibration",
-                "icon": "tune",
-            },
-            {
-                "key": "calibration.dtype",
-                "label": "Data Type",
-                "type": "select",
-                "options": ["float32", "float16"],
-                "help": "Calibration data precision.",
                 "section": "Calibration",
                 "icon": "tune",
             },
@@ -123,3 +97,17 @@ class QualcommAdapter(VendorAdapter):
 
     def docker_command(self, config_path: Path) -> list[str]:
         return ["python", "/workspace/cmon/app/convert.py", "--config", str(config_path)]
+
+    def input_error(self, inputs: list[dict]) -> str | None:
+        from app.core.model_inputs import static_input_error
+        error = static_input_error(inputs)
+        if error:
+            return error
+        if len(inputs) != 1:
+            return ('This model has multiple inputs. All input metadata has been saved, but the existing '
+                    'Qualcomm calibration scripts support only one input. Export is disabled.')
+        if not inputs[0]['shape']:
+            return 'The existing Qualcomm calibration script does not support scalar inputs.'
+        if inputs[0]['dtype'] not in ('float32', 'float16'):
+            return f"The existing Qualcomm calibration script does not support {inputs[0]['dtype']} inputs."
+        return None
