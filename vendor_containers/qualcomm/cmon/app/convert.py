@@ -55,6 +55,7 @@ def main():
     run([
         sys.executable,
         str(ROOT / "app" / "2raw.py"),
+        "--config", str(config_path),
     ])
 
     input_list = output_dir / "input_list.txt"
@@ -83,6 +84,10 @@ def main():
     ]
 
     run(command)
+
+    for artifact in (output_cpp, output_cpp.with_suffix(".bin")):
+        if not artifact.is_file():
+            raise FileNotFoundError(f"Expected export artifact not found: {artifact}")
 
     print("\nConversion completed.")
     print(f"QNN model: {output_cpp}")

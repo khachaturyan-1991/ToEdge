@@ -1,7 +1,7 @@
 model:
-  path: ''
+  path: models/yolov8n.onnx
 calibration:
-  directory: ''
+  directory: calibration/
   input_shape:
   - 1
   - 3
