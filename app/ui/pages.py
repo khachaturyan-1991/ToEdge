@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from nicegui import app, ui
+from nicegui import app, ui, run
 
 from app.core.config import load_config, save_config
+from app.core.converter import ConversionJob
 from app.vendors.qualcomm import QualcommAdapter
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -163,6 +164,38 @@ def vendor_config_page(slug: str):
         save_label = ui.label("● All changes saved").classes(
             "save-indicator saved"
         )
+
+        export_job = None
+
+        def refresh_export():
+            if export_job is not None:
+                export_log.set_value(''.join(list(export_job.logs)))
+
+        async def export_model():
+            nonlocal export_job
+            export_button.disable()
+            export_status.set_text('Exporting…')
+            export_job = ConversionJob(slug, config)
+            export_log.set_value('')
+            try:
+                await run.io_bound(export_job.start, adapter)
+                refresh_export()
+                if export_job.status == 'completed':
+                    export_status.set_text('Export completed. Files are in the configured output directory.')
+                else:
+                    export_status.set_text(export_job.error or 'Export failed.')
+            except Exception as exc:
+                export_status.set_text(f'Export failed: {exc}')
+            finally:
+                export_button.enable()
+
+        with ui.row().classes('items-center w-full'):
+            export_button = ui.button('Export', icon='play_arrow', on_click=export_model)
+            export_status = ui.label('Ready to export').classes('text-sm')
+        ui.label('Exports QNN .cpp and .bin files. Paths must be visible inside the conversion container.').classes('text-sm')
+        with ui.expansion('Export log', icon='terminal').classes('w-full'):
+            export_log = ui.textarea().props('readonly outlined').classes('w-full')
+        ui.timer(0.5, refresh_export)
 
         # ── Auto-save callback ──
         def _autosave(key: str, value, label_ref=save_label):

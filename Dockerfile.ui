@@ -11,8 +11,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app/ ./app/
 COPY config_templates/ ./config_templates/
 
-# Ensure vendor_containers/cmon exists (config.yaml is bind-mounted at runtime)
-RUN mkdir -p vendor_containers/cmon
+# Ensure vendor_containers/qualcomm/cmon exists (cmon is bind-mounted at runtime)
+RUN mkdir -p vendor_containers/qualcomm/cmon
 
 EXPOSE 8080
 

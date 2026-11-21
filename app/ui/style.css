@@ -228,6 +228,20 @@ body {
     min-width: 0;
 }
 
+.config-field-control .q-field__native,
+.config-field-control .q-field__input {
+    text-align: center;
+}
+
+.config-field-control .q-select .q-field__native {
+    justify-content: center;
+}
+
+.config-field-control input.q-field__native {
+    padding-left: 12px;
+    padding-right: 12px;
+}
+
 .config-field-help {
     margin-top: 5px;
     font-size: 0.75rem;

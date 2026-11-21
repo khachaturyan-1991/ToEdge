@@ -25,7 +25,7 @@ class QualcommAdapter(VendorAdapter):
     @property
     def active_config_path(self) -> Path:
         """Path to the live config consumed by the conversion container."""
-        return PROJECT_ROOT / "vendor_containers" / "cmon" / "config.yaml"
+        return PROJECT_ROOT / "vendor_containers" / "qualcomm" / "cmon" / "config.yaml"
 
     @property
     def config_fields(self) -> list[dict]:
@@ -44,7 +44,7 @@ class QualcommAdapter(VendorAdapter):
                 "key": "calibration.directory",
                 "label": "Calibration Directory",
                 "type": "text",
-                "help": "Directory containing calibration images.",
+                "help": "Directory containing preprocessed .npy calibration tensors.",
                 "section": "Calibration",
                 "icon": "tune",
             },
@@ -113,13 +113,13 @@ class QualcommAdapter(VendorAdapter):
         ]
 
     def docker_image(self) -> str:
-        return "toedge-qualcomm:latest"
+        return "qairt-local:2.45"
 
     def docker_volumes(self, job_dir: Path) -> dict:
-        cmon = PROJECT_ROOT / "vendor_containers" / "cmon"
+        cmon = PROJECT_ROOT / "vendor_containers" / "qualcomm" / "cmon"
         return {
             str(cmon): {"bind": "/workspace/cmon", "mode": "rw"},
         }
 
     def docker_command(self, config_path: Path) -> list[str]:
-        return ["python", "app/convert.py", "--config", str(config_path)]
+        return ["python", "/workspace/cmon/app/convert.py", "--config", str(config_path)]

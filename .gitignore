@@ -1,7 +1,7 @@
 jobs/
-vendor_containers/cmon/models/
-vendor_containers/cmon/calibration/
-vendor_containers/cmon/output/
+vendor_containers/qualcomm/cmon/models/
+vendor_containers/qualcomm/cmon/calibration/
+vendor_containers/qualcomm/cmon/output/
 __pycache__/
 *.pyc
 *.pyo
