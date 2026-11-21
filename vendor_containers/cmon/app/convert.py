@@ -1,0 +1,93 @@
+
+#!/usr/bin/env python3
+"""Local ONNX-to-QNN conversion using Qualcomm QAIRT."""
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def resolve_path(value):
+    """Resolve paths relative to the cmon directory."""
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else ROOT / path
+
+
+def run(command):
+    print("\n$ " + " ".join(map(str, command)), flush=True)
+    subprocess.run(command, cwd=ROOT, check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--config",
+        default="config.yaml",
+        help="Path to YAML configuration",
+    )
+    args = parser.parse_args()
+
+    config_path = resolve_path(args.config)
+
+    with config_path.open(encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+
+    model = resolve_path(cfg["model"]["path"])
+    output_dir = resolve_path(cfg["output"]["directory"])
+    output_name = cfg["output"]["name"]
+
+    quant = cfg["quantization"]
+
+    if not model.is_file():
+        raise FileNotFoundError(f"Model not found: {model}")
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    # Step 1: Prepare calibration tensors
+    print("Preparing calibration data...")
+
+    run([
+        sys.executable,
+        str(ROOT / "app" / "2raw.py"),
+    ])
+
+    input_list = output_dir / "input_list.txt"
+
+    if not input_list.is_file():
+        raise FileNotFoundError(
+            f"Calibration input list not found: {input_list}"
+        )
+
+    # Step 2: Convert and quantize ONNX model
+    print("Converting ONNX to QNN INT8...")
+
+    output_cpp = output_dir / f"{output_name}.cpp"
+
+    command = [
+        "qnn-onnx-converter",
+        "--input_network", str(model),
+        "--input_list", str(input_list),
+        "--weights_bitwidth",
+        str(quant["weights_bitwidth"]),
+        "--act_bitwidth",
+        str(quant["act_bitwidth"]),
+        "--float_bitwidth",
+        str(quant["float_bitwidth"]),
+        "--output_path", str(output_cpp),
+    ]
+
+    run(command)
+
+    print("\nConversion completed.")
+    print(f"QNN model: {output_cpp}")
+    print(f"QNN weights: {output_cpp.with_suffix('.bin')}")
+
+
+if __name__ == "__main__":
+    main()

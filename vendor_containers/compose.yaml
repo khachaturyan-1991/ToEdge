@@ -1,0 +1,14 @@
+services:
+  qairt:
+    build: .
+    platform: linux/amd64
+    image: qairt-local:2.45
+    container_name: qairt-dev
+    working_dir: /workspace/cmon
+    volumes:
+      - ./cmon:/workspace/cmon
+    restart: unless-stopped
+    init: true
+    stdin_open: true
+    tty: true
+    command: ["sleep", "infinity"]

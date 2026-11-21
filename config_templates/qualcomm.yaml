@@ -1,0 +1,16 @@
+model:
+  path: models/yolov8n.onnx
+
+calibration:
+  directory: calibration/
+  input_shape: [1, 3, 640, 640]
+  dtype: float32
+
+quantization:
+  weights_bitwidth: 8
+  act_bitwidth: 8
+  float_bitwidth: 16
+
+output:
+  directory: output/
+  name: yolov8n

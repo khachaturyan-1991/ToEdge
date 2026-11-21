@@ -1,0 +1,16 @@
+services:
+  ui:
+    build:
+      context: .
+      dockerfile: Dockerfile.ui
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./app:/workspace/app:ro
+      - ./config_templates:/workspace/config_templates:ro
+      - ./vendor_containers/cmon/config.yaml:/workspace/vendor_containers/cmon/config.yaml:rw
+      - ./jobs:/workspace/jobs:rw
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - PYTHONUNBUFFERED=1
+    restart: unless-stopped

@@ -1,0 +1,8 @@
+jobs/
+vendor_containers/cmon/models/
+vendor_containers/cmon/calibration/
+vendor_containers/cmon/output/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store

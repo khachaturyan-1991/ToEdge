@@ -1,0 +1,292 @@
+/* ============================================================
+   ToEdge — Minimalistic Theme  (Dark / Light)
+   ============================================================ */
+
+/* ── CSS Custom Properties ─────────────────────────────────── */
+:root {
+    /* palette — light mode (default) */
+    --bg-primary:        #f5f6fa;
+    --bg-card:           #ffffff;
+    --bg-card-hover:     #f0f1f5;
+    --text-primary:      #1a1d26;
+    --text-secondary:    #5a5f72;
+    --text-muted:        #9ca0ad;
+    --border:            #e2e4ea;
+    --accent:            #4f6ef7;
+    --accent-hover:      #3b5ae0;
+    --accent-subtle:     rgba(79, 110, 247, 0.08);
+    --shadow-sm:         0 1px 3px rgba(0,0,0,.04);
+    --shadow-md:         0 4px 16px rgba(0,0,0,.06);
+    --shadow-lg:         0 8px 32px rgba(0,0,0,.08);
+    --radius-sm:         8px;
+    --radius-md:         14px;
+    --radius-lg:         20px;
+    --transition:        .22s cubic-bezier(.4,0,.2,1);
+    --font-family:       'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+
+    /* vendor brand colours */
+    --qualcomm:          #3253DC;
+    --hailo:             #00B4D8;
+    --nxp:               #FFA500;
+    --nvidia:            #76B900;
+}
+
+/* ── Dark mode ─────────────────────────────────────────────── */
+body.dark-mode {
+    --bg-primary:        #0f1117;
+    --bg-card:           #1a1d28;
+    --bg-card-hover:     #242736;
+    --text-primary:      #e8eaf0;
+    --text-secondary:    #a0a4b4;
+    --text-muted:        #6b6f80;
+    --border:            #2a2d3a;
+    --accent:            #6b8aff;
+    --accent-hover:      #8da4ff;
+    --accent-subtle:     rgba(107, 138, 255, 0.10);
+    --shadow-sm:         0 1px 3px rgba(0,0,0,.20);
+    --shadow-md:         0 4px 16px rgba(0,0,0,.30);
+    --shadow-lg:         0 8px 32px rgba(0,0,0,.40);
+}
+
+/* ── Global reset ──────────────────────────────────────────── */
+*, *::before, *::after {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+}
+
+body {
+    font-family: var(--font-family);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    transition: background var(--transition), color var(--transition);
+    -webkit-font-smoothing: antialiased;
+}
+
+/* ── Import Inter font ─────────────────────────────────────── */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+
+/* ── Top bar / header ──────────────────────────────────────── */
+.toedge-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 32px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-card);
+    transition: background var(--transition), border-color var(--transition);
+}
+
+.toedge-logo {
+    font-size: 1.35rem;
+    font-weight: 700;
+    letter-spacing: -0.5px;
+    color: var(--text-primary);
+}
+
+.toedge-logo span {
+    color: var(--accent);
+}
+
+/* ── Page container ────────────────────────────────────────── */
+.page-container {
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 40px 24px 80px;
+}
+
+.page-title {
+    font-size: 1.75rem;
+    font-weight: 700;
+    margin-bottom: 8px;
+    color: var(--text-primary);
+}
+
+.page-subtitle {
+    font-size: 1rem;
+    color: var(--text-secondary);
+    margin-bottom: 36px;
+    font-weight: 400;
+}
+
+/* ── Vendor cards grid ─────────────────────────────────────── */
+.vendor-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: 20px;
+}
+
+.vendor-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 32px 24px;
+    text-align: center;
+    cursor: pointer;
+    transition: transform var(--transition),
+                box-shadow var(--transition),
+                border-color var(--transition),
+                background var(--transition);
+    box-shadow: var(--shadow-sm);
+    position: relative;
+    overflow: hidden;
+}
+
+.vendor-card::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    background: var(--card-accent, var(--accent));
+    opacity: 0;
+    transition: opacity var(--transition);
+}
+
+.vendor-card:hover {
+    transform: translateY(-4px);
+    box-shadow: var(--shadow-lg);
+    border-color: var(--card-accent, var(--accent));
+}
+
+.vendor-card:hover::before {
+    opacity: 1;
+}
+
+.vendor-card .vendor-icon {
+    font-size: 2.4rem;
+    margin-bottom: 14px;
+    display: block;
+    color: var(--card-accent, var(--accent));
+}
+
+.vendor-card .vendor-name {
+    font-size: 1.05rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    margin-bottom: 6px;
+}
+
+.vendor-card .vendor-desc {
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    line-height: 1.45;
+}
+
+/* brand accent overrides */
+.vendor-card.qualcomm  { --card-accent: var(--qualcomm); }
+.vendor-card.hailo     { --card-accent: var(--hailo); }
+.vendor-card.nxp       { --card-accent: var(--nxp); }
+.vendor-card.nvidia    { --card-accent: var(--nvidia); }
+
+/* ── Config editor ─────────────────────────────────────────── */
+.config-section {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 28px 28px 20px;
+    margin-bottom: 20px;
+    box-shadow: var(--shadow-sm);
+    transition: background var(--transition), border-color var(--transition);
+}
+
+.config-section-title {
+    font-size: 0.82rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+    color: var(--text-muted);
+    margin-bottom: 20px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.config-section-title .material-icons {
+    font-size: 1.1rem;
+    color: var(--accent);
+}
+
+/* ── Status pill ───────────────────────────────────────────── */
+.save-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 14px;
+    border-radius: 99px;
+    font-size: 0.78rem;
+    font-weight: 500;
+    transition: all var(--transition);
+}
+
+.save-indicator.saved {
+    background: rgba(76, 175, 80, 0.10);
+    color: #4CAF50;
+}
+
+.save-indicator.saving {
+    background: var(--accent-subtle);
+    color: var(--accent);
+}
+
+/* ── Theme toggle button ───────────────────────────────────── */
+.theme-toggle {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 8px;
+    cursor: pointer;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all var(--transition);
+    width: 38px;
+    height: 38px;
+}
+
+.theme-toggle:hover {
+    background: var(--bg-card-hover);
+    color: var(--accent);
+}
+
+/* ── Breadcrumb ────────────────────────────────────────────── */
+.breadcrumb {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.85rem;
+    color: var(--text-muted);
+    margin-bottom: 24px;
+}
+
+.breadcrumb a {
+    color: var(--accent);
+    text-decoration: none;
+    font-weight: 500;
+    transition: color var(--transition);
+}
+
+.breadcrumb a:hover {
+    color: var(--accent-hover);
+}
+
+.breadcrumb .separator {
+    color: var(--text-muted);
+}
+
+/* ── NiceGUI overrides ─────────────────────────────────────── */
+.nicegui-content {
+    padding: 0 !important;
+}
+
+/* subtle animation on page load */
+@keyframes fadeInUp {
+    from { opacity: 0; transform: translateY(12px); }
+    to   { opacity: 1; transform: translateY(0); }
+}
+
+.page-container {
+    animation: fadeInUp 0.4s ease-out;
+}

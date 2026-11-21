@@ -1,0 +1,12 @@
+.git
+.DS_Store
+__pycache__
+*.pyc
+*.pyo
+jobs/
+vendor_containers/cmon/models/
+vendor_containers/cmon/calibration/
+vendor_containers/cmon/output/
+vendor_containers/qualcomm/
+vendor_containers/hailo/
+*.tar.gz
