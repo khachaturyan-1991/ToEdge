@@ -268,15 +268,6 @@ def vendor_config_page(slug: str):
                 export_button.set_enabled(model_error is None)
                 uploader.enable()
 
-        with ui.row().classes('items-center w-full'):
-            export_button = ui.button('Export', icon='play_arrow', on_click=export_model)
-            export_button.disable()
-            export_status = ui.label('Ready to export').classes('text-sm')
-        ui.label('Exports QNN .cpp and .bin files. Paths must be visible inside the conversion container.').classes('text-sm')
-        with ui.expansion('Export log', icon='terminal').classes('w-full'):
-            export_log = ui.textarea().props('readonly outlined').classes('w-full')
-        ui.timer(0.5, refresh_export)
-
         # ── Auto-save callback ──
         def _autosave(key: str, value, label_ref=save_label):
             """Write updated value back to the YAML file."""
@@ -354,3 +345,12 @@ def vendor_config_page(slug: str):
         # close the last section context
         if current_section is not None:
             section_container.__exit__(None, None, None)
+
+        with ui.row().classes('items-center w-full'):
+            export_button = ui.button('Export', icon='play_arrow', on_click=export_model)
+            export_button.disable()
+            export_status = ui.label('Ready to export').classes('text-sm')
+        ui.label('Exports QNN .cpp and .bin files. Paths must be visible inside the conversion container.').classes('text-sm')
+        with ui.expansion('Export log', icon='terminal').classes('w-full'):
+            export_log = ui.textarea().props('readonly outlined').classes('w-full')
+        ui.timer(0.5, refresh_export)
