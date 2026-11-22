@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -365,25 +367,61 @@ def vendor_config_page(slug: str):
                             else "No calibration files uploaded yet."
                         )
 
+                        def _run_2npy(dest_dir: Path) -> int:
+                            images_dir = dest_dir / "images"
+                            script = adapter.active_config_path.parent / "app" / "2npy.py"
+                            if not script.is_file():
+                                script = PROJECT_ROOT / "vendor_containers" / "qualcomm" / "cmon" / "app" / "2npy.py"
+                            cmd = [
+                                sys.executable,
+                                str(script),
+                                "--config",
+                                config_path,
+                                "--images",
+                                str(images_dir),
+                                "--output-dir",
+                                str(dest_dir),
+                                "--overwrite",
+                            ]
+                            model_val = config.get("model", {}).get("path", "")
+                            if model_val:
+                                candidate = local_model_path(adapter.active_config_path.parent, model_val)
+                                if candidate.is_file():
+                                    cmd.extend(["--model", str(candidate)])
+                            proc = subprocess.run(cmd, capture_output=True, text=True)
+                            if proc.returncode != 0:
+                                detail = (proc.stderr or proc.stdout or "2npy.py failed").strip()
+                                raise RuntimeError(detail)
+                            return len(list(dest_dir.glob("*.npy")))
+
                         async def upload_calibration_folder(event, k=key, dest_dir=cal_dir):
                             folder_btn.disable()
                             try:
-                                npy_files = [
+                                allowed_exts = {".png", ".jpg", ".jpeg"}
+                                image_files = [
                                     f for f in event.files
-                                    if Path(f.name.replace("\\", "/")).suffix.lower() == ".npy"
+                                    if Path(f.name.replace("\\", "/")).suffix.lower() in allowed_exts
                                 ]
-                                if not npy_files:
-                                    cal_status.set_text("No .npy files found in the selected folder.")
+                                if not image_files:
+                                    cal_status.set_text("No .png, .jpg, or .jpeg images found in the selected folder.")
                                     cal_status.classes(replace="text-sm text-negative")
                                     return
-                                dest_dir.mkdir(parents=True, exist_ok=True)
+                                images_dir = dest_dir / "images"
+                                images_dir.mkdir(parents=True, exist_ok=True)
+                                for old in images_dir.iterdir():
+                                    if old.is_file() and old.suffix.lower() in allowed_exts:
+                                        old.unlink()
                                 for old in dest_dir.glob("*.npy"):
                                     old.unlink()
-                                for f in npy_files:
+                                for f in image_files:
                                     filename = Path(f.name.replace("\\", "/")).name
-                                    await f.save(dest_dir / filename)
+                                    await f.save(images_dir / filename)
                                 _autosave(k, "calibration/")
-                                cal_status.set_text(f"Loaded {len(npy_files)} .npy file(s) into calibration/")
+                                cal_status.set_text("Converting calibration images to .npy…")
+                                npy_count = await run.io_bound(_run_2npy, dest_dir)
+                                cal_status.set_text(
+                                    f"Converted {npy_count} image(s) to .npy in calibration/"
+                                )
                                 cal_status.classes(replace="text-sm text-positive")
                             except Exception as exc:
                                 cal_status.set_text(f"Calibration upload failed: {exc}")

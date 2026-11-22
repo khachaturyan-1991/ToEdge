@@ -52,6 +52,22 @@ def main():
     # Step 1: Prepare calibration tensors
     print("Preparing calibration data...")
 
+    cal_dir = resolve_path(cfg["calibration"]["directory"])
+    images_dir = cal_dir / "images"
+    has_images = images_dir.is_dir() and any(
+        p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg"}
+        for p in images_dir.iterdir()
+    )
+    if has_images and not any(cal_dir.glob("*.npy")):
+        run([
+            sys.executable,
+            str(ROOT / "app" / "2npy.py"),
+            "--config", str(config_path),
+            "--images", str(images_dir),
+            "--output-dir", str(cal_dir),
+            "--overwrite",
+        ])
+
     run([
         sys.executable,
         str(ROOT / "app" / "2raw.py"),

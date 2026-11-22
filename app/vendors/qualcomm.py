@@ -35,7 +35,7 @@ class QualcommAdapter(VendorAdapter):
                 "key": "calibration.directory",
                 "label": "Calibration Directory",
                 "type": "folder",
-                "help": "Select a folder containing preprocessed .npy calibration tensors to upload into calibration/.",
+                "help": "Select a folder containing .png, .jpg, or .jpeg calibration images to convert to .npy in calibration/.",
                 "section": "Calibration",
                 "icon": "tune",
             },
