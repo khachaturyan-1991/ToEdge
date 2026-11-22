@@ -9,7 +9,8 @@ The current Qualcomm workflow produces a **QNN `.cpp` model and `.bin` weights**
 - Upload a self-contained ONNX model and automatically extract every runtime input's name, shape, and data type using the `onnx` library.
 - Show input metadata in read-only fields and save it to the Qualcomm configuration.
 - Reject dynamic, undefined, zero, or negative input dimensions without replacing them with `1`.
-- Edit calibration location, quantization settings, and output settings with automatic saving.
+- Upload a folder of calibration images (`.png`, `.jpg`, `.jpeg`) and automatically convert them to `.npy` tensors matching the model's input shape and dtype.
+- Edit quantization and output settings with automatic saving.
 - Start a dedicated QAIRT export container and view its status and logs from the vendor page.
 
 Multiple inputs are supported for inspection and configuration storage. **Multi-input export is blocked** because the existing Qualcomm calibration scripts support one input. Export currently requires a non-scalar input with fixed positive dimensions and dtype `float32` or `float16`. Hailo, NXP, and NVIDIA vendor cards are placeholders.
@@ -19,7 +20,7 @@ Multiple inputs are supported for inspection and configuration storage. **Multi-
 - Docker Engine or Docker Desktop running, with Docker Compose v2.
 - Support for `linux/amd64` containers for Qualcomm tools. ARM hosts need Docker's amd64 emulation.
 - Internet access for the initial image builds, Python dependencies, and Qualcomm SDK download.
-- A self-contained `.onnx` model and representative, preprocessed calibration tensors stored as `.npy` files.
+- A self-contained `.onnx` model and calibration images (`.png`, `.jpg`, `.jpeg`) or preprocessed `.npy` tensors.
 
 The UI image uses Python 3.12. The Qualcomm image uses Ubuntu 24.04, Python 3.10 in a virtual environment, and QAIRT `2.45.0.260326`.
 
@@ -45,18 +46,21 @@ The supplied Compose configuration publishes port 8080 and mounts the Docker soc
 
 1. Click **Upload ONNX model** and select an `.onnx` file. The application saves it under `vendor_containers/qualcomm/cmon/models/<uuid>/`.
 2. Review the extracted input names, shapes, and data types. They are read-only. If the model is unsupported, the page explains why Export is disabled.
-3. Put representative calibration `.npy` files under `vendor_containers/qualcomm/cmon/calibration/`, or another directory within `cmon/`.
-4. Set **Calibration Directory** to `calibration/` or the appropriate path relative to `cmon/`.
-5. Choose quantization settings and the output directory/name.
-6. Click **Export** at the bottom of the page. Expand **Export log** to inspect progress or errors.
+3. Click **Choose calibration folder** and select a directory containing `.png`, `.jpg`, or `.jpeg` calibration images. The application copies them into `vendor_containers/qualcomm/cmon/calibration/images/`, runs `2npy.py` to generate `.npy` tensors in `vendor_containers/qualcomm/cmon/calibration/`, and sets `calibration.directory` to `calibration/`.
+4. Choose quantization settings and the output directory/name.
+5. Click **Export** at the bottom-right of the page. Expand **Export log** to inspect progress or errors.
 
 The application re-inspects the actual model before launching Docker. Changing saved metadata cannot bypass the input checks. Editing the form after an export starts affects future exports; the running job uses a configuration snapshot.
 
 ### Calibration data
 
-Each `.npy` file must contain one tensor matching the model's full input shape and dtype, including the batch dimension. For example, a `float32` model with shape `[1, 3, 640, 640]` requires each sample to have exactly that shape and dtype.
+When you select a calibration folder in the UI, `vendor_containers/qualcomm/cmon/app/2npy.py` converts up to 100 `.png`, `.jpg`, or `.jpeg` images to NCHW `.npy` tensors matching the model's extracted static input shape (`[1, 3, H, W]`) and dtype (`float32` or `float16`):
 
-ToEdge does not resize images, normalize pixel values, or rearrange tensor layouts. Prepare the calibration tensors with the same preprocessing used for model inference. The converter validates them and writes raw tensors plus an input list before invoking `qnn-onnx-converter`.
+- Letterbox-resizes each image to `H × W` with `(114, 114, 114)` padding.
+- Converts BGR/image channels to RGB, normalizes pixel values to `[0, 1]`, and transposes to `(1, 3, H, W)`.
+- Saves `00000.npy`, `00001.npy`, … into `vendor_containers/qualcomm/cmon/calibration/`.
+
+During Export, `2raw.py` validates that each `.npy` sample matches the configured shape and dtype and writes raw tensors plus `input_list.txt` before invoking `qnn-onnx-converter`.
 
 ### Paths and output files
 
@@ -97,9 +101,10 @@ See the [configuration reference](agent_docs/configuration.md) for all keys and 
 ```text
 app/
 ├── main.py                     # NiceGUI entry point
-├── ui/                         # Vendor pages, upload controls, styling
+├── ui/                         # Vendor pages, upload controls, design tokens & styling
 ├── core/                       # YAML, ONNX inspection, export jobs, Docker runner
 └── vendors/                    # Vendor interface and Qualcomm adapter
+DESIGN.md                       # Dark tactile design system specification
 config_templates/               # Default configurations
 vendor_containers/qualcomm/
 ├── Dockerfile                  # QAIRT environment
@@ -108,12 +113,13 @@ vendor_containers/qualcomm/
 ├── qairt-env.sh                 # SDK environment setup
 ├── qairt-entrypoint.sh          # Worker entry point
 └── cmon/
-    ├── app/convert.py           # ONNX-to-QNN conversion
+    ├── app/2npy.py              # Image (.png/.jpg/.jpeg) to .npy preprocessing
     ├── app/2raw.py              # Calibration tensor preparation
-    ├── config.yaml             # Active configuration
-    ├── models/                 # Local/uploaded ONNX files
-    ├── calibration/            # User-provided NumPy samples
-    └── output/                 # Generated artifacts and job snapshots
+    ├── app/convert.py           # ONNX-to-QNN conversion
+    ├── config.yaml              # Active configuration
+    ├── models/                  # Local/uploaded ONNX files
+    ├── calibration/             # Uploaded images and generated NumPy samples
+    └── output/                  # Generated artifacts and job snapshots
 agent_docs/                     # Technical knowledge base
 tests/                         # Focused unittest tests
 ```
