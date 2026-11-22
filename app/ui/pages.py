@@ -356,6 +356,75 @@ def vendor_config_page(slug: str):
                             options=field.get("options", []),
                             value=current_value,
                         )
+                    elif ftype == "folder":
+                        cal_dir = adapter.active_config_path.parent / "calibration"
+                        existing_count = len(list(cal_dir.glob("*.npy"))) if cal_dir.is_dir() else 0
+                        cal_status_text = (
+                            f"{existing_count} .npy file(s) in calibration/"
+                            if existing_count
+                            else "No calibration files uploaded yet."
+                        )
+
+                        async def upload_calibration_folder(event, k=key, dest_dir=cal_dir):
+                            folder_btn.disable()
+                            try:
+                                npy_files = [
+                                    f for f in event.files
+                                    if Path(f.name.replace("\\", "/")).suffix.lower() == ".npy"
+                                ]
+                                if not npy_files:
+                                    cal_status.set_text("No .npy files found in the selected folder.")
+                                    cal_status.classes(replace="text-sm text-negative")
+                                    return
+                                dest_dir.mkdir(parents=True, exist_ok=True)
+                                for old in dest_dir.glob("*.npy"):
+                                    old.unlink()
+                                for f in npy_files:
+                                    filename = Path(f.name.replace("\\", "/")).name
+                                    await f.save(dest_dir / filename)
+                                _autosave(k, "calibration/")
+                                cal_status.set_text(f"Loaded {len(npy_files)} .npy file(s) into calibration/")
+                                cal_status.classes(replace="text-sm text-positive")
+                            except Exception as exc:
+                                cal_status.set_text(f"Calibration upload failed: {exc}")
+                                cal_status.classes(replace="text-sm text-negative")
+                            finally:
+                                cal_uploader.reset()
+                                folder_btn.enable()
+
+                        cal_uploader = ui.upload(
+                            multiple=True,
+                            auto_upload=True,
+                            on_begin_upload=lambda: cal_status.set_text("Uploading calibration folder…"),
+                            on_multi_upload=upload_calibration_folder,
+                        ).style("display:none")
+                        folder_input = ui.element("input").props(
+                            'type="file" webkitdirectory directory multiple'
+                        ).style("display:none")
+                        folder_input.on(
+                            "change",
+                            js_handler=(
+                                f"(e) => {{ "
+                                f"const inp = e.target; "
+                                f"const u = getElement({cal_uploader.id}); "
+                                f"if (u && u.$refs.qRef && inp.files.length) {{ "
+                                f"u.$refs.qRef.addFiles(Array.from(inp.files)); "
+                                f"}} "
+                                f"inp.value = ''; "
+                                f"}}"
+                            ),
+                        )
+                        folder_btn = ui.button(
+                            "Choose calibration folder",
+                            icon="folder_open",
+                        ).props("outline color=primary").on(
+                            "click",
+                            js_handler=f"() => getHtmlElement({folder_input.id}).click()",
+                        )
+                        cal_status = ui.label(cal_status_text).classes("text-sm")
+                        if help_text:
+                            ui.label(help_text).classes("config-field-help")
+                        continue
                     else:
                         continue
 
