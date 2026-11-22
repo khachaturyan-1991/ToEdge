@@ -171,16 +171,41 @@ def vendor_config_page(slug: str):
         model_error = 'Inspecting model inputs…'
         model_revision = 0
 
+        def fields_complete() -> bool:
+            """True when every adapter config field has a non-empty value."""
+            for f in adapter.config_fields:
+                value = _get_nested(config, f["key"])
+                if value is None or (isinstance(value, str) and not value.strip()):
+                    return False
+            return True
+
+        def update_export_state():
+            """Enable Export (green) only when the model is valid and all fields are filled."""
+            ready = model_error is None and fields_complete()
+            export_button.props(f'color={"positive" if ready else "negative"}')
+            export_button.set_enabled(ready)
+
         @ui.refreshable
         def model_details():
-            ui.label('Model inputs').classes('text-lg font-medium')
-            ui.input('Model file', value=config.get('model', {}).get('path', '')).props('readonly outlined').classes('w-full')
-            for tensor in config.get('model', {}).get('inputs', []):
+            # Tensor input details (read-only, centered, bold)
+            has_model = bool(config.get('model', {}).get('path'))
+            tensors = config.get('model', {}).get('inputs', []) if has_model else []
+            rows = [
+                [
+                    ('Input name', tensor['name']),
+                    ('Shape', json.dumps(tensor['shape'])),
+                    ('Data type', tensor['dtype']),
+                ]
+                for tensor in tensors
+            ] or [[('Input name', ''), ('Shape', ''), ('Data type', '')]]
+            for row_fields in rows:
                 with ui.row().classes('w-full'):
-                    for label, value in [('Input name', tensor['name']), ('Shape', json.dumps(tensor['shape'])), ('Data type', tensor['dtype'])]:
+                    for label, value in row_fields:
                         with ui.column().classes('gap-1 flex-1'):
-                            ui.label(label)
-                            ui.input(value=str(value)).props('readonly outlined').classes('w-full')
+                            ui.label(label).classes('config-field-label')
+                            ui.input(value=str(value)).props(
+                                'readonly outlined input-class="text-center text-weight-bold"'
+                            ).classes('w-full')
             if model_error:
                 ui.label(model_error).classes('text-negative').props('role=alert')
 
@@ -193,15 +218,15 @@ def vendor_config_page(slug: str):
             model_error = adapter.input_error(inputs)
             save_label.set_text('● All changes saved')
             model_details.refresh()
-            export_button.set_enabled(model_error is None)
+            update_export_state()
 
         async def upload_model(event):
             nonlocal model_error, model_revision
             model_revision += 1
             revision = model_revision
-            export_button.disable()
             uploader.disable()
             model_error = 'Inspecting uploaded model…'
+            update_export_state()
             model_details.refresh()
             try:
                 if Path(event.file.name).suffix.lower() != '.onnx':
@@ -216,7 +241,7 @@ def vendor_config_page(slug: str):
             except Exception as exc:
                 model_error = f'Model upload failed: {exc}'
                 model_details.refresh()
-                export_button.disable()
+                update_export_state()
             finally:
                 uploader.enable()
 
@@ -235,9 +260,10 @@ def vendor_config_page(slug: str):
                     apply_inspection(value, inputs)
             except Exception as exc:
                 if revision == model_revision:
+                    config.setdefault('model', {})['inputs'] = []
                     model_error = f'Model inspection failed: {exc}'
                     model_details.refresh()
-                    export_button.disable()
+                    update_export_state()
 
         ui.timer(0.1, inspect_current_model, once=True)
 
@@ -265,7 +291,7 @@ def vendor_config_page(slug: str):
             except Exception as exc:
                 export_status.set_text(f'Export failed: {exc}')
             finally:
-                export_button.set_enabled(model_error is None)
+                update_export_state()
                 uploader.enable()
 
         # ── Auto-save callback ──
@@ -284,6 +310,7 @@ def vendor_config_page(slug: str):
             save_config(config, config_path)
             label_ref.text = "● All changes saved"
             label_ref.classes(replace="save-indicator saved")
+            update_export_state()
 
         # ── Build form from adapter field descriptors ──
         current_section = None
@@ -346,10 +373,10 @@ def vendor_config_page(slug: str):
         if current_section is not None:
             section_container.__exit__(None, None, None)
 
-        with ui.row().classes('items-center w-full'):
-            export_button = ui.button('Export', icon='play_arrow', on_click=export_model)
+        with ui.row().classes('items-center justify-between w-full'):
+            export_status = ui.label('').classes('text-sm')
+            export_button = ui.button('Export', icon='play_arrow', on_click=export_model).props('color=negative')
             export_button.disable()
-            export_status = ui.label('Ready to export').classes('text-sm')
         ui.label('Exports QNN .cpp and .bin files. Paths must be visible inside the conversion container.').classes('text-sm')
         with ui.expansion('Export log', icon='terminal').classes('w-full'):
             export_log = ui.textarea().props('readonly outlined').classes('w-full')
