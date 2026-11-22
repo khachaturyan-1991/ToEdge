@@ -5,6 +5,8 @@ from pathlib import Path
 import onnx
 from onnx import TensorProto
 
+from app.core.workspace_paths import resolve_cmon_path
+
 
 def inspect_inputs(path: Path) -> list[dict]:
     model = onnx.load(str(path), load_external_data=False)
@@ -64,12 +66,48 @@ def config_with_inputs(config: dict, model_path: str, inputs: list[dict]) -> dic
 
 
 def local_model_path(root: Path, value: str) -> Path:
-    path = Path(value).expanduser()
-    if path.is_absolute():
+    return resolve_cmon_path(root, value)
+
+
+def extract_shape_hw(shape: list | tuple | None) -> tuple[int, int]:
+    """Extract (target_height, target_width) from 4D NCHW [1, 3, H, W] or NHWC [1, H, W, 3]."""
+    if (
+        not isinstance(shape, (list, tuple))
+        or len(shape) != 4
+        or shape[0] != 1
+        or not all(type(x) is int and x > 0 for x in shape)
+    ):
+        raise ValueError(f"Expected static 4D input shape [1, 3, H, W] or [1, H, W, 3]; got {shape}")
+    if shape[1] == 3:
+        return int(shape[2]), int(shape[3])
+    if shape[3] == 3:
+        return int(shape[1]), int(shape[2])
+    raise ValueError(f"Expected 3-channel RGB input shape; got {shape}")
+
+
+def validate_single_input(
+    inputs: list[dict],
+    vendor_label: str,
+    require_4d_rgb: bool = False,
+    allowed_dtypes: tuple[str, ...] = ("float32", "float16"),
+) -> str | None:
+    """Shared input validation across single-input vendor calibration pipelines."""
+    error = static_input_error(inputs)
+    if error:
+        return error
+    if len(inputs) != 1:
+        return (
+            f"This model has multiple inputs. All input metadata has been saved, "
+            f"but the existing {vendor_label} calibration scripts support only one input. Export is disabled."
+        )
+    shape = inputs[0]["shape"]
+    if not shape:
+        return f"The existing {vendor_label} calibration script does not support scalar inputs."
+    if require_4d_rgb:
         try:
-            path = root / path.relative_to('/workspace/cmon')
+            extract_shape_hw(shape)
         except ValueError:
-            pass
-    else:
-        path = root / path
-    return path
+            return f"{vendor_label} image calibration requires a 4D RGB input shape ([1, 3, H, W] or [1, H, W, 3])."
+    if inputs[0]["dtype"] not in allowed_dtypes:
+        return f"The existing {vendor_label} calibration script does not support {inputs[0]['dtype']} inputs."
+    return None

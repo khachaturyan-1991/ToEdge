@@ -1,11 +1,23 @@
-"""Abstract base class for vendor adapters."""
+"""Abstract base class and shared defaults for vendor adapters."""
+
+from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from pathlib import Path
+from typing import Literal
+
+from app.core.calibration_pipeline import (
+    CalibrationFormat,
+    generate_calibration_dataset,
+    resolve_target_hw_and_dtype,
+)
+from app.core.model_inputs import config_with_inputs
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 class VendorAdapter(ABC):
-    """Common interface that every vendor adapter must implement."""
+    """Single contract between the ToEdge UI/Core and any vendor backend."""
 
     @property
     @abstractmethod
@@ -18,30 +30,157 @@ class VendorAdapter(ABC):
         """URL-safe identifier (e.g. 'qualcomm', 'hailo')."""
 
     @property
-    @abstractmethod
+    def card_title(self) -> str:
+        """Title displayed on the landing page vendor card."""
+        return self.name
+
+    @property
+    def description(self) -> str:
+        """Short subtitle displayed on the landing page vendor card."""
+        return ""
+
+    @property
+    def icon(self) -> str:
+        """Material icon name for the landing page vendor card."""
+        return "memory"
+
+    @property
+    def enabled(self) -> bool:
+        """Whether this vendor is selectable in the UI."""
+        return True
+
+    @property
+    def export_hint(self) -> str:
+        """Helper text shown below the Export button describing generated artifacts."""
+        return "Exports compiled model artifacts into the configured output directory."
+
+    @property
     def config_template_path(self) -> Path:
         """Path to the default YAML config template for this vendor."""
+        return PROJECT_ROOT / "config_templates" / f"{self.slug}.yaml"
+
+    @property
+    def active_config_path(self) -> Path:
+        """Path to the live config consumed by the conversion container."""
+        return PROJECT_ROOT / "vendor_containers" / self.slug / "cmon" / "config.yaml"
+
+    @property
+    def cmon_dir(self) -> Path:
+        """Host path to this vendor's cmon workspace (follows active_config_path overrides in tests)."""
+        return self.active_config_path.parent
+
+    @property
+    def calibration_format(self) -> CalibrationFormat:
+        """Output format produced by the calibration image preprocessing pipeline."""
+        return "individual_nchw_float"
+
+    @property
+    def max_calibration_samples(self) -> int:
+        """Maximum number of images sampled when building calibration tensors."""
+        return 100
 
     @property
     @abstractmethod
     def config_fields(self) -> list[dict]:
-        """Return a list of field descriptors for the UI.
+        """Return an ordered list of field descriptors for the UI."""
 
-        Each dict should contain:
-            key   – dotted YAML path  (e.g. 'quantization.weights_bitwidth')
-            label – human-readable label
-            type  – 'text' | 'number' | 'select' | 'path'
-            options – (optional) list of choices for 'select' type
-            help  – (optional) tooltip text
-        """
+    @abstractmethod
+    def input_error(self, inputs: list[dict]) -> str | None:
+        """Return a blocking error message if the inspected ONNX inputs are unsupported, else None."""
+
+    def sync_config_with_inputs(self, config: dict, model_path: str, inputs: list[dict]) -> dict:
+        """Update canonical model/calibration keys and any vendor-specific YAML keys."""
+        return config_with_inputs(config, model_path, inputs)
+
+    def prepare_calibration(self, config: dict, dest_dir: Path | None = None) -> int:
+        """Convert staged calibration/images/* into vendor .npy tensor(s) in dest_dir."""
+        cal_dir = dest_dir or (self.cmon_dir / "calibration")
+        images_dir = cal_dir / "images"
+        target_h, target_w, dtype = resolve_target_hw_and_dtype(config, self.cmon_dir)
+        return generate_calibration_dataset(
+            images_dir=images_dir,
+            output_dir=cal_dir,
+            target_h=target_h,
+            target_w=target_w,
+            dtype=dtype,
+            fmt=self.calibration_format,
+            max_samples=self.max_calibration_samples,
+            overwrite=True,
+        )
+
+    @staticmethod
+    def calibration_folder_field(help_text: str) -> dict:
+        return {
+            "key": "calibration.directory",
+            "label": "Calibration Directory",
+            "type": "folder",
+            "help": help_text,
+            "section": "Calibration",
+            "icon": "tune",
+        }
+
+    @staticmethod
+    def quantization_fields() -> list[dict]:
+        return [
+            {
+                "key": "quantization.weights_bitwidth",
+                "label": "Weights Bitwidth",
+                "type": "select",
+                "options": [4, 8, 16],
+                "help": "Bit-width for weight quantization.",
+                "section": "Quantization",
+                "icon": "compress",
+            },
+            {
+                "key": "quantization.act_bitwidth",
+                "label": "Activation Bitwidth",
+                "type": "select",
+                "options": [8, 16],
+                "help": "Bit-width for activation quantization.",
+                "section": "Quantization",
+                "icon": "compress",
+            },
+            {
+                "key": "quantization.float_bitwidth",
+                "label": "Float Fallback Bitwidth",
+                "type": "select",
+                "options": [16, 32],
+                "help": "Bit-width for layers kept in floating point.",
+                "section": "Quantization",
+                "icon": "compress",
+            },
+        ]
+
+    @staticmethod
+    def output_fields(dir_help: str = "Directory where compiled artifacts are written.") -> list[dict]:
+        return [
+            {
+                "key": "output.directory",
+                "label": "Output Directory",
+                "type": "text",
+                "help": dir_help,
+                "section": "Output",
+                "icon": "folder_open",
+            },
+            {
+                "key": "output.name",
+                "label": "Output Name",
+                "type": "text",
+                "help": "Base filename for the generated model.",
+                "section": "Output",
+                "icon": "folder_open",
+            },
+        ]
 
     @abstractmethod
     def docker_image(self) -> str:
         """Return the Docker image name used for conversion."""
 
-    @abstractmethod
     def docker_volumes(self, job_dir: Path) -> dict:
         """Return volume mounts for the conversion container."""
+        return {
+            str(self.cmon_dir): {"bind": "/workspace/cmon", "mode": "rw"},
+        }
 
     @abstractmethod
     def docker_command(self, config_path: Path) -> list[str]:
