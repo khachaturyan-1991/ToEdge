@@ -1,0 +1,14 @@
+services:
+  hailo:
+    build: .
+    platform: linux/amd64
+    image: hailo-local:5.3
+    container_name: hailo-dev
+    working_dir: /workspace/cmon
+    volumes:
+      - ./cmon:/workspace/cmon
+    restart: unless-stopped
+    init: true
+    stdin_open: true
+    tty: true
+    command: ["sleep", "infinity"]

@@ -9,6 +9,7 @@ services:
       - ./app:/workspace/app:ro
       - ./config_templates:/workspace/config_templates:ro
       - ./vendor_containers/qualcomm/cmon:/workspace/vendor_containers/qualcomm/cmon:rw
+      - ./vendor_containers/hailo/cmon:/workspace/vendor_containers/hailo/cmon:rw
       - ./jobs:/workspace/jobs:rw
       - /var/run/docker.sock:/var/run/docker.sock
     environment:

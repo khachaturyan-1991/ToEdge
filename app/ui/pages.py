@@ -13,6 +13,7 @@ from nicegui import app, ui, run
 from app.core.config import load_config, save_config
 from app.core.converter import ConversionJob
 from app.core.model_inputs import inspect_inputs, config_with_inputs, local_model_path
+from app.vendors.hailo import HailoAdapter
 from app.vendors.qualcomm import QualcommAdapter
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -45,8 +46,8 @@ VENDORS: dict[str, dict] = {
         "name": "Hailo",
         "desc": "Dataflow Compiler — HEF",
         "icon": "developer_board",
-        "adapter": None,
-        "enabled": False,
+        "adapter": HailoAdapter(),
+        "enabled": True,
     },
     "nxp": {
         "name": "NXP",
@@ -214,13 +215,57 @@ def vendor_config_page(slug: str):
             if model_error:
                 ui.label(model_error).classes('text-negative').props('role=alert')
 
+        def _run_2npy(dest_dir: Path) -> int:
+            images_dir = dest_dir / "images"
+            script = adapter.active_config_path.parent / "app" / "2npy.py"
+            if not script.is_file():
+                script = PROJECT_ROOT / "vendor_containers" / slug / "cmon" / "app" / "2npy.py"
+            cmd = [
+                sys.executable,
+                str(script),
+                "--config",
+                config_path,
+                "--images",
+                str(images_dir),
+                "--output-dir",
+                str(dest_dir),
+                "--overwrite",
+            ]
+            model_val = config.get("model", {}).get("path", "")
+            if model_val:
+                candidate = local_model_path(adapter.active_config_path.parent, model_val)
+                if candidate.is_file():
+                    cmd.extend(["--model", str(candidate)])
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout or "2npy.py failed").strip()
+                raise RuntimeError(detail)
+            return len(list(dest_dir.glob("*.npy")))
+
         def apply_inspection(model_path, inputs):
             nonlocal model_error
             updated = config_with_inputs(config, model_path, inputs)
+            if isinstance(updated.get("inputs"), dict):
+                updated["inputs"]["onnx"] = model_path
+            if isinstance(updated.get("parser"), dict) and len(inputs) == 1:
+                inp = inputs[0]
+                updated["parser"]["start_node_names"] = [inp["name"]]
+                updated["parser"]["net_input_shapes"] = {inp["name"]: inp["shape"]}
             save_config(updated, config_path)
             config.clear()
             config.update(updated)
             model_error = adapter.input_error(inputs)
+            if model_error is None:
+                cal_dir = adapter.active_config_path.parent / "calibration"
+                images_dir = cal_dir / "images"
+                if images_dir.is_dir() and any(
+                    p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg"}
+                    for p in images_dir.iterdir()
+                ):
+                    try:
+                        _run_2npy(cal_dir)
+                    except Exception:
+                        pass
             save_label.set_text('● All changes saved')
             model_details.refresh()
             update_export_state()
@@ -369,39 +414,14 @@ def vendor_config_page(slug: str):
                         )
                     elif ftype == "folder":
                         cal_dir = adapter.active_config_path.parent / "calibration"
+                        data_npy_file = cal_dir / "data.npy"
                         existing_count = len(list(cal_dir.glob("*.npy"))) if cal_dir.is_dir() else 0
-                        cal_status_text = (
-                            f"{existing_count} .npy file(s) in calibration/"
-                            if existing_count
-                            else "No calibration files uploaded yet."
-                        )
-
-                        def _run_2npy(dest_dir: Path) -> int:
-                            images_dir = dest_dir / "images"
-                            script = adapter.active_config_path.parent / "app" / "2npy.py"
-                            if not script.is_file():
-                                script = PROJECT_ROOT / "vendor_containers" / "qualcomm" / "cmon" / "app" / "2npy.py"
-                            cmd = [
-                                sys.executable,
-                                str(script),
-                                "--config",
-                                config_path,
-                                "--images",
-                                str(images_dir),
-                                "--output-dir",
-                                str(dest_dir),
-                                "--overwrite",
-                            ]
-                            model_val = config.get("model", {}).get("path", "")
-                            if model_val:
-                                candidate = local_model_path(adapter.active_config_path.parent, model_val)
-                                if candidate.is_file():
-                                    cmd.extend(["--model", str(candidate)])
-                            proc = subprocess.run(cmd, capture_output=True, text=True)
-                            if proc.returncode != 0:
-                                detail = (proc.stderr or proc.stdout or "2npy.py failed").strip()
-                                raise RuntimeError(detail)
-                            return len(list(dest_dir.glob("*.npy")))
+                        if data_npy_file.is_file():
+                            cal_status_text = "Calibration dataset ready (calibration/data.npy)"
+                        elif existing_count:
+                            cal_status_text = f"{existing_count} .npy file(s) in calibration/"
+                        else:
+                            cal_status_text = "No calibration files uploaded yet."
 
                         async def upload_calibration_folder(event, k=key, dest_dir=cal_dir):
                             folder_btn.disable()
@@ -425,12 +445,19 @@ def vendor_config_page(slug: str):
                                 for f in image_files:
                                     filename = Path(f.name.replace("\\", "/")).name
                                     await f.save(images_dir / filename)
+                                if isinstance(config.get("inputs"), dict) and isinstance(config["inputs"].get("calibration"), dict):
+                                    config["inputs"]["calibration"]["path"] = "calibration/data.npy"
                                 _autosave(k, "calibration/")
                                 cal_status.set_text("Converting calibration images to .npy…")
                                 npy_count = await run.io_bound(_run_2npy, dest_dir)
-                                cal_status.set_text(
-                                    f"Converted {npy_count} image(s) to .npy in calibration/"
-                                )
+                                if (dest_dir / "data.npy").is_file():
+                                    cal_status.set_text(
+                                        f"Compressed {len(image_files)} image(s) into calibration/data.npy"
+                                    )
+                                else:
+                                    cal_status.set_text(
+                                        f"Converted {npy_count} image(s) to .npy in calibration/"
+                                    )
                                 cal_status.classes(replace="text-sm text-positive")
                             except Exception as exc:
                                 cal_status.set_text(f"Calibration upload failed: {exc}")
@@ -472,6 +499,46 @@ def vendor_config_page(slug: str):
                         if help_text:
                             ui.label(help_text).classes("config-field-help")
                         continue
+                    elif ftype == "file":
+                        accept_ext = field.get("accept", ".alls")
+                        dest_rel = field.get("dest", "model_script.alls")
+                        current_file = str(current_value).strip() if current_value else ""
+                        existing_path = local_model_path(
+                            adapter.active_config_path.parent,
+                            current_file or dest_rel,
+                        )
+                        if existing_path.is_file():
+                            file_status_text = f"Active script: {existing_path.name}"
+                        else:
+                            file_status_text = f"No {accept_ext} script uploaded yet."
+
+                        async def upload_single_file(event, k=key, ext=accept_ext, target_rel=dest_rel):
+                            file_uploader.disable()
+                            try:
+                                if Path(event.file.name).suffix.lower() != ext.lower():
+                                    raise ValueError(f"Please upload a {ext} file.")
+                                dest_path = adapter.active_config_path.parent / target_rel
+                                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                                await event.file.save(dest_path)
+                                _autosave(k, target_rel)
+                                file_status.set_text(f"Uploaded {event.file.name} → {target_rel}")
+                                file_status.classes(replace="text-sm text-positive")
+                            except Exception as exc:
+                                file_status.set_text(f"Upload failed: {exc}")
+                                file_status.classes(replace="text-sm text-negative")
+                            finally:
+                                file_uploader.reset()
+                                file_uploader.enable()
+
+                        file_uploader = ui.upload(
+                            label=f"Upload {label}",
+                            auto_upload=True,
+                            on_upload=upload_single_file,
+                        ).props(f"accept={accept_ext}").classes("w-full")
+                        file_status = ui.label(file_status_text).classes("text-sm")
+                        if help_text:
+                            ui.label(help_text).classes("config-field-help")
+                        continue
                     else:
                         continue
 
@@ -493,7 +560,12 @@ def vendor_config_page(slug: str):
             export_status = ui.label('').classes('text-sm')
             export_button = ui.button('Export', icon='play_arrow', on_click=export_model).props('color=negative')
             export_button.disable()
-        ui.label('Exports QNN .cpp and .bin files. Paths must be visible inside the conversion container.').classes('text-sm')
+        export_hint = (
+            'Exports Hailo .har, .hef, and companion artifacts into the configured output directory.'
+            if slug == 'hailo'
+            else 'Exports QNN .cpp and .bin files. Paths must be visible inside the conversion container.'
+        )
+        ui.label(export_hint).classes('text-sm')
         with ui.expansion('Export log', icon='terminal').classes('w-full'):
             export_log = ui.textarea().props('readonly outlined').classes('w-full')
         ui.timer(0.5, refresh_export)
