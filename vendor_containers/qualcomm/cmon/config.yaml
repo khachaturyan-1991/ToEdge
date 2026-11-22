@@ -1,5 +1,5 @@
 model:
-  path: models/14611b1fe8e046c6a7143ab3f3506a04/yolov8n.onnx
+  path: models/715406d9ee9947bc8c5ac93146af94c2/yolov8n.onnx
   inputs:
   - name: images
     shape:
