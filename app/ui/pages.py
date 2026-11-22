@@ -16,16 +16,19 @@ from app.core.model_inputs import inspect_inputs, config_with_inputs, local_mode
 from app.vendors.qualcomm import QualcommAdapter
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+TOKENS_PATH = Path(__file__).parent / "tokens.css"
 CSS_PATH = Path(__file__).parent / "style.css"
 
 
 def _inject_theme():
-    """Inject the custom CSS and font links into the page <head>."""
+    """Inject the design tokens, custom CSS, and font links into the page <head>."""
+    tokens_text = TOKENS_PATH.read_text(encoding="utf-8")
     css_text = CSS_PATH.read_text(encoding="utf-8")
     ui.add_head_html(
+        '<meta name="color-scheme" content="dark light">'
         '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap">'
         '<link rel="stylesheet" href="https://fonts.googleapis.com/icon?family=Material+Icons">'
-        f"<style>{css_text}</style>"
+        f"<style>{tokens_text}\n{css_text}</style>"
     )
 
 
@@ -89,9 +92,9 @@ def _header():
         ui.button(
             icon="dark_mode",
             on_click=lambda: ui.run_javascript(
-                "document.body.classList.toggle('dark-mode');"
+                "document.body.classList.toggle('light-mode');"
             ),
-        ).props("flat round dense").classes("theme-toggle")
+        ).props('flat round dense aria-label="Toggle color theme"').classes("theme-toggle")
 
 
 # ── Landing page ───────────────────────────────────────────────
@@ -247,8 +250,14 @@ def vendor_config_page(slug: str):
             finally:
                 uploader.enable()
 
-        uploader = ui.upload(label='Upload ONNX model', auto_upload=True, on_upload=upload_model).props('accept=.onnx').classes('w-full')
-        model_details()
+        with ui.element("div").classes("config-section"):
+            ui.html(
+                '<div class="config-section-title">'
+                '<span class="material-icons">smart_toy</span>'
+                'Model</div>'
+            )
+            uploader = ui.upload(label='Upload ONNX model', auto_upload=True, on_upload=upload_model).props('accept=.onnx').classes('w-full q-mb-md')
+            model_details()
 
         async def inspect_current_model():
             nonlocal model_error

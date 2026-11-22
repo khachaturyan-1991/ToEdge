@@ -1,70 +1,28 @@
 /* ============================================================
-   ToEdge — Minimalistic Theme  (Dark / Light)
+   ToEdge — Modern Dark Tactile Component Styles
+   Tokens are defined in app/ui/tokens.css (documented in DESIGN.md).
    ============================================================ */
 
-/* ── CSS Custom Properties ─────────────────────────────────── */
-:root {
-    /* palette — light mode (default) */
-    --bg-primary:        #f5f6fa;
-    --bg-card:           #ffffff;
-    --bg-card-hover:     #f0f1f5;
-    --text-primary:      #1a1d26;
-    --text-secondary:    #5a5f72;
-    --text-muted:        #9ca0ad;
-    --border:            #e2e4ea;
-    --accent:            #4f6ef7;
-    --accent-hover:      #3b5ae0;
-    --accent-subtle:     rgba(79, 110, 247, 0.08);
-    --shadow-sm:         0 1px 3px rgba(0,0,0,.04);
-    --shadow-md:         0 4px 16px rgba(0,0,0,.06);
-    --shadow-lg:         0 8px 32px rgba(0,0,0,.08);
-    --radius-sm:         8px;
-    --radius-md:         14px;
-    --radius-lg:         20px;
-    --transition:        .22s cubic-bezier(.4,0,.2,1);
-    --font-family:       'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-
-    /* vendor brand colours */
-    --qualcomm:          #3253DC;
-    --hailo:             #00B4D8;
-    --nxp:               #FFA500;
-    --nvidia:            #76B900;
-}
-
-/* ── Dark mode ─────────────────────────────────────────────── */
-body.dark-mode {
-    --bg-primary:        #0f1117;
-    --bg-card:           #1a1d28;
-    --bg-card-hover:     #242736;
-    --text-primary:      #e8eaf0;
-    --text-secondary:    #a0a4b4;
-    --text-muted:        #6b6f80;
-    --border:            #2a2d3a;
-    --accent:            #6b8aff;
-    --accent-hover:      #8da4ff;
-    --accent-subtle:     rgba(107, 138, 255, 0.10);
-    --shadow-sm:         0 1px 3px rgba(0,0,0,.20);
-    --shadow-md:         0 4px 16px rgba(0,0,0,.30);
-    --shadow-lg:         0 8px 32px rgba(0,0,0,.40);
-}
-
-/* ── Global reset ──────────────────────────────────────────── */
-*, *::before, *::after {
-    box-sizing: border-box;
+/* ── Scoped box-sizing & base ──────────────────────────────── */
+html, body {
     margin: 0;
     padding: 0;
-}
-
-body {
     font-family: var(--font-family);
-    background: var(--bg-primary);
+    background-color: var(--surface-base);
     color: var(--text-primary);
-    transition: background var(--transition), color var(--transition);
+    transition: background-color var(--transition-base), color var(--transition-base);
     -webkit-font-smoothing: antialiased;
 }
 
-/* ── Import Inter font ─────────────────────────────────────── */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+div, header, main, section, nav, label, input, button, textarea, a, span {
+    box-sizing: border-box;
+}
+
+/* ── Accessible Focus Rings (:focus-visible) ───────────────── */
+:where(a:any-link, button, input, select, textarea, [tabindex]:not([tabindex="-1"]), .q-btn, .vendor-card):focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color) !important;
+    outline-offset: var(--focus-ring-offset) !important;
+}
 
 /* ── Top bar / header ──────────────────────────────────────── */
 .toedge-header {
@@ -72,9 +30,12 @@ body {
     align-items: center;
     justify-content: space-between;
     padding: 16px 32px;
-    border-bottom: 1px solid var(--border);
-    background: var(--bg-card);
-    transition: background var(--transition), border-color var(--transition);
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--surface-card);
+    box-shadow: var(--shadow-sm);
+    transition: background-color var(--transition-base),
+                border-color var(--transition-base),
+                box-shadow var(--transition-base);
 }
 
 .toedge-logo {
@@ -93,6 +54,7 @@ body {
     max-width: 960px;
     margin: 0 auto;
     padding: 40px 24px 80px;
+    animation: fadeInUp 0.35s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .page-title {
@@ -100,33 +62,34 @@ body {
     font-weight: 700;
     margin-bottom: 8px;
     color: var(--text-primary);
+    letter-spacing: -0.02em;
 }
 
 .page-subtitle {
-    font-size: 1rem;
+    font-size: 0.98rem;
     color: var(--text-secondary);
-    margin-bottom: 36px;
+    margin-bottom: 28px;
     font-weight: 400;
 }
 
 /* ── Vendor cards grid ─────────────────────────────────────── */
 .vendor-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
     gap: 20px;
 }
 
 .vendor-card {
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-card);
     padding: 32px 24px;
     text-align: center;
     cursor: pointer;
-    transition: transform var(--transition),
-                box-shadow var(--transition),
-                border-color var(--transition),
-                background var(--transition);
+    transition: transform var(--transition-base),
+                box-shadow var(--transition-base),
+                border-color var(--transition-base),
+                background-color var(--transition-base);
     box-shadow: var(--shadow-sm);
     position: relative;
     overflow: hidden;
@@ -141,17 +104,23 @@ body {
     height: 3px;
     background: var(--card-accent, var(--accent));
     opacity: 0;
-    transition: opacity var(--transition);
+    transition: opacity var(--transition-base);
 }
 
-.vendor-card:hover {
+.vendor-card:hover:not(.disabled) {
     transform: translateY(-4px);
+    background: var(--surface-card-hover);
     box-shadow: var(--shadow-lg);
-    border-color: var(--card-accent, var(--accent));
+    border-color: var(--border-hover);
 }
 
-.vendor-card:hover::before {
+.vendor-card:hover:not(.disabled)::before {
     opacity: 1;
+}
+
+.vendor-card.disabled {
+    opacity: 0.52;
+    cursor: not-allowed;
 }
 
 .vendor-card .vendor-icon {
@@ -170,7 +139,7 @@ body {
 
 .vendor-card .vendor-desc {
     font-size: 0.82rem;
-    color: var(--text-muted);
+    color: var(--text-secondary);
     line-height: 1.45;
 }
 
@@ -180,23 +149,32 @@ body {
 .vendor-card.nxp       { --card-accent: var(--nxp); }
 .vendor-card.nvidia    { --card-accent: var(--nvidia); }
 
-/* ── Config editor ─────────────────────────────────────────── */
-.config-section {
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    padding: 28px 28px 20px;
+/* ── Elevated cards & config sections ──────────────────────── */
+.config-section,
+.tactile-card {
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-card);
+    padding: 26px 28px 22px;
     margin-bottom: 20px;
     box-shadow: var(--shadow-sm);
-    transition: background var(--transition), border-color var(--transition);
+    transition: background-color var(--transition-base),
+                border-color var(--transition-base),
+                box-shadow var(--transition-base);
+}
+
+.config-section:hover,
+.tactile-card:hover {
+    border-color: var(--border-hover);
+    box-shadow: var(--shadow-md);
 }
 
 .config-section-title {
-    font-size: 0.82rem;
+    font-size: 0.80rem;
     font-weight: 600;
     text-transform: uppercase;
-    letter-spacing: 0.8px;
-    color: var(--text-muted);
+    letter-spacing: 0.08em;
+    color: var(--text-secondary);
     margin-bottom: 20px;
     display: flex;
     align-items: center;
@@ -204,7 +182,7 @@ body {
 }
 
 .config-section-title .material-icons {
-    font-size: 1.1rem;
+    font-size: 1.15rem;
     color: var(--accent);
 }
 
@@ -231,6 +209,7 @@ body {
 .config-field-control .q-field__native,
 .config-field-control .q-field__input {
     text-align: center;
+    color: var(--text-primary) !important;
 }
 
 .config-field-control .q-select .q-field__native {
@@ -238,13 +217,12 @@ body {
 }
 
 .config-field-control input.q-field__native {
-    padding-left: 12px;
-    padding-right: 12px;
+    padding-inline: 12px;
 }
 
 .config-field-help {
-    margin-top: 5px;
-    font-size: 0.75rem;
+    margin-top: 6px;
+    font-size: 0.76rem;
     line-height: 1.5;
     color: var(--text-secondary);
 }
@@ -260,47 +238,183 @@ body {
     }
 }
 
+/* ── Tactile recessed form fields (Quasar QField / QInput / QSelect) ── */
+.q-field--outlined .q-field__control {
+    background: var(--surface-field) !important;
+    border-radius: var(--radius-input) !important;
+    box-shadow: var(--highlight-field-inner) !important;
+    transition: background-color var(--transition-base),
+                border-color var(--transition-base),
+                box-shadow var(--transition-base) !important;
+}
+
+.q-field--outlined .q-field__control::before {
+    border: 1px solid var(--border-subtle) !important;
+    border-radius: var(--radius-input) !important;
+    transition: border-color var(--transition-base) !important;
+}
+
+.q-field--outlined:hover .q-field__control::before {
+    border-color: var(--border-hover) !important;
+}
+
+.q-field--outlined.q-field--focused .q-field__control {
+    background: var(--surface-field-focus) !important;
+}
+
+.q-field--outlined.q-field--focused .q-field__control::after {
+    border-width: 1px !important;
+    border-color: var(--border-focus) !important;
+    border-radius: var(--radius-input) !important;
+}
+
+.q-field--outlined.q-field--readonly .q-field__control {
+    background: var(--surface-field-readonly) !important;
+}
+
+.q-field__native,
+.q-field__prefix,
+.q-field__suffix,
+.q-field__input,
+.q-select__dropdown-icon {
+    color: var(--text-primary) !important;
+}
+
+/* Dropdown menu surface */
+.q-menu {
+    background: var(--surface-card) !important;
+    color: var(--text-primary) !important;
+    border: 1px solid var(--border-hover) !important;
+    border-radius: var(--radius-card) !important;
+    box-shadow: var(--shadow-md) !important;
+}
+
+.q-item:hover {
+    background: var(--surface-field) !important;
+}
+
+/* ── Uploader & Expansion Log Cards ────────────────────────── */
+.q-uploader {
+    background: var(--surface-card) !important;
+    border: 1px solid var(--border-subtle) !important;
+    border-radius: var(--radius-card) !important;
+    box-shadow: var(--shadow-sm) !important;
+    color: var(--text-primary) !important;
+    transition: border-color var(--transition-base), box-shadow var(--transition-base) !important;
+}
+
+.q-uploader:hover {
+    border-color: var(--border-hover) !important;
+    box-shadow: var(--shadow-md) !important;
+}
+
+.q-uploader__header {
+    background: var(--surface-field) !important;
+    border-bottom: 1px solid var(--border-subtle) !important;
+    color: var(--text-primary) !important;
+}
+
+.q-uploader__list {
+    background: var(--surface-card) !important;
+    color: var(--text-secondary) !important;
+}
+
+.q-expansion-item {
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-sm);
+    overflow: hidden;
+    transition: border-color var(--transition-base), box-shadow var(--transition-base);
+}
+
+.q-expansion-item:hover {
+    border-color: var(--border-hover);
+}
+
+/* ── Pill / Rounded Tactile Buttons ────────────────────────── */
+.q-btn:not(.q-btn--round) {
+    border-radius: var(--radius-pill) !important;
+    padding-inline: 20px !important;
+    font-weight: 600 !important;
+    letter-spacing: 0.01em !important;
+    text-transform: none !important;
+    border: 1px solid var(--border-subtle) !important;
+    box-shadow: var(--shadow-sm) !important;
+    transition: background-color var(--transition-base),
+                border-color var(--transition-base),
+                box-shadow var(--transition-base),
+                transform var(--transition-base) !important;
+}
+
+.q-btn:hover:not(:disabled) {
+    border-color: var(--border-hover) !important;
+    box-shadow: var(--shadow-md) !important;
+    transform: translateY(-1px);
+}
+
+.q-btn--outline {
+    background: var(--surface-field) !important;
+    color: var(--text-primary) !important;
+}
+
+.q-btn--outline:hover:not(:disabled) {
+    background: var(--surface-field-focus) !important;
+}
+
 /* ── Status pill ───────────────────────────────────────────── */
 .save-indicator {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     padding: 6px 14px;
-    border-radius: 99px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-subtle);
     font-size: 0.78rem;
     font-weight: 500;
-    transition: all var(--transition);
+    margin-bottom: 16px;
+    box-shadow: var(--highlight-inner);
+    transition: background-color var(--transition-base),
+                color var(--transition-base),
+                border-color var(--transition-base);
 }
 
 .save-indicator.saved {
-    background: rgba(76, 175, 80, 0.10);
-    color: #4CAF50;
+    background: var(--status-positive-bg);
+    color: var(--status-positive);
+    border-color: rgba(52, 211, 153, 0.28);
 }
 
 .save-indicator.saving {
     background: var(--accent-subtle);
     color: var(--accent);
+    border-color: rgba(107, 138, 255, 0.32);
 }
 
 /* ── Theme toggle button ───────────────────────────────────── */
 .theme-toggle {
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
+    background: var(--surface-field) !important;
+    border: 1px solid var(--border-subtle) !important;
+    border-radius: var(--radius-pill) !important;
     padding: 8px;
     cursor: pointer;
-    color: var(--text-secondary);
+    color: var(--text-primary) !important;
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: all var(--transition);
+    box-shadow: var(--shadow-sm);
+    transition: background-color var(--transition-base),
+                border-color var(--transition-base),
+                color var(--transition-base),
+                transform var(--transition-base);
     width: 38px;
     height: 38px;
 }
 
-.theme-toggle:hover {
-    background: var(--bg-card-hover);
-    color: var(--accent);
+.theme-toggle:hover:not(:disabled) {
+    background: var(--surface-field-focus) !important;
+    border-color: var(--border-hover) !important;
+    color: var(--accent) !important;
 }
 
 /* ── Breadcrumb ────────────────────────────────────────────── */
@@ -317,7 +431,7 @@ body {
     color: var(--accent);
     text-decoration: none;
     font-weight: 500;
-    transition: color var(--transition);
+    transition: color var(--transition-base);
 }
 
 .breadcrumb a:hover {
@@ -333,12 +447,7 @@ body {
     padding: 0 !important;
 }
 
-/* subtle animation on page load */
 @keyframes fadeInUp {
     from { opacity: 0; transform: translateY(12px); }
     to   { opacity: 1; transform: translateY(0); }
-}
-
-.page-container {
-    animation: fadeInUp 0.4s ease-out;
 }
