@@ -1,0 +1,22 @@
+.PHONY: setup up down build-ui build-qualcomm build-hailo test
+
+setup:
+	./setup.sh
+
+up: setup
+	docker compose up -d
+
+down:
+	docker compose down
+
+build-ui: setup
+	docker compose up -d --build ui
+
+build-qualcomm: setup
+	docker compose -f vendor_containers/qualcomm/compose.yaml build qairt
+
+build-hailo: setup
+	docker compose -f vendor_containers/hailo/compose.yaml build hailo
+
+test:
+	docker compose run --rm --no-deps -v "$(PWD)/tests:/workspace/tests:ro" ui python -m unittest discover -s tests -v
