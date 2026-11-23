@@ -31,10 +31,12 @@ RUN apt-get update && apt-get install -y \
 
 # Download the public Qualcomm Community SDK (HTTP failures are fatal).
 ARG QAIRT_VERSION=2.45.0.260326
+ARG QAIRT_SHA256=""
 
 RUN curl -fL --retry 3 \
     "https://softwarecenter.qualcomm.com/api/download/software/sdks/Qualcomm_AI_Runtime_Community/All/${QAIRT_VERSION}/v${QAIRT_VERSION}.zip" \
-    -o /tmp/qairt.zip
+    -o /tmp/qairt.zip \
+    && if [ -n "${QAIRT_SHA256}" ]; then echo "${QAIRT_SHA256}  /tmp/qairt.zip" | sha256sum -c -; fi
 
 RUN mkdir -p /opt/qairt \
     && unzip -q /tmp/qairt.zip -d /opt/qairt \

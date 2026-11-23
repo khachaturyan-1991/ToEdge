@@ -1,5 +1,6 @@
-nicegui>=4.0,<5
-PyYAML>=6.0
-docker>=7.0
-onnx>=1.19,<2
-Pillow>=10.0
+nicegui==4.0.0
+PyYAML==6.0.4
+docker==7.2.0
+onnx==1.23.2
+Pillow==13.0.0
+numpy==2.5.5
