@@ -27,6 +27,15 @@ class DockerRunner:
                       working_dir=None, name=None) -> str:
         # Require an explicitly installed image; never download during an export.
         self.client.images.get(image)
+        if name:
+            try:
+                existing = self.client.containers.get(name)
+            except docker.errors.NotFound:
+                existing = None
+            if existing is not None:
+                if existing.status == 'running':
+                    raise RuntimeError(f"Export container '{name}' is already running.")
+                existing.remove(force=True)
         translated = {self.host_path(path): spec for path, spec in (volumes or {}).items()}
         container = self.client.containers.run(
             image, command, volumes=translated, environment=environment,
