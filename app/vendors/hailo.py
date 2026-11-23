@@ -59,6 +59,15 @@ class HailoAdapter(VendorAdapter):
                 "section": "Calibration",
                 "icon": "description",
             },
+            {
+                "key": "parser.end_node_names",
+                "label": "End Node Names",
+                "type": "text",
+                "optional": True,
+                "help": "Optional JSON list or comma-separated output node names (leave empty to use model outputs).",
+                "section": "Parser",
+                "icon": "account_tree",
+            },
             *self.quantization_fields(),
             *self.output_fields(
                 "Directory where compiled artifacts (.har, .hef, logs) are written."

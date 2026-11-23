@@ -104,8 +104,10 @@ def vendor_config_page(slug: str):
         model_revision = 0
 
         def fields_complete() -> bool:
-            """True when every adapter config field has a non-empty value."""
+            """True when every required adapter config field has a non-empty value."""
             for f in adapter.config_fields:
+                if f.get("optional"):
+                    continue
                 value = get_nested(config, f["key"])
                 if value is None or (isinstance(value, str) and not value.strip()):
                     return False
@@ -298,7 +300,10 @@ def vendor_config_page(slug: str):
                     ui.label(label)
                 with ui.element("div").classes("config-field-control"):
                     if ftype == "text":
-                        display_value = str(current_value) if current_value is not None else ""
+                        if isinstance(current_value, list):
+                            display_value = json.dumps(current_value) if current_value else ""
+                        else:
+                            display_value = str(current_value) if current_value is not None else ""
                         control = ui.input(value=display_value)
                     elif ftype == "number":
                         control = ui.number(value=current_value or 0)

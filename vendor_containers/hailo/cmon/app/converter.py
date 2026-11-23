@@ -207,8 +207,13 @@ class Converter:
 
         parser_cfg = dict(self.cfg.get("parser", {}) or {})
         model_inputs = self.cfg.get("model", {}).get("inputs") or []
-        start_nodes = parser_cfg.get("start_node_names")
-        net_input_shapes = parser_cfg.get("net_input_shapes")
+        start_nodes = parser_cfg.get("start_node_names") or None
+        net_input_shapes = parser_cfg.get("net_input_shapes") or None
+        raw_end_nodes = parser_cfg.get("end_node_names")
+        if isinstance(raw_end_nodes, str):
+            end_nodes = [n.strip() for n in raw_end_nodes.split(",") if n.strip()] or None
+        else:
+            end_nodes = raw_end_nodes or None
         if len(model_inputs) == 1:
             inp = model_inputs[0]
             if inp.get("name") and inp.get("shape"):
@@ -225,7 +230,7 @@ class Converter:
             str(onnx_path),
             net_name,
             start_node_names=start_nodes,
-            end_node_names=parser_cfg.get("end_node_names"),
+            end_node_names=end_nodes,
             net_input_shapes=net_input_shapes,
         )
 

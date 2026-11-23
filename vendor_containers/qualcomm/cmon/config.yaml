@@ -1,25 +1,14 @@
 model:
-  path: models/715406d9ee9947bc8c5ac93146af94c2/yolov8n.onnx
-  inputs:
-  - name: images
-    shape:
-    - 1
-    - 3
-    - 640
-    - 640
-    dtype: float32
+  path: ""
+
 calibration:
   directory: calibration/
-  input_shape:
-  - 1
-  - 3
-  - 640
-  - 640
-  dtype: float32
+
 quantization:
   weights_bitwidth: 8
   act_bitwidth: 8
   float_bitwidth: 16
+
 output:
   directory: output/
-  name: yolov8n
+  name: model
