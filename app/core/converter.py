@@ -2,6 +2,7 @@
 from collections import deque
 from copy import deepcopy
 from pathlib import Path
+import shutil
 from threading import Lock
 from uuid import uuid4
 
@@ -9,7 +10,39 @@ from app.core.config import save_config
 from app.core.docker_runner import DockerRunner
 from app.core.model_inputs import inspect_inputs, config_with_inputs, local_model_path
 
-_EXPORT_LOCK = Lock()
+_VENDOR_LOCKS_GUARD = Lock()
+_VENDOR_LOCKS: dict[str, Lock] = {}
+MAX_RETAINED_JOBS = 10
+MAX_RETAINED_MODELS = 5
+
+
+def get_export_lock(vendor_slug: str) -> Lock:
+    """Return the per-vendor export lock so different vendors can export concurrently."""
+    with _VENDOR_LOCKS_GUARD:
+        lock = _VENDOR_LOCKS.get(vendor_slug)
+        if lock is None:
+            lock = Lock()
+            _VENDOR_LOCKS[vendor_slug] = lock
+        return lock
+
+
+def _prune_old_subdirs(parent: Path, keep: int, protected: set[Path] | None = None) -> None:
+    """Keep the `keep` newest subdirectories (plus any protected paths) and remove older ones."""
+    if not parent.is_dir():
+        return
+    protected_resolved = {p.resolve() for p in (protected or set())}
+    subdirs = sorted(
+        (d for d in parent.iterdir() if d.is_dir()),
+        key=lambda d: d.stat().st_mtime,
+        reverse=True,
+    )
+    retained = 0
+    for d in subdirs:
+        if d.resolve() in protected_resolved:
+            continue
+        retained += 1
+        if retained > keep:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 class ConversionJob:
@@ -22,18 +55,21 @@ class ConversionJob:
         self.container_id = None
 
     def start(self, adapter, runner_factory=DockerRunner):
-        if not _EXPORT_LOCK.acquire(blocking=False):
+        export_lock = get_export_lock(self.vendor_slug)
+        if not export_lock.acquire(blocking=False):
             self.status = 'failed'
-            self.error = 'Another export is running. Wait for it to finish.'
+            self.error = f'Another {self.vendor_slug} export is running. Wait for it to finish.'
             return
         runner = None
         finished = False
+        root = None
         try:
             self.status = 'running'
             if not str(self.config.get('model', {}).get('path', '')).strip():
                 raise ValueError('Enter a model path before exporting.')
             root = adapter.active_config_path.parent
-            inputs = inspect_inputs(local_model_path(root, self.config['model']['path']))
+            model_file = local_model_path(root, self.config['model']['path'])
+            inputs = inspect_inputs(model_file)
             error = adapter.input_error(inputs)
             if error:
                 raise ValueError(error)
@@ -42,6 +78,8 @@ class ConversionJob:
             job_dir.mkdir(parents=True)
             snapshot = job_dir / 'config.yaml'
             save_config(self.config, str(snapshot))
+            _prune_old_subdirs(root / 'output' / '.jobs', keep=MAX_RETAINED_JOBS, protected={job_dir})
+            _prune_old_subdirs(root / 'models', keep=MAX_RETAINED_MODELS, protected={model_file.parent})
             runner = runner_factory()
             self.container_id = runner.run_container(
                 adapter.docker_image(),
@@ -73,4 +111,4 @@ class ConversionJob:
                         runner.close()
                     except Exception as exc:
                         self.logs.append(f'Could not close Docker client: {exc}')
-            _EXPORT_LOCK.release()
+            export_lock.release()
