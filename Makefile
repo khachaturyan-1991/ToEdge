@@ -20,5 +20,8 @@ build-hailo: setup
 	./scripts/setup.sh hailo
 	docker compose -f vendor_containers/hailo/compose.yaml build hailo
 
+build-nxp: setup
+	docker compose -f vendor_containers/nxp/compose.yaml build nxp
+
 test:
 	docker compose run --rm --no-deps -v "$(PWD)/tests:/workspace/tests:ro" ui python -m unittest discover -s tests -v

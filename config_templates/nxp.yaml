@@ -1,0 +1,14 @@
+model:
+  path: ""
+
+calibration:
+  directory: calibration/
+
+quantization:
+  weights_bitwidth: 8
+  act_bitwidth: 8
+  float_bitwidth: 16
+
+output:
+  directory: output/
+  name: model

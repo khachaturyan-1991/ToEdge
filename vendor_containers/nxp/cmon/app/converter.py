@@ -1,0 +1,161 @@
+"""NXP ONNX -> SavedModel -> Quantized TFLite converter driven by config.yaml."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+
+import tensorflow as tf
+import yaml
+
+try:
+    from app.dataloader import create_representative_dataset, resolve_path, ROOT
+except ImportError:
+    from dataloader import create_representative_dataset, resolve_path, ROOT
+
+
+PRECISION_MAP: dict[str, tf.DType] = {
+    "int8": tf.int8,
+    "float16": tf.float16,
+    "float32": tf.float32,
+}
+
+BITWIDTH_TO_PRECISION: dict[int, str] = {
+    4: "int8",
+    8: "int8",
+    16: "float16",
+    32: "float32",
+}
+
+
+def load_yaml(config_path: str | Path) -> dict:
+    resolved = resolve_path(config_path)
+    if not resolved.is_file():
+        raise FileNotFoundError(f"Config file not found: {config_path}")
+    with resolved.open("r", encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
+def _resolve_precision_key(config: dict) -> str:
+    if config.get("quantization_weights"):
+        return str(config["quantization_weights"]).lower()
+    quant_cfg = config.get("quantization", {}) or {}
+    weights_bw = int(quant_cfg.get("weights_bitwidth", 8))
+    act_bw = int(quant_cfg.get("act_bitwidth", 8))
+    if weights_bw <= 8 and act_bw <= 8:
+        return "int8"
+    if weights_bw == 16 or act_bw == 16:
+        return "float16"
+    return BITWIDTH_TO_PRECISION.get(weights_bw, "int8")
+
+
+class Converter:
+
+    def __init__(self, config: dict | str | Path):
+        if isinstance(config, (str, Path)):
+            self.cfg = load_yaml(config)
+        else:
+            self.cfg = config
+        self.precision_key = _resolve_precision_key(self.cfg)
+        if self.precision_key not in PRECISION_MAP:
+            raise ValueError(
+                f"Unsupported precision '{self.precision_key}'. "
+                f"Choose from: {list(PRECISION_MAP.keys())}"
+            )
+        self.dtype = PRECISION_MAP[self.precision_key]
+        self.representative_dataset = (
+            create_representative_dataset(self.cfg)
+            if self.precision_key == "int8"
+            else None
+        )
+
+    def _prepare_saved_model(self, output_dir: Path) -> Path:
+        """Return path to TF SavedModel directory, converting from ONNX if needed."""
+        raw_model = (
+            self.cfg.get("model", {}).get("path")
+            or self.cfg.get("saved_model_path")
+        )
+        if not raw_model:
+            raise ValueError("Model path is not configured in config.yaml")
+
+        source_path = resolve_path(raw_model)
+        if source_path.is_dir():
+            return source_path
+        if not source_path.is_file():
+            raise FileNotFoundError(f"Model file not found: {source_path}")
+
+        saved_model_dir = output_dir / "saved_model"
+        saved_model_dir.mkdir(parents=True, exist_ok=True)
+        print(f"Converting ONNX model {source_path} to TensorFlow SavedModel...", flush=True)
+        import numpy as np
+        import onnx2tf
+        import onnx2tf.onnx2tf as onnx2tf_mod
+        import onnx2tf.utils.common_functions as onnx2tf_cf
+
+        def _offline_test_image_data() -> np.ndarray:
+            rng = np.random.default_rng(42)
+            return rng.random((20, 128, 128, 3), dtype=np.float32)
+
+        onnx2tf_cf.download_test_image_data = _offline_test_image_data
+        onnx2tf_mod.download_test_image_data = _offline_test_image_data
+
+        onnx2tf.convert(
+            input_onnx_file_path=str(source_path),
+            output_folder_path=str(saved_model_dir),
+            non_verbose=True,
+        )
+        return saved_model_dir
+
+    def _output_paths(self) -> tuple[Path, Path]:
+        out_cfg = self.cfg.get("output", {}) or {}
+        out_dir = resolve_path(out_cfg.get("directory") or "output/")
+        out_name = (out_cfg.get("name") or "model").strip()
+        if self.cfg.get("output_tflite_path"):
+            out_file = resolve_path(self.cfg["output_tflite_path"])
+            return out_file.parent, out_file
+        return out_dir, out_dir / f"{out_name}.tflite"
+
+    def convert(self) -> Path:
+        output_dir, output_path = self._output_paths()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        saved_model_dir = self._prepare_saved_model(output_dir)
+
+        print(f"Quantizing SavedModel to TFLite ({self.precision_key})...", flush=True)
+        converter = tf.lite.TFLiteConverter.from_saved_model(str(saved_model_dir))
+        converter.optimizations = [tf.lite.Optimize.DEFAULT]
+
+        if self.precision_key == "int8":
+            converter.representative_dataset = self.representative_dataset
+            converter.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS_INT8]
+            converter.inference_input_type = self.dtype
+            converter.inference_output_type = self.dtype
+        elif self.precision_key == "float16":
+            converter.target_spec.supported_types = [tf.float16]
+
+        tflite_model = converter.convert()
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(tflite_model)
+        print(f"Model converted to {output_path}", flush=True)
+        return output_path
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Convert ONNX model to quantized NXP TFLite using a YAML config."
+    )
+    parser.add_argument(
+        "--config",
+        "-c",
+        default="config.yaml",
+        type=Path,
+        help="Path to YAML config file.",
+    )
+    args = parser.parse_args()
+    converter = Converter(args.config)
+    converter.convert()
+
+
+if __name__ == "__main__":
+    main()

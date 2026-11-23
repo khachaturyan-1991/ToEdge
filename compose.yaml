@@ -10,6 +10,7 @@ services:
       - ./config_templates:/workspace/config_templates:ro
       - ./vendor_containers/qualcomm/cmon:/workspace/vendor_containers/qualcomm/cmon:rw
       - ./vendor_containers/hailo/cmon:/workspace/vendor_containers/hailo/cmon:rw
+      - ./vendor_containers/nxp/cmon:/workspace/vendor_containers/nxp/cmon:rw
       - ./jobs:/workspace/jobs:rw
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
@@ -17,6 +18,7 @@ services:
       - TOEDGE_PORT=${TOEDGE_PORT:-8080}
       - QAIRT_IMAGE=${QAIRT_IMAGE:-qairt-local:2.45}
       - HAILO_IMAGE=${HAILO_IMAGE:-hailo-local:5.3}
+      - NXP_IMAGE=${NXP_IMAGE:-nxp-local:1.0}
       - TARGET_PLATFORM=${TARGET_PLATFORM:-linux/amd64}
       - WORKER_MEM_LIMIT=${WORKER_MEM_LIMIT:-}
     restart: unless-stopped
@@ -26,3 +28,12 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  nxp:
+    build:
+      context: ./vendor_containers/nxp
+      dockerfile: Dockerfile
+    platform: ${TARGET_PLATFORM:-linux/amd64}
+    image: ${NXP_IMAGE:-nxp-local:1.0}
+    command: ["true"]
+    restart: "no"

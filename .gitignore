@@ -7,6 +7,9 @@ vendor_containers/hailo/cmon/models/
 vendor_containers/hailo/cmon/calibration/
 vendor_containers/hailo/cmon/output/
 vendor_containers/hailo/cmon/.install_logs/
+vendor_containers/nxp/cmon/models/
+vendor_containers/nxp/cmon/calibration/
+vendor_containers/nxp/cmon/output/
 __pycache__/
 *.pyc
 *.pyo

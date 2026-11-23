@@ -1,0 +1,14 @@
+services:
+  nxp:
+    build: .
+    platform: ${TARGET_PLATFORM:-linux/amd64}
+    image: ${NXP_IMAGE:-nxp-local:1.0}
+    container_name: nxp-dev
+    working_dir: /workspace/cmon
+    volumes:
+      - ./cmon:/workspace/cmon
+    restart: unless-stopped
+    init: true
+    stdin_open: true
+    tty: true
+    command: ["sleep", "infinity"]

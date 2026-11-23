@@ -21,6 +21,7 @@ from app.ui.components import (
     render_vendor_grid,
 )
 from app.vendors.hailo import HailoAdapter
+from app.vendors.nxp import NxpAdapter
 from app.vendors.qualcomm import QualcommAdapter
 
 
@@ -41,10 +42,10 @@ VENDORS: dict[str, dict] = {
     },
     "nxp": {
         "name": "NXP",
-        "desc": "eIQ / TensorRT — NPU",
+        "desc": "eIQ / LiteRT — INT8, FP16",
         "icon": "settings_input_component",
-        "adapter": None,
-        "enabled": False,
+        "adapter": NxpAdapter(),
+        "enabled": True,
     },
     "nvidia": {
         "name": "NVIDIA Jetson",

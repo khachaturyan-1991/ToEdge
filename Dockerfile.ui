@@ -12,7 +12,7 @@ COPY app/ ./app/
 COPY config_templates/ ./config_templates/
 
 # Ensure vendor cmon mount points exist (cmon is bind-mounted at runtime)
-RUN mkdir -p vendor_containers/qualcomm/cmon vendor_containers/hailo/cmon
+RUN mkdir -p vendor_containers/qualcomm/cmon vendor_containers/hailo/cmon vendor_containers/nxp/cmon
 
 EXPOSE 8080
 
