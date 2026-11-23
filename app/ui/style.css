@@ -49,6 +49,44 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
     color: var(--accent);
 }
 
+.toedge-header-left {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+}
+
+.header-nav-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 14px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-field);
+    color: var(--text-primary);
+    font-size: 0.84rem;
+    font-weight: 500;
+    text-decoration: none;
+    box-shadow: var(--shadow-sm);
+    transition: background-color var(--transition-base),
+                border-color var(--transition-base),
+                color var(--transition-base),
+                transform var(--transition-base);
+}
+
+.header-nav-link:hover {
+    background: var(--surface-field-focus);
+    border-color: var(--border-hover);
+    color: var(--accent);
+    transform: translateY(-1px);
+}
+
+.save-indicator.missing {
+    background: var(--status-negative-bg);
+    color: var(--status-negative);
+    border-color: rgba(248, 113, 113, 0.28);
+}
+
 /* ── Page container ────────────────────────────────────────── */
 .page-container {
     max-width: 960px;

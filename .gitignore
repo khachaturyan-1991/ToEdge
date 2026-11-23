@@ -22,6 +22,7 @@ __pycache__/
 *.tflite
 *.pb
 *.pth
+*.zip
 .DS_Store
 .env
 skills-lock.json

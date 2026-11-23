@@ -9,6 +9,7 @@ from nicegui import ui, run as ng_run
 
 from app.core.calibration_pipeline import ALLOWED_IMAGE_EXTS
 from app.core.config import get_nested
+from app.core.docker_runner import check_vendor_image
 from app.core.model_inputs import local_model_path
 
 TOKENS_PATH = Path(__file__).parent / "tokens.css"
@@ -26,9 +27,11 @@ def inject_theme() -> None:
 
 
 def render_header() -> None:
-    """Render the shared top bar with logo and theme toggle."""
+    """Render the shared top bar with logo, Install SDKs nav link, and theme toggle."""
     with ui.element("div").classes("toedge-header"):
-        ui.html('<div class="toedge-logo">To<span>Edge</span></div>')
+        with ui.element("div").classes("toedge-header-left"):
+            ui.html('<a href="/" class="toedge-logo" style="text-decoration:none;">To<span>Edge</span></a>')
+            ui.link("Install SDKs", "/install").classes("header-nav-link")
         ui.button(
             icon="dark_mode",
             on_click=lambda: ui.run_javascript(
@@ -52,6 +55,13 @@ def render_vendor_grid(vendors: dict[str, dict]) -> None:
     with ui.element("div").classes("vendor-grid"):
         for slug, info in vendors.items():
             enabled = info["enabled"]
+            adapter = info.get("adapter")
+            image_ready = (
+                enabled
+                and adapter is not None
+                and check_vendor_image(adapter.docker_image()) is None
+            )
+            target_route = f"/vendor/{slug}" if image_ready else "/install"
             with ui.element("div").classes(
                 f"vendor-card {slug}" + ("" if enabled else " disabled")
             ) as card:
@@ -64,7 +74,7 @@ def render_vendor_grid(vendors: dict[str, dict]) -> None:
                         "margin-top:10px; font-style:italic;"
                     )
                 else:
-                    card.on("click", lambda s=slug: ui.navigate.to(f"/vendor/{s}"))
+                    card.on("click", lambda route=target_route: ui.navigate.to(route))
                     card.style("cursor:pointer;")
 
 

@@ -12,6 +12,12 @@ from app.core.calibration_pipeline import ALLOWED_IMAGE_EXTS
 from app.core.config import get_nested, load_config, save_config, set_nested
 from app.core.converter import ConversionJob
 from app.core.docker_runner import check_vendor_image
+from app.core.image_builder import (
+    QUALCOMM_QAIRT_VERSIONS,
+    ImageBuildJob,
+    available_disk_gb,
+    find_hailo_wheels,
+)
 from app.core.model_inputs import inspect_inputs, local_model_path
 from app.ui.components import (
     inject_theme,
@@ -69,6 +75,193 @@ def landing_page():
                     badge_cls = "save-indicator saved" if ok else "text-warning text-sm"
                     ui.label(f"{'●' if ok else '▲'} {vname} ({img}): {'ready' if ok else 'not built'}").classes(badge_cls)
         render_vendor_grid(VENDORS)
+
+
+@ui.page("/install")
+def install_sdks_page():
+    """Single-page vendor SDK container installer and status dashboard."""
+    inject_theme()
+    render_header()
+    with ui.element("div").classes("page-container"):
+        render_breadcrumb("Install SDKs")
+        ui.label("Install SDKs").classes("page-title")
+        ui.label(
+            "Build and manage local vendor SDK containers required for model conversion."
+        ).classes("page-subtitle")
+
+        free_gb = available_disk_gb("/workspace")
+        ui.label(f"● Available disk space: {free_gb:.1f} GB free").classes(
+            "save-indicator saved"
+        )
+
+        build_jobs: dict[str, ImageBuildJob | None] = {
+            slug: None for slug in VENDORS
+        }
+        log_widgets: dict[str, ui.textarea] = {}
+
+        def refresh_build_logs():
+            for s, job in build_jobs.items():
+                if job is not None and s in log_widgets:
+                    log_widgets[s].set_value("".join(list(job.logs)))
+
+        for slug, info in VENDORS.items():
+            if not info["enabled"] or info["adapter"] is None:
+                continue
+            adapter = info["adapter"]
+            vendor_dir = adapter.cmon_dir.parent
+            image_tag = adapter.docker_image()
+            is_ready = check_vendor_image(image_tag) is None
+
+            with ui.element("div").classes("tactile-card"):
+                with ui.row().classes("items-center justify-between w-full q-mb-md"):
+                    with ui.row().classes("items-center gap-2"):
+                        ui.icon(info["icon"]).style("font-size:1.5rem; color:var(--accent);")
+                        ui.label(f"{info['name']} ({adapter.name})").style(
+                            "font-size:1.1rem; font-weight:600; color:var(--text-primary);"
+                        )
+                    status_pill = ui.label(
+                        f"● Ready ({image_tag})" if is_ready else "▲ Not installed"
+                    ).classes(
+                        "save-indicator saved" if is_ready else "save-indicator missing"
+                    ).style("margin-bottom:0;")
+
+                qairt_version_select = None
+                hailo_whl_state = {"name": ""}
+
+                if slug == "qualcomm":
+                    with ui.element("div").classes("config-field"):
+                        with ui.element("label").classes("config-field-label"):
+                            ui.label("QAIRT Version")
+                        with ui.element("div").classes("config-field-control"):
+                            qairt_version_select = ui.select(
+                                options=QUALCOMM_QAIRT_VERSIONS,
+                                value=QUALCOMM_QAIRT_VERSIONS[0],
+                            ).props("outlined dense").classes("w-full")
+                            ui.label(
+                                "The Qualcomm Community SDK archive downloads automatically from Qualcomm Software Center during the container build."
+                            ).classes("config-field-help")
+
+                elif slug == "hailo":
+                    existing_whls = find_hailo_wheels(vendor_dir)
+                    if existing_whls:
+                        hailo_whl_state["name"] = existing_whls[-1].name
+
+                    with ui.element("div").classes("config-field"):
+                        with ui.element("label").classes("config-field-label"):
+                            ui.label("Hailo DFC Wheel (.whl)")
+                        with ui.element("div").classes("config-field-control"):
+                            whl_status = ui.label(
+                                f"Detected wheel: {hailo_whl_state['name']}"
+                                if hailo_whl_state["name"]
+                                else "Upload hailo_dataflow_compiler-*.whl to enable installation."
+                            ).classes("text-sm q-mt-xs")
+
+                            async def upload_hailo_whl(
+                                event,
+                                vdir=vendor_dir,
+                                state=hailo_whl_state,
+                                status_lbl=whl_status,
+                            ):
+                                try:
+                                    fname = Path(event.file.name.replace("\\", "/")).name
+                                    if Path(fname).suffix.lower() != ".whl":
+                                        raise ValueError("Please upload a .whl file.")
+                                    vdir.mkdir(parents=True, exist_ok=True)
+                                    dest = vdir / fname
+                                    await event.file.save(dest)
+                                    state["name"] = fname
+                                    status_lbl.set_text(f"Uploaded wheel: {fname}")
+                                    status_lbl.classes(replace="text-sm text-positive q-mt-xs")
+                                    install_btn.enable()
+                                except Exception as exc:
+                                    status_lbl.set_text(f"Wheel upload failed: {exc}")
+                                    status_lbl.classes(replace="text-sm text-negative q-mt-xs")
+
+                            ui.upload(
+                                label="Upload Hailo SDK .whl",
+                                auto_upload=True,
+                                on_upload=upload_hailo_whl,
+                            ).props("accept=.whl").classes("w-full")
+                            ui.label(
+                                "Private Hailo Dataflow Compiler wheel (saved locally to vendor_containers/hailo/)."
+                            ).classes("config-field-help")
+
+                elif slug == "nxp":
+                    ui.label(
+                        "Installs TensorFlow, LiteRT, and onnx2tf inside an isolated Ubuntu container for ONNX → SavedModel → INT8/FP16 .tflite quantization."
+                    ).classes("config-field-help q-mb-md")
+
+                with ui.row().classes("items-center justify-between w-full q-mt-md"):
+                    build_status = ui.label(
+                        "Installed" if is_ready else ""
+                    ).classes("text-sm")
+                    with ui.row().classes("items-center gap-3"):
+                        open_btn = ui.button(
+                            f"Open {info['name']} Converter →",
+                            on_click=lambda s=slug: ui.navigate.to(f"/vendor/{s}"),
+                        ).props("outline color=positive")
+                        open_btn.set_visibility(is_ready)
+
+                        install_btn = ui.button(
+                            "Reinstall" if is_ready else "Install",
+                            icon="build",
+                        ).props("color=primary")
+                        if slug == "hailo" and not hailo_whl_state["name"]:
+                            install_btn.disable()
+
+                with ui.expansion("Build log", icon="terminal").classes("w-full q-mt-sm"):
+                    log_widgets[slug] = ui.textarea().props("readonly outlined").classes("w-full")
+
+                async def run_sdk_build(
+                    s=slug,
+                    vname=info["name"],
+                    vdir=vendor_dir,
+                    tag=image_tag,
+                    pill=status_pill,
+                    bstatus=build_status,
+                    ibtn=install_btn,
+                    obtn=open_btn,
+                    qselect=qairt_version_select,
+                    hstate=hailo_whl_state,
+                ):
+                    buildargs: dict[str, str] = {}
+                    if s == "qualcomm" and qselect is not None:
+                        buildargs["QAIRT_VERSION"] = str(qselect.value)
+                    elif s == "hailo":
+                        if not hstate["name"]:
+                            bstatus.set_text("Upload a Hailo .whl file first.")
+                            bstatus.classes(replace="text-sm text-negative")
+                            return
+                        buildargs["HAILO_WHL"] = hstate["name"]
+
+                    ibtn.disable()
+                    bstatus.set_text("Installing…")
+                    bstatus.classes(replace="text-sm")
+                    job = ImageBuildJob(s, vdir, tag, buildargs=buildargs)
+                    build_jobs[s] = job
+                    log_widgets[s].set_value("")
+                    try:
+                        await run.io_bound(job.start)
+                        refresh_build_logs()
+                        if job.status == "completed":
+                            bstatus.set_text("Installed")
+                            bstatus.classes(replace="text-sm text-positive")
+                            pill.set_text(f"● Ready ({tag})")
+                            pill.classes(replace="save-indicator saved")
+                            ibtn.set_text("Reinstall")
+                            obtn.set_visibility(True)
+                        else:
+                            bstatus.set_text(job.error or "Failed")
+                            bstatus.classes(replace="text-sm text-negative")
+                    except Exception as exc:
+                        bstatus.set_text(f"Failed: {exc}")
+                        bstatus.classes(replace="text-sm text-negative")
+                    finally:
+                        ibtn.enable()
+
+                install_btn.on_click(run_sdk_build)
+
+        ui.timer(0.5, refresh_build_logs)
 
 
 @ui.page("/vendor/{slug}")
