@@ -11,13 +11,11 @@ CSS_PATH = Path(__file__).parent / "style.css"
 
 
 def inject_theme() -> None:
-    """Inject design tokens, custom CSS, and font links into the page <head>."""
+    """Inject design tokens and custom CSS into the page <head> (fully offline-safe)."""
     tokens_text = TOKENS_PATH.read_text(encoding="utf-8")
     css_text = CSS_PATH.read_text(encoding="utf-8")
     ui.add_head_html(
         '<meta name="color-scheme" content="dark light">'
-        '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap">'
-        '<link rel="stylesheet" href="https://fonts.googleapis.com/icon?family=Material+Icons">'
         f"<style>{tokens_text}\n{css_text}</style>"
     )
 
