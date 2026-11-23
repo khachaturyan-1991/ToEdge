@@ -18,6 +18,7 @@ services:
       - QAIRT_IMAGE=${QAIRT_IMAGE:-qairt-local:2.45}
       - HAILO_IMAGE=${HAILO_IMAGE:-hailo-local:5.3}
       - TARGET_PLATFORM=${TARGET_PLATFORM:-linux/amd64}
+      - WORKER_MEM_LIMIT=${WORKER_MEM_LIMIT:-}
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\\\"TOEDGE_PORT\\\", \\\"8080\\\")}/', timeout=3)\""]

@@ -74,7 +74,8 @@ class ConversionJob:
             if error:
                 raise ValueError(error)
             self.config = config_with_inputs(self.config, self.config['model']['path'], inputs)
-            job_dir = root / 'output' / '.jobs' / uuid4().hex
+            job_id = uuid4().hex
+            job_dir = root / 'output' / '.jobs' / job_id
             job_dir.mkdir(parents=True)
             snapshot = job_dir / 'config.yaml'
             save_config(self.config, str(snapshot))
@@ -87,7 +88,7 @@ class ConversionJob:
                 volumes=adapter.docker_volumes(job_dir),
                 environment={'PYTHONUNBUFFERED': '1'},
                 working_dir='/workspace/cmon',
-                name=f'toedge-export-{self.vendor_slug}',
+                name=f'toedge-export-{self.vendor_slug}-{job_id[:8]}',
             )
             for chunk in runner.stream_logs(self.container_id):
                 self.logs.append(chunk.decode('utf-8', errors='replace'))

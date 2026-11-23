@@ -24,7 +24,7 @@ class DockerRunner:
         raise ValueError(f'No host bind mount found for {path}')
 
     def run_container(self, image, command=None, volumes=None, environment=None,
-                      working_dir=None, name=None) -> str:
+                      working_dir=None, name=None, mem_limit=None) -> str:
         # Require an explicitly installed image; never download during an export.
         self.client.images.get(image)
         if name:
@@ -36,12 +36,20 @@ class DockerRunner:
                 if existing.status == 'running':
                     raise RuntimeError(f"Export container '{name}' is already running.")
                 existing.remove(force=True)
+        effective_mem_limit = mem_limit or (os.environ.get('WORKER_MEM_LIMIT') or '').strip() or None
         translated = {self.host_path(path): spec for path, spec in (volumes or {}).items()}
-        container = self.client.containers.run(
-            image, command, volumes=translated, environment=environment,
-            working_dir=working_dir, name=name, detach=True, init=True,
+        run_kwargs = dict(
+            volumes=translated,
+            environment=environment,
+            working_dir=working_dir,
+            name=name,
+            detach=True,
+            init=True,
             platform=os.environ.get('TARGET_PLATFORM') or 'linux/amd64',
         )
+        if effective_mem_limit:
+            run_kwargs['mem_limit'] = effective_mem_limit
+        container = self.client.containers.run(image, command, **run_kwargs)
         return container.id
 
     def stream_logs(self, container_id):
