@@ -31,7 +31,7 @@ class DockerRunner:
         container = self.client.containers.run(
             image, command, volumes=translated, environment=environment,
             working_dir=working_dir, name=name, detach=True, init=True,
-            platform='linux/amd64',
+            platform=os.environ.get('TARGET_PLATFORM') or 'linux/amd64',
         )
         return container.id
 
