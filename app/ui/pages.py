@@ -47,13 +47,6 @@ VENDORS: dict[str, dict] = {
         "adapter": NxpAdapter(),
         "enabled": True,
     },
-    "nvidia": {
-        "name": "NVIDIA Jetson",
-        "desc": "TensorRT — DLA / GPU",
-        "icon": "videogame_asset",
-        "adapter": None,
-        "enabled": False,
-    },
 }
 
 

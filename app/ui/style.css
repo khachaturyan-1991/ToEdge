@@ -147,7 +147,6 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
 .vendor-card.qualcomm  { --card-accent: var(--qualcomm); }
 .vendor-card.hailo     { --card-accent: var(--hailo); }
 .vendor-card.nxp       { --card-accent: var(--nxp); }
-.vendor-card.nvidia    { --card-accent: var(--nvidia); }
 
 /* ── Elevated cards & config sections ──────────────────────── */
 .config-section,
