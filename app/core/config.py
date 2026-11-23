@@ -1,5 +1,11 @@
-import yaml
+import os
 from pathlib import Path
+import tempfile
+from threading import Lock
+
+import yaml
+
+_CONFIG_WRITE_LOCK = Lock()
 
 
 def load_config(path: str) -> dict:
@@ -12,11 +18,25 @@ def load_config(path: str) -> dict:
 
 
 def save_config(config: dict, path: str) -> None:
-    """Write the given config dict back to a YAML file nicely formatted."""
+    """Atomically write the config dict to a YAML file via a temp file + os.replace."""
     config_path = Path(path)
     config_path.parent.mkdir(parents=True, exist_ok=True)
-    with config_path.open("w", encoding="utf-8") as f:
-        yaml.safe_dump(config, f, sort_keys=False)
+    with _CONFIG_WRITE_LOCK:
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(config_path.parent),
+            prefix=f".{config_path.name}.",
+            suffix=".tmp",
+        )
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                yaml.safe_dump(config, f, sort_keys=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, config_path)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
 
 def get_nested(d: dict, dotted_key: str):
