@@ -4,6 +4,7 @@
 Run with:  python -m app.main
 """
 
+import os
 from pathlib import Path
 
 from nicegui import ui
@@ -16,7 +17,7 @@ def main():
     ui.run(
         title="ToEdge — Model Converter",
         host="0.0.0.0",
-        port=8080,
+        port=int(os.environ.get("TOEDGE_PORT", "8080")),
         reload=False,
         show=False,
         favicon="⚡",

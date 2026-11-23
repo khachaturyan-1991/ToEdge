@@ -1,5 +1,6 @@
 """Hailo (Dataflow Compiler) vendor adapter."""
 
+import os
 from pathlib import Path
 
 from app.core.calibration_pipeline import CalibrationFormat
@@ -80,7 +81,7 @@ class HailoAdapter(VendorAdapter):
         return super().prepare_calibration(config, dest_dir=dest_dir)
 
     def docker_image(self) -> str:
-        return "hailo-local:5.3"
+        return os.environ.get("HAILO_IMAGE", "hailo-local:5.3")
 
     def docker_command(self, config_path: Path) -> list[str]:
         return ["python3", "-m", "app.main", "--config", str(config_path)]

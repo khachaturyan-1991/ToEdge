@@ -4,7 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile.ui
     ports:
-      - "8080:8080"
+      - "${TOEDGE_PORT:-8080}:${TOEDGE_PORT:-8080}"
     volumes:
       - ./app:/workspace/app:ro
       - ./config_templates:/workspace/config_templates:ro
@@ -14,4 +14,8 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
       - PYTHONUNBUFFERED=1
+      - TOEDGE_PORT=${TOEDGE_PORT:-8080}
+      - QAIRT_IMAGE=${QAIRT_IMAGE:-qairt-local:2.45}
+      - HAILO_IMAGE=${HAILO_IMAGE:-hailo-local:5.3}
+      - TARGET_PLATFORM=${TARGET_PLATFORM:-linux/amd64}
     restart: unless-stopped

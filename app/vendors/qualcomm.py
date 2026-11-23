@@ -1,5 +1,6 @@
 """Qualcomm (QAIRT / QNN) vendor adapter."""
 
+import os
 from pathlib import Path
 
 from app.core.model_inputs import validate_single_input
@@ -44,7 +45,7 @@ class QualcommAdapter(VendorAdapter):
         ]
 
     def docker_image(self) -> str:
-        return "qairt-local:2.45"
+        return os.environ.get("QAIRT_IMAGE", "qairt-local:2.45")
 
     def docker_command(self, config_path: Path) -> list[str]:
         return ["python", "/workspace/cmon/app/convert.py", "--config", str(config_path)]
