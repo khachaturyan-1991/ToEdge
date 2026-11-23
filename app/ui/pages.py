@@ -11,6 +11,7 @@ from nicegui import ui, run
 from app.core.calibration_pipeline import ALLOWED_IMAGE_EXTS
 from app.core.config import get_nested, load_config, save_config, set_nested
 from app.core.converter import ConversionJob
+from app.core.docker_runner import check_vendor_image
 from app.core.model_inputs import inspect_inputs, local_model_path
 from app.ui.components import (
     inject_theme,
@@ -98,6 +99,9 @@ def vendor_config_page(slug: str):
         save_label = ui.label("● All changes saved").classes(
             "save-indicator saved"
         )
+        image_warning = check_vendor_image(adapter.docker_image())
+        if image_warning:
+            ui.label(image_warning).classes("text-warning text-sm q-mb-md")
 
         export_job = None
         model_error = "Inspecting model inputs…"

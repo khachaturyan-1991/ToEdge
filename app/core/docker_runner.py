@@ -46,3 +46,21 @@ class DockerRunner:
 
     def close(self):
         self.client.close()
+
+
+def check_vendor_image(image: str) -> str | None:
+    """Return None if Docker is reachable and image exists locally, else a warning string."""
+    try:
+        client = docker.from_env()
+    except Exception as exc:
+        return f"Docker daemon is not reachable: {exc}"
+    try:
+        client.images.get(image)
+        return None
+    except Exception:
+        return f"Vendor Docker image '{image}' is not built yet. Build it before clicking Export."
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
