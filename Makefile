@@ -13,9 +13,11 @@ build-ui: setup
 	docker compose up -d --build ui
 
 build-qualcomm: setup
+	./scripts/setup.sh qualcomm
 	docker compose -f vendor_containers/qualcomm/compose.yaml build qairt
 
 build-hailo: setup
+	./scripts/setup.sh hailo
 	docker compose -f vendor_containers/hailo/compose.yaml build hailo
 
 test:

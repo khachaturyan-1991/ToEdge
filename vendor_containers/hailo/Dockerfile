@@ -38,10 +38,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN python3.10 -m venv /opt/venv \
     && python -m pip install --no-cache-dir --upgrade pip setuptools wheel
 
-COPY hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl /tmp/
+ARG HAILO_WHL=hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl
 
-RUN python -m pip install --no-cache-dir /tmp/hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl \
-    && rm -f /tmp/hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl
+COPY ${HAILO_WHL} /tmp/${HAILO_WHL}
+
+RUN python -m pip install --no-cache-dir "/tmp/${HAILO_WHL}" \
+    && rm -f "/tmp/${HAILO_WHL}"
 
 RUN mkdir -p /workspace/cmon && ln -sfn /workspace/cmon /cmon
 
