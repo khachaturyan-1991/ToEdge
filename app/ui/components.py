@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
-from nicegui import ui
+from nicegui import ui, run as ng_run
+
+from app.core.calibration_pipeline import ALLOWED_IMAGE_EXTS
+from app.core.config import get_nested
+from app.core.model_inputs import local_model_path
 
 TOKENS_PATH = Path(__file__).parent / "tokens.css"
 CSS_PATH = Path(__file__).parent / "style.css"
@@ -59,8 +64,163 @@ def render_vendor_grid(vendors: dict[str, dict]) -> None:
                         "margin-top:10px; font-style:italic;"
                     )
                 else:
-                    card.on(
-                        "click",
-                        lambda s=slug: ui.navigate.to(f"/vendor/{s}"),
-                    )
+                    card.on("click", lambda s=slug: ui.navigate.to(f"/vendor/{s}"))
                     card.style("cursor:pointer;")
+
+
+def render_config_form(adapter, config: dict, autosave_fn, ui_mod=ui, run_mod=ng_run) -> None:
+    """Build sectioned configuration controls from adapter.config_fields."""
+    current_section = None
+    section_container = None
+    for field in adapter.config_fields:
+        section = field.get("section", "General")
+        if section != current_section:
+            if current_section is not None and section_container is not None:
+                section_container.__exit__(None, None, None)
+            current_section = section
+            section_container = ui_mod.element("div").classes("config-section")
+            section_container.__enter__()
+            icon = field.get("icon", "settings")
+            ui_mod.html(
+                f'<div class="config-section-title">'
+                f'<span class="material-icons">{icon}</span>'
+                f"{section}</div>"
+            )
+
+        key = field["key"]
+        current_value = get_nested(config, key)
+        ftype = field["type"]
+        label = field["label"]
+        help_text = field.get("help", "")
+        input_id = f"config-{key.replace('.', '-')}"
+
+        with ui_mod.element("div").classes("config-field"):
+            with ui_mod.element("label").props(f'for="{input_id}"').classes("config-field-label"):
+                ui_mod.label(label)
+            with ui_mod.element("div").classes("config-field-control"):
+                if ftype == "text":
+                    if isinstance(current_value, list):
+                        display_value = json.dumps(current_value) if current_value else ""
+                    else:
+                        display_value = str(current_value) if current_value is not None else ""
+                    control = ui_mod.input(value=display_value)
+                elif ftype == "number":
+                    control = ui_mod.number(value=current_value or 0)
+                elif ftype == "select":
+                    control = ui_mod.select(options=field.get("options", []), value=current_value)
+                elif ftype == "folder":
+                    _render_folder_field(adapter, config, key, help_text, autosave_fn, ui_mod, run_mod)
+                    continue
+                elif ftype == "file":
+                    _render_file_field(adapter, key, label, current_value, field, help_text, autosave_fn, ui_mod)
+                    continue
+                else:
+                    continue
+
+                control.props(f'outlined dense input-id="{input_id}"').classes("w-full")
+                control.on("update:model-value", lambda e, k=key: autosave_fn(k, e.args))
+                if help_text:
+                    ui_mod.label(help_text).classes("config-field-help")
+
+    if current_section is not None and section_container is not None:
+        section_container.__exit__(None, None, None)
+
+
+def _render_folder_field(adapter, config: dict, key: str, help_text: str, autosave_fn, ui_mod, run_mod) -> None:
+    cal_dir = adapter.cmon_dir / "calibration"
+    existing_count = len(list(cal_dir.glob("*.npy"))) if cal_dir.is_dir() else 0
+    if (cal_dir / "data.npy").is_file():
+        cal_status_text = "Calibration dataset ready (calibration/data.npy)"
+    elif existing_count:
+        cal_status_text = f"{existing_count} .npy file(s) in calibration/"
+    else:
+        cal_status_text = "No calibration files uploaded yet."
+
+    async def upload_calibration_folder(event, k=key, dest_dir=cal_dir):
+        folder_btn.disable()
+        try:
+            image_files = [
+                f for f in event.files
+                if Path(f.name.replace("\\", "/")).suffix.lower() in ALLOWED_IMAGE_EXTS
+            ]
+            if not image_files:
+                cal_status.set_text("No .png, .jpg, or .jpeg images found in the selected folder.")
+                cal_status.classes(replace="text-sm text-negative")
+                return
+            images_dir = dest_dir / "images"
+            images_dir.mkdir(parents=True, exist_ok=True)
+            for old in images_dir.iterdir():
+                if old.is_file() and old.suffix.lower() in ALLOWED_IMAGE_EXTS:
+                    old.unlink()
+            for old in dest_dir.glob("*.npy"):
+                old.unlink()
+            for f in image_files:
+                await f.save(images_dir / Path(f.name.replace("\\", "/")).name)
+            cal_status.set_text("Converting calibration images to .npy…")
+            processed = await run_mod.io_bound(adapter.prepare_calibration, config, dest_dir)
+            autosave_fn(k, "calibration/")
+            cal_status.set_text(f"Converted {processed} image(s) to .npy in calibration/")
+            cal_status.classes(replace="text-sm text-positive")
+        except Exception as exc:
+            cal_status.set_text(f"Calibration upload failed: {exc}")
+            cal_status.classes(replace="text-sm text-negative")
+        finally:
+            cal_uploader.reset()
+            folder_btn.enable()
+
+    cal_uploader = ui_mod.upload(
+        multiple=True,
+        auto_upload=True,
+        on_begin_upload=lambda: cal_status.set_text("Uploading calibration folder…"),
+        on_multi_upload=upload_calibration_folder,
+    ).style("display:none")
+    folder_input = ui_mod.element("input").props('type="file" webkitdirectory directory multiple').style("display:none")
+    folder_input.on(
+        "change",
+        js_handler=(
+            f"(e) => {{ const inp = e.target; const u = getElement({cal_uploader.id}); "
+            f"if (u && u.$refs.qRef && inp.files.length) {{ u.$refs.qRef.addFiles(Array.from(inp.files)); }} "
+            f"inp.value = ''; }}"
+        ),
+    )
+    folder_btn = ui_mod.button("Choose calibration folder", icon="folder_open").props("outline color=primary").on(
+        "click", js_handler=f"() => getHtmlElement({folder_input.id}).click()"
+    )
+    cal_status = ui_mod.label(cal_status_text).classes("text-sm")
+    if help_text:
+        ui_mod.label(help_text).classes("config-field-help")
+
+
+def _render_file_field(adapter, key: str, label: str, current_value, field: dict, help_text: str, autosave_fn, ui_mod) -> None:
+    accept_ext = field.get("accept", ".alls")
+    dest_rel = field.get("dest", "model_script.alls")
+    current_file = str(current_value).strip() if current_value else ""
+    existing_path = local_model_path(adapter.cmon_dir, current_file or dest_rel)
+    file_status_text = (
+        f"Active script: {existing_path.name}" if existing_path.is_file() else f"No {accept_ext} script uploaded yet."
+    )
+
+    async def upload_single_file(event, k=key, ext=accept_ext, target_rel=dest_rel):
+        file_uploader.disable()
+        try:
+            if Path(event.file.name).suffix.lower() != ext.lower():
+                raise ValueError(f"Please upload a {ext} file.")
+            dest_path = adapter.cmon_dir / target_rel
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            await event.file.save(dest_path)
+            autosave_fn(k, target_rel)
+            file_status.set_text(f"Uploaded {event.file.name} → {target_rel}")
+            file_status.classes(replace="text-sm text-positive")
+        except Exception as exc:
+            file_status.set_text(f"Upload failed: {exc}")
+            file_status.classes(replace="text-sm text-negative")
+        finally:
+            file_uploader.reset()
+            file_uploader.enable()
+
+    file_uploader = ui_mod.upload(
+        label=f"Upload {label}", auto_upload=True, on_upload=upload_single_file
+    ).props(f"accept={accept_ext}").classes("w-full")
+    file_status = ui_mod.label(file_status_text).classes("text-sm")
+    if help_text:
+        ui_mod.label(help_text).classes("config-field-help")

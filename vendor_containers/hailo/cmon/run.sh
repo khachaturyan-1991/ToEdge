@@ -1,1 +1,0 @@
-python3 -m app.main --config /cmon/config.yaml
