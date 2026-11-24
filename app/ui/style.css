@@ -113,11 +113,30 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
 /* ── Vendor cards grid ─────────────────────────────────────── */
 .vendor-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
     gap: 20px;
 }
 
+.vendor-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+    min-width: 0;
+}
+
+.vendor-status-pill {
+    justify-content: center;
+    width: 100%;
+    margin-bottom: 0;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .vendor-card {
+    flex: 1;
     background: var(--surface-card);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-card);

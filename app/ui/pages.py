@@ -64,16 +64,6 @@ def landing_page():
     with ui.element("div").classes("page-container"):
         ui.label("Select a Vendor").classes("page-title")
         ui.label("Choose the target edge platform for your model conversion.").classes("page-subtitle")
-        image_statuses = [
-            (info["name"], info["adapter"].docker_image(), check_vendor_image(info["adapter"].docker_image()) is None)
-            for info in VENDORS.values()
-            if info["enabled"] and info["adapter"] is not None
-        ]
-        if image_statuses:
-            with ui.row().classes("items-center gap-3 q-mb-md"):
-                for vname, img, ok in image_statuses:
-                    badge_cls = "save-indicator saved" if ok else "text-warning text-sm"
-                    ui.label(f"{'●' if ok else '▲'} {vname} ({img}): {'ready' if ok else 'not built'}").classes(badge_cls)
         render_vendor_grid(VENDORS)
 
 

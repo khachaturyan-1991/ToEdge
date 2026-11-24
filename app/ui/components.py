@@ -51,7 +51,7 @@ def render_breadcrumb(vendor_name: str) -> None:
 
 
 def render_vendor_grid(vendors: dict[str, dict]) -> None:
-    """Render the grid of selectable vendor cards on the landing page."""
+    """Render the grid of selectable vendor cards and their status pills on the landing page."""
     with ui.element("div").classes("vendor-grid"):
         for slug, info in vendors.items():
             enabled = info["enabled"]
@@ -62,20 +62,31 @@ def render_vendor_grid(vendors: dict[str, dict]) -> None:
                 and check_vendor_image(adapter.docker_image()) is None
             )
             target_route = f"/vendor/{slug}" if image_ready else "/install"
-            with ui.element("div").classes(
-                f"vendor-card {slug}" + ("" if enabled else " disabled")
-            ) as card:
-                ui.icon(info["icon"]).classes("vendor-icon")
-                ui.label(info["name"]).classes("vendor-name")
-                ui.label(info["desc"]).classes("vendor-desc")
-                if not enabled:
-                    ui.label("Coming soon").style(
-                        "font-size:0.72rem; color:var(--text-muted); "
-                        "margin-top:10px; font-style:italic;"
+            with ui.element("div").classes("vendor-cell"):
+                if enabled and adapter is not None:
+                    img = adapter.docker_image()
+                    badge_cls = (
+                        "save-indicator saved vendor-status-pill"
+                        if image_ready
+                        else "save-indicator missing vendor-status-pill"
                     )
-                else:
-                    card.on("click", lambda route=target_route: ui.navigate.to(route))
-                    card.style("cursor:pointer;")
+                    ui.label(
+                        f"{'●' if image_ready else '▲'} {info['name']} ({img}): {'ready' if image_ready else 'not built'}"
+                    ).classes(badge_cls)
+                with ui.element("div").classes(
+                    f"vendor-card {slug}" + ("" if enabled else " disabled")
+                ) as card:
+                    ui.icon(info["icon"]).classes("vendor-icon")
+                    ui.label(info["name"]).classes("vendor-name")
+                    ui.label(info["desc"]).classes("vendor-desc")
+                    if not enabled:
+                        ui.label("Coming soon").style(
+                            "font-size:0.72rem; color:var(--text-muted); "
+                            "margin-top:10px; font-style:italic;"
+                        )
+                    else:
+                        card.on("click", lambda route=target_route: ui.navigate.to(route))
+                        card.style("cursor:pointer;")
 
 
 def render_config_form(adapter, config: dict, autosave_fn, ui_mod=ui, run_mod=ng_run) -> None:
