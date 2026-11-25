@@ -98,6 +98,10 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
     animation: fadeInUp 0.35s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.page-container.page-container--wide {
+    max-width: 1180px;
+}
+
 .page-header-row {
     display: flex;
     align-items: center;
@@ -190,6 +194,130 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
     margin-top: 12px;
     padding-top: 12px;
     border-top: 1px solid var(--border-subtle);
+}
+
+/* ── Conversion History Page & Tactile Table ───────────────── */
+.history-toolbar {
+    padding: 18px 22px;
+    margin-bottom: 20px;
+}
+
+.history-search-input {
+    min-width: 260px;
+    flex: 1;
+}
+
+.history-vendor-select {
+    min-width: 155px;
+}
+
+.history-table.q-table__container {
+    background: var(--surface-card) !important;
+    color: var(--text-primary) !important;
+    border: 1px solid var(--border-subtle) !important;
+    border-radius: var(--radius-card) !important;
+    box-shadow: var(--shadow-sm) !important;
+    overflow: hidden;
+    transition: border-color var(--transition-base), box-shadow var(--transition-base);
+}
+
+.history-table.q-table__container:hover {
+    border-color: var(--border-hover) !important;
+}
+
+.history-table thead tr,
+.history-table .q-table__bottom {
+    background: var(--surface-field-readonly) !important;
+    color: var(--text-secondary) !important;
+    border-color: var(--border-subtle) !important;
+}
+
+.history-table th {
+    font-size: 0.78rem !important;
+    font-weight: 600 !important;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-secondary) !important;
+    border-bottom: 1px solid var(--border-subtle) !important;
+}
+
+.history-table td {
+    color: var(--text-primary) !important;
+    border-bottom: 1px solid var(--border-subtle) !important;
+    font-size: 0.85rem !important;
+    vertical-align: middle;
+    white-space: normal !important;
+}
+
+.history-table tbody tr:hover {
+    background: var(--surface-card-hover) !important;
+}
+
+.history-io-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    line-height: 1.35;
+}
+
+.history-io-line {
+    white-space: normal;
+    word-break: break-word;
+}
+
+.history-vendor-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+}
+
+.history-vendor-name {
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.history-settings-sub {
+    font-size: 0.74rem;
+    color: var(--text-secondary);
+}
+
+.history-status-pill {
+    margin-bottom: 0 !important;
+    padding: 2px 9px !important;
+    font-size: 0.70rem !important;
+}
+
+.history-download-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-field);
+    color: var(--accent);
+    font-size: 0.80rem;
+    font-weight: 600;
+    text-decoration: none;
+    box-shadow: var(--shadow-sm);
+    transition: background-color var(--transition-base),
+                border-color var(--transition-base),
+                color var(--transition-base),
+                transform var(--transition-base);
+}
+
+.history-download-link:hover {
+    background: var(--surface-field-focus);
+    border-color: var(--border-hover);
+    color: var(--accent-hover);
+    transform: translateY(-1px);
+}
+
+.history-confirm-dialog {
+    min-width: 380px;
+    max-width: 480px;
+    margin-bottom: 0;
 }
 
 /* ── Vendor cards grid ─────────────────────────────────────── */

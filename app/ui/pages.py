@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 from uuid import uuid4
+import zipfile
 
-from nicegui import ui, run
+from fastapi import HTTPException
+from fastapi.responses import FileResponse, Response
+from nicegui import app, ui, run
 
 from app.core.calibration_pipeline import ALLOWED_IMAGE_EXTS
 from app.core.config import get_nested, load_config, save_config, set_nested
 from app.core.converter import ConversionJob
 from app.core.docker_runner import check_vendor_image
+from app.core.history_db import (
+    delete_conversions,
+    get_conversion,
+    list_conversions,
+)
 from app.core.image_builder import (
     QUALCOMM_QAIRT_VERSIONS,
     ImageBuildJob,
@@ -553,3 +562,271 @@ def vendor_config_page(slug: str):
 
         update_export_state()
         ui.timer(0.5, refresh_export)
+
+
+def build_history_download_response(run_id: str, db_path: Path | str | None = None):
+    """Build a FileResponse (single primary artifact) or zip Response (multi-file artifact like Qualcomm .cpp+.bin)."""
+    rec = get_conversion(run_id, db_path=db_path)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="Conversion record not found.")
+
+    existing_files = [Path(p) for p in rec.get("artifact_paths", []) if Path(p).is_file()]
+    if not existing_files:
+        raise HTTPException(status_code=404, detail="Compiled artifact file(s) no longer exist on disk.")
+
+    vendor_slug = rec.get("vendor_slug", "")
+    if vendor_slug in ("hailo", "nxp") or len(existing_files) == 1:
+        primary = existing_files[0]
+        return FileResponse(
+            path=str(primary),
+            filename=primary.name,
+            media_type="application/octet-stream",
+        )
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for fpath in existing_files:
+            zf.write(fpath, arcname=fpath.name)
+    stem = existing_files[0].stem or "model"
+    zip_filename = f"{stem}_{vendor_slug}_artifacts.zip"
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{zip_filename}"'},
+    )
+
+
+@app.get("/api/history/{run_id}/download")
+def download_history_artifact(run_id: str):
+    """HTTP endpoint serving the saved model artifact(s) for a conversion history row."""
+    return build_history_download_response(run_id)
+
+
+@ui.page("/history")
+def history_page():
+    """Conversion history browser with multi-select deletion and one-click artifact download."""
+    inject_theme()
+    render_header()
+    with ui.element("div").classes("page-container page-container--wide"):
+        render_breadcrumb("Conversion History")
+        with ui.element("div").classes("page-header-row"):
+            ui.label("Conversion History").classes("page-title")
+            count_pill = ui.label("● 0 records").classes("save-indicator saved")
+        ui.label(
+            "Browse past model conversions, download compiled edge artifacts, or remove old runs."
+        ).classes("page-subtitle")
+
+        with ui.element("div").classes("tactile-card history-toolbar"):
+            with ui.row().classes("items-center justify-between w-full gap-3"):
+                with ui.row().classes("items-center gap-3 flex-1"):
+                    search_input = (
+                        ui.input(placeholder="Search model, I/O, vendor, or artifact…")
+                        .props("outlined dense clearable")
+                        .classes("history-search-input")
+                    )
+                    vendor_select = (
+                        ui.select(
+                            options={
+                                "all": "All Vendors",
+                                "qualcomm": "Qualcomm",
+                                "hailo": "Hailo",
+                                "nxp": "NXP",
+                            },
+                            value="all",
+                        )
+                        .props("outlined dense")
+                        .classes("history-vendor-select")
+                    )
+                with ui.row().classes("items-center gap-3"):
+                    delete_files_cb = ui.checkbox("Also delete output files from disk", value=False).classes(
+                        "text-sm"
+                    )
+                    delete_btn = ui.button("Delete Selected", icon="delete").props("color=negative")
+                    delete_btn.disable()
+
+        columns = [
+            {
+                "name": "created_at_display",
+                "label": "Date",
+                "field": "created_at_display",
+                "align": "left",
+                "sortable": True,
+            },
+            {
+                "name": "original_model_name",
+                "label": "Original Model",
+                "field": "original_model_name",
+                "align": "left",
+                "sortable": True,
+            },
+            {
+                "name": "io_details",
+                "label": "I/O Details",
+                "field": "io_details",
+                "align": "left",
+            },
+            {
+                "name": "vendor_display",
+                "label": "Vendor",
+                "field": "vendor_name",
+                "align": "left",
+                "sortable": True,
+            },
+            {
+                "name": "artifact_name",
+                "label": "Saved Model",
+                "field": "artifact_name",
+                "align": "left",
+            },
+        ]
+
+        history_table = (
+            ui.table(columns=columns, rows=[], row_key="id", selection="multiple")
+            .classes("w-full history-table")
+            .props("flat bordered")
+        )
+        history_table.add_slot(
+            "body-cell-created_at_display",
+            """
+            <q-td :props="props">
+                <span>
+                    {{
+                        (() => {
+                            const raw = props.row.created_at || '';
+                            if (raw.endsWith('Z') || /[+-]\\d{2}:?\\d{2}$/.test(raw)) {
+                                const d = new Date(raw);
+                                if (!isNaN(d.getTime())) {
+                                    const pad = (n) => String(n).padStart(2, '0');
+                                    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
+                                        + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+                                }
+                            }
+                            return props.row.created_at_display;
+                        })()
+                    }}
+                </span>
+            </q-td>
+            """,
+        )
+        history_table.add_slot(
+            "body-cell-io_details",
+            """
+            <q-td :props="props">
+                <div class="history-io-cell">
+                    <div v-for="(line, idx) in props.row.io_lines" :key="idx" class="history-io-line">
+                        {{ line }}
+                    </div>
+                </div>
+            </q-td>
+            """,
+        )
+        history_table.add_slot(
+            "body-cell-vendor_display",
+            """
+            <q-td :props="props">
+                <div class="history-vendor-cell">
+                    <span class="history-vendor-name">{{ props.row.vendor_name }}</span>
+                    <span class="history-settings-sub">{{ props.row.settings_summary }}</span>
+                    <span :class="props.row.status === 'completed' ? 'save-indicator saved history-status-pill' : 'save-indicator missing history-status-pill'">
+                        {{ props.row.status === 'completed' ? '● Completed' : '▲ Failed' }}
+                    </span>
+                </div>
+            </q-td>
+            """,
+        )
+        history_table.add_slot(
+            "body-cell-artifact_name",
+            """
+            <q-td :props="props">
+                <a v-if="props.row.can_download"
+                   :href="'/api/history/' + props.row.id + '/download'"
+                   download
+                   class="history-download-link">
+                    ⬇ {{ props.row.artifact_name }}
+                </a>
+                <span v-else style="color:var(--text-muted);">—</span>
+            </q-td>
+            """,
+        )
+
+        def format_timestamp(iso_ts: str) -> str:
+            if not iso_ts:
+                return "—"
+            cleaned = iso_ts.replace("T", " ").replace("UTC", "").replace("Z", "").strip()
+            for sep in ("+", "-"):
+                if len(cleaned) > 19 and cleaned[19] == sep:
+                    cleaned = cleaned[:19]
+            return cleaned
+
+        def refresh_table():
+            records = list_conversions(
+                vendor_slug=str(vendor_select.value or "all"),
+                search=str(search_input.value or ""),
+            )
+            rows = []
+            for r in records:
+                has_files = any(Path(p).is_file() for p in r.get("artifact_paths", []))
+                raw_io = str(r.get("io_details") or "—")
+                io_lines = [
+                    part.strip()
+                    for line in raw_io.splitlines()
+                    for part in line.split(" | ")
+                    if part.strip()
+                ] or ["—"]
+                rows.append(
+                    {
+                        **r,
+                        "created_at_display": format_timestamp(r.get("created_at", "")),
+                        "io_lines": io_lines,
+                        "can_download": r.get("status") == "completed" and has_files,
+                    }
+                )
+            history_table.rows = rows
+            history_table.selected = []
+            history_table.update()
+            total = len(rows)
+            count_pill.set_text(f"● {total} record{'' if total == 1 else 's'}")
+            delete_btn.set_enabled(False)
+
+        def on_selection_change():
+            delete_btn.set_enabled(bool(history_table.selected))
+
+        history_table.on("selection", lambda _: ui.timer(0.05, on_selection_change, once=True))
+        search_input.on("update:model-value", lambda _: refresh_table())
+        vendor_select.on("update:model-value", lambda _: refresh_table())
+
+        with ui.dialog() as confirm_dialog, ui.element("div").classes("tactile-card history-confirm-dialog"):
+            confirm_title = ui.label("Delete selected conversion records?").style(
+                "font-size:1.05rem; font-weight:600; color:var(--text-primary); margin-bottom:8px;"
+            )
+            confirm_desc = ui.label("").classes("config-field-help q-mb-md")
+            with ui.row().classes("items-center justify-end w-full gap-3"):
+                ui.button("Cancel", on_click=confirm_dialog.close).props("outline color=primary")
+
+                def execute_delete():
+                    selected_ids = [row["id"] for row in (history_table.selected or []) if "id" in row]
+                    delete_conversions(selected_ids, delete_files=bool(delete_files_cb.value))
+                    confirm_dialog.close()
+                    refresh_table()
+
+                ui.button("Delete", icon="delete", on_click=execute_delete).props("color=negative")
+
+        def open_delete_confirm():
+            selected_count = len(history_table.selected or [])
+            if not selected_count:
+                return
+            confirm_title.set_text(
+                f"Delete {selected_count} selected conversion record{'' if selected_count == 1 else 's'}?"
+            )
+            if delete_files_cb.value:
+                confirm_desc.set_text(
+                    "This will permanently remove the selected history entries and delete their compiled output files from disk."
+                )
+            else:
+                confirm_desc.set_text(
+                    "This will remove the selected entries from the history table (compiled output files on disk will be kept)."
+                )
+            confirm_dialog.open()
+
+        delete_btn.on_click(open_delete_confirm)
+        refresh_table()

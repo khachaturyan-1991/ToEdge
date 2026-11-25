@@ -29,10 +29,11 @@ def inject_theme() -> None:
 
 
 def render_header() -> None:
-    """Render the shared top bar with logo on the left and Install SDKs + theme toggle on the right."""
+    """Render the shared top bar with logo on the left and History, Install SDKs, and theme toggle on the right."""
     with ui.element("div").classes("toedge-header"):
         ui.html('<a href="/" class="toedge-logo" style="text-decoration:none;">To<span>Edge</span></a>')
         with ui.element("div").classes("toedge-header-right"):
+            ui.link("History", "/history").classes("header-nav-link")
             ui.link("Install SDKs", "/install").classes("header-nav-link")
             ui.button(
                 icon="dark_mode",

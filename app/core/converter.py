@@ -8,6 +8,13 @@ from uuid import uuid4
 
 from app.core.config import save_config
 from app.core.docker_runner import DockerRunner
+from app.core.history_db import (
+    PROJECT_ROOT,
+    discover_artifacts,
+    format_io_details,
+    record_conversion,
+    summarize_settings,
+)
 from app.core.model_inputs import inspect_inputs, config_with_inputs, local_model_path
 
 _VENDOR_LOCKS_GUARD = Lock()
@@ -63,6 +70,9 @@ class ConversionJob:
         runner = None
         finished = False
         root = None
+        model_file = None
+        inputs = None
+        job_id = uuid4().hex
         try:
             self.status = 'running'
             if not str(self.config.get('model', {}).get('path', '')).strip():
@@ -74,7 +84,6 @@ class ConversionJob:
             if error:
                 raise ValueError(error)
             self.config = config_with_inputs(self.config, self.config['model']['path'], inputs)
-            job_id = uuid4().hex
             job_dir = root / 'output' / '.jobs' / job_id
             job_dir.mkdir(parents=True)
             snapshot = job_dir / 'config.yaml'
@@ -101,6 +110,7 @@ class ConversionJob:
             self.error = str(exc)
             self.status = 'failed'
         finally:
+            self._record_history(adapter, root, model_file, inputs, job_id)
             if runner:
                 try:
                     if finished:
@@ -113,3 +123,39 @@ class ConversionJob:
                     except Exception as exc:
                         self.logs.append(f'Could not close Docker client: {exc}')
             export_lock.release()
+
+    def _record_history(self, adapter, root: Path | None, model_file: Path | None, inputs: list[dict] | None, job_id: str) -> None:
+        if root is None or not isinstance(root, Path):
+            return
+        try:
+            raw_title = getattr(adapter, 'card_title', None) or getattr(adapter, 'name', None)
+            vendor_name = raw_title if isinstance(raw_title, str) and raw_title else self.vendor_slug.capitalize()
+            raw_model_path = str(self.config.get('model', {}).get('path', '') or '').strip()
+            original_model_name = Path(raw_model_path).name if raw_model_path else '—'
+            io_details = format_io_details(model_file, inputs or self.config.get('model', {}).get('inputs'))
+            settings_summary = summarize_settings(self.vendor_slug, self.config)
+            artifact_name, artifact_paths = (
+                discover_artifacts(self.vendor_slug, root, self.config)
+                if self.status == 'completed'
+                else ('—', [])
+            )
+            try:
+                root.resolve().relative_to(PROJECT_ROOT.resolve())
+                db_path = None
+            except ValueError:
+                import os
+                db_path = None if os.environ.get('TOEDGE_HISTORY_DB') else (root / 'history.db')
+            record_conversion(
+                run_id=job_id,
+                vendor_slug=self.vendor_slug,
+                vendor_name=vendor_name,
+                original_model_name=original_model_name,
+                io_details=io_details,
+                settings_summary=settings_summary,
+                status=self.status,
+                artifact_name=artifact_name,
+                artifact_paths=artifact_paths,
+                db_path=db_path,
+            )
+        except Exception:
+            pass

@@ -1,0 +1,311 @@
+"""SQLite-backed conversion history store and artifact discovery helpers."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import sqlite3
+from uuid import uuid4
+
+import onnx
+from onnx import TensorProto
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+DEFAULT_DB_PATH = PROJECT_ROOT / "jobs" / "history.db"
+
+
+def resolve_db_path(db_path: Path | str | None = None) -> Path:
+    """Resolve the active SQLite history database path."""
+    if db_path is not None:
+        return Path(db_path)
+    env_override = os.environ.get("TOEDGE_HISTORY_DB", "").strip()
+    if env_override:
+        return Path(env_override)
+    return DEFAULT_DB_PATH
+
+
+def init_db(db_path: Path | str | None = None) -> Path:
+    """Ensure the SQLite history database and conversions table exist."""
+    target = resolve_db_path(db_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(str(target)) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS conversions (
+                id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                vendor_slug TEXT NOT NULL,
+                vendor_name TEXT NOT NULL,
+                original_model_name TEXT NOT NULL,
+                io_details TEXT NOT NULL,
+                settings_summary TEXT NOT NULL,
+                status TEXT NOT NULL,
+                artifact_name TEXT NOT NULL,
+                artifact_paths TEXT NOT NULL
+            )
+            """
+        )
+        conn.commit()
+    return target
+
+
+def record_conversion(
+    *,
+    vendor_slug: str,
+    vendor_name: str,
+    original_model_name: str,
+    io_details: str,
+    settings_summary: str,
+    status: str,
+    artifact_name: str = "",
+    artifact_paths: list[str] | None = None,
+    run_id: str | None = None,
+    created_at: str | None = None,
+    db_path: Path | str | None = None,
+) -> dict:
+    """Insert a conversion history row and return the stored record dict."""
+    target = init_db(db_path)
+    rec_id = run_id or uuid4().hex
+    ts = created_at or datetime.now().astimezone().isoformat(timespec="seconds")
+    paths_list = [str(p) for p in (artifact_paths or [])]
+    with sqlite3.connect(str(target)) as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO conversions (
+                id, created_at, vendor_slug, vendor_name, original_model_name,
+                io_details, settings_summary, status, artifact_name, artifact_paths
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                rec_id,
+                ts,
+                vendor_slug,
+                vendor_name,
+                original_model_name,
+                io_details,
+                settings_summary,
+                status,
+                artifact_name,
+                json.dumps(paths_list),
+            ),
+        )
+        conn.commit()
+    return {
+        "id": rec_id,
+        "created_at": ts,
+        "vendor_slug": vendor_slug,
+        "vendor_name": vendor_name,
+        "original_model_name": original_model_name,
+        "io_details": io_details,
+        "settings_summary": settings_summary,
+        "status": status,
+        "artifact_name": artifact_name,
+        "artifact_paths": paths_list,
+    }
+
+
+def _row_to_dict(row: sqlite3.Row) -> dict:
+    data = dict(row)
+    try:
+        raw_paths = json.loads(data.get("artifact_paths") or "[]")
+        data["artifact_paths"] = [str(p) for p in raw_paths] if isinstance(raw_paths, list) else []
+    except (json.JSONDecodeError, TypeError):
+        data["artifact_paths"] = []
+    return data
+
+
+def list_conversions(
+    vendor_slug: str | None = None,
+    search: str | None = None,
+    db_path: Path | str | None = None,
+) -> list[dict]:
+    """Return conversion history rows ordered newest-first, optionally filtered."""
+    target = init_db(db_path)
+    query = "SELECT * FROM conversions"
+    clauses: list[str] = []
+    params: list[str] = []
+
+    if vendor_slug and vendor_slug.lower() != "all":
+        clauses.append("vendor_slug = ?")
+        params.append(vendor_slug.lower())
+
+    if search and search.strip():
+        pattern = f"%{search.strip().lower()}%"
+        clauses.append(
+            "("
+            "LOWER(original_model_name) LIKE ? OR "
+            "LOWER(io_details) LIKE ? OR "
+            "LOWER(vendor_name) LIKE ? OR "
+            "LOWER(settings_summary) LIKE ? OR "
+            "LOWER(artifact_name) LIKE ?"
+            ")"
+        )
+        params.extend([pattern] * 5)
+
+    if clauses:
+        query += " WHERE " + " AND ".join(clauses)
+    query += " ORDER BY created_at DESC, rowid DESC"
+
+    with sqlite3.connect(str(target)) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(query, params).fetchall()
+    return [_row_to_dict(r) for r in rows]
+
+
+def get_conversion(run_id: str, db_path: Path | str | None = None) -> dict | None:
+    """Return a single conversion record by id, or None if not found."""
+    target = init_db(db_path)
+    with sqlite3.connect(str(target)) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM conversions WHERE id = ?", (run_id,)).fetchone()
+    return _row_to_dict(row) if row is not None else None
+
+
+def delete_conversions(
+    run_ids: list[str],
+    delete_files: bool = False,
+    db_path: Path | str | None = None,
+) -> int:
+    """Delete selected conversion records from SQLite and optionally remove their artifact files."""
+    clean_ids = [str(rid).strip() for rid in run_ids if str(rid).strip()]
+    if not clean_ids:
+        return 0
+    target = init_db(db_path)
+    placeholders = ",".join("?" for _ in clean_ids)
+    with sqlite3.connect(str(target)) as conn:
+        conn.row_factory = sqlite3.Row
+        if delete_files:
+            rows = conn.execute(
+                f"SELECT artifact_paths FROM conversions WHERE id IN ({placeholders})",
+                clean_ids,
+            ).fetchall()
+            for row in rows:
+                rec = _row_to_dict(row)
+                for path_str in rec["artifact_paths"]:
+                    try:
+                        p = Path(path_str)
+                        if p.is_file():
+                            p.unlink()
+                    except OSError:
+                        pass
+        cur = conn.execute(
+            f"DELETE FROM conversions WHERE id IN ({placeholders})",
+            clean_ids,
+        )
+        conn.commit()
+        return cur.rowcount
+
+
+def format_io_details(model_file: Path | None, inputs: list[dict] | None = None) -> str:
+    """Build a human-readable summary of input and output tensors from an ONNX model."""
+    in_parts: list[str] = []
+    for t in inputs or []:
+        name = t.get("name", "?")
+        shape = t.get("shape")
+        dtype = t.get("dtype", "?")
+        in_parts.append(f"{name} {json.dumps(shape)} {dtype}")
+
+    out_parts: list[str] = []
+    if model_file is not None and model_file.is_file():
+        try:
+            model = onnx.load(str(model_file), load_external_data=False)
+            for out_val in model.graph.output:
+                if not out_val.type.HasField("tensor_type"):
+                    continue
+                tensor = out_val.type.tensor_type
+                dims: list[int | str | None] = []
+                if tensor.HasField("shape"):
+                    for dim in tensor.shape.dim:
+                        kind = dim.WhichOneof("value")
+                        dims.append(
+                            dim.dim_value
+                            if kind == "dim_value"
+                            else dim.dim_param
+                            if kind == "dim_param"
+                            else None
+                        )
+                dtype = TensorProto.DataType.Name(tensor.elem_type).lower()
+                dtype = {"float": "float32", "double": "float64", "bool": "bool"}.get(dtype, dtype)
+                out_parts.append(f"{out_val.name} {json.dumps(dims)} {dtype}")
+        except Exception:
+            pass
+
+    segments: list[str] = []
+    if in_parts:
+        segments.append("in: " + ", ".join(in_parts))
+    if out_parts:
+        segments.append("out: " + ", ".join(out_parts))
+    return "\n".join(segments) if segments else "—"
+
+
+def summarize_settings(vendor_slug: str, config: dict) -> str:
+    """Create a concise summary of quantization and optimization settings for a run."""
+    quant = config.get("quantization", {}) or {}
+    parts: list[str] = []
+    w_bits = quant.get("weights_bitwidth")
+    a_bits = quant.get("act_bitwidth")
+    if w_bits is not None and a_bits is not None:
+        parts.append(f"W{w_bits}/A{a_bits}")
+    if vendor_slug == "hailo":
+        flavor = (config.get("optimize", {}) or {}).get("flavor", {}) or {}
+        opt_lvl = flavor.get("optimization_level")
+        comp_lvl = flavor.get("compression_level")
+        if opt_lvl is not None or comp_lvl is not None:
+            parts.append(f"Opt {opt_lvl if opt_lvl is not None else 2} / Comp {comp_lvl if comp_lvl is not None else 1}")
+    elif vendor_slug == "nxp":
+        target = (config.get("target", {}) or {}).get("soc") or (config.get("hardware", {}) or {}).get("soc")
+        if target:
+            parts.append(str(target))
+    return " · ".join(parts) if parts else "Default"
+
+
+def discover_artifacts(vendor_slug: str, cmon_dir: Path, config: dict) -> tuple[str, list[str]]:
+    """Locate compiled output files in the vendor's configured output directory."""
+    out_cfg = config.get("output", {}) or {}
+    out_dir_raw = str(out_cfg.get("directory") or "output").strip()
+    out_name = str(out_cfg.get("name") or "model").strip() or "model"
+
+    out_dir = Path(out_dir_raw)
+    if not out_dir.is_absolute():
+        out_dir = (cmon_dir / out_dir).resolve()
+
+    if vendor_slug == "hailo":
+        primary_candidates = [out_dir / f"{out_name}.hef"]
+        companion_candidates = [
+            out_dir / f"{out_name}.optimized.har",
+            out_dir / f"{out_name}.parsed.har",
+        ]
+    elif vendor_slug == "nxp":
+        primary_candidates = [out_dir / f"{out_name}.tflite"]
+        companion_candidates = []
+    elif vendor_slug == "qualcomm":
+        primary_candidates = [
+            out_dir / f"{out_name}.cpp",
+            out_dir / f"{out_name}.bin",
+        ]
+        companion_candidates = []
+    else:
+        primary_candidates = []
+        companion_candidates = []
+
+    existing_primary = [p for p in primary_candidates if p.is_file()]
+    existing_companion = [p for p in companion_candidates if p.is_file()]
+    all_existing = existing_primary + existing_companion
+
+    if existing_primary:
+        if vendor_slug == "qualcomm" and len(existing_primary) > 1:
+            artifact_name = f"{out_name} (.cpp + .bin)"
+        else:
+            artifact_name = existing_primary[0].name
+    elif vendor_slug == "hailo":
+        artifact_name = f"{out_name}.hef"
+    elif vendor_slug == "nxp":
+        artifact_name = f"{out_name}.tflite"
+    elif vendor_slug == "qualcomm":
+        artifact_name = f"{out_name}.cpp"
+    else:
+        artifact_name = out_name
+
+    return artifact_name, [str(p) for p in all_existing]
