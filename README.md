@@ -1,82 +1,74 @@
 # ToEdge
 
-ToEdge is a NiceGUI application for uploading ONNX models, inspecting their inputs, and exporting models through vendor-specific Docker environments. Currently implemented export backends are:
+ToEdge is a NiceGUI web application for uploading ONNX models, inspecting their input tensors, managing vendor SDK containers, and exporting quantized edge NPU models through isolated Docker environments.
 
-- **Qualcomm QAIRT/QNN** — produces a **QNN `.cpp` model and `.bin` weights** (building a model library, generating a device context binary, and running inference on an accelerator are separate steps).
-- **Hailo Dataflow Compiler (DFC)** — translates, optimizes/quantizes (using an uploaded `.alls` model script and calibration image dataset), and compiles an ONNX model into a **Hailo `.hef` binary** alongside `.parsed.har`, `.optimized.har`, and compiler log files in the configured output directory.
+Currently implemented NPU export backends:
 
-## Current capabilities
+- **Qualcomm QAIRT / QNN** (`qairt-local:2.45`) — converts and quantizes an ONNX model into a **QNN `.cpp` model and `.bin` weights** via `qnn-onnx-converter`.
+- **Hailo Dataflow Compiler (DFC)** (`hailo-local:5.3`) — translates, optimizes/quantizes (using an uploaded `.alls` model script, interactive **Optimization Level** and **Compression Level** sliders, and calibration dataset), and compiles an ONNX model into a **Hailo `.hef` binary** alongside `.parsed.har`, `.optimized.har`, and compiler logs.
+- **NXP eIQ / LiteRT** (`nxp-local:1.0`) — converts an ONNX model to a TensorFlow `SavedModel` (`onnx2tf`) and quantizes it into an **INT8 (`int8_full`) or FP16 `.tflite` model** for NXP i.MX NPUs.
 
-- Upload a self-contained ONNX model and automatically extract every runtime input's name, shape, and data type using the `onnx` library.
-- Show input metadata in read-only fields and save it to the active vendor configuration.
-- Reject dynamic, undefined, zero, or negative input dimensions without replacing them with `1`.
-- Upload a folder of calibration images (`.png`, `.jpg`, `.jpeg`) and automatically convert them to `.npy` calibration tensors matching the model's extracted input dimensions:
-  - **Qualcomm**: writes individual NCHW float tensors (`00000.npy`, `00001.npy`, …) into `vendor_containers/qualcomm/cmon/calibration/`.
-  - **Hailo**: compresses images into a single NHWC `uint8` dataset (`data.npy`) in `vendor_containers/hailo/cmon/calibration/data.npy`.
-- Upload a Hailo optimization/quantization script (`.alls`) on the Hailo vendor page.
-- Edit quantization precision and output settings with automatic saving.
-- Start a dedicated vendor export container (`qairt-local:2.45` or `hailo-local:5.3`) and view its live status and logs from the vendor page.
+## Capabilities
 
-Multiple inputs are supported for inspection and configuration storage. **Multi-input export is blocked** because the calibration scripts support one input. Export requires a static 4D RGB input with fixed positive dimensions and dtype `float32` or `float16`. NXP and NVIDIA Jetson vendor cards are placeholders.
+- **3-Column Vendor Landing Page (`/`)**: Displays live Docker image readiness badges (`● Ready` or `▲ Not installed`) in the top-right corner of each vendor card (**Qualcomm**, **Hailo**, **NXP**). Clicking an unbuilt vendor card routes directly to `/install`.
+- **In-App SDK Container Installer (`/install`)**:
+  - Displays available host disk space and per-vendor build cards with live streaming build logs.
+  - **Qualcomm**: Selects the QAIRT version (default `2.45.0.260326`) and builds `qairt-local:2.45` (downloading the Qualcomm Community SDK automatically during build).
+  - **Hailo**: Accepts an in-browser `.whl` upload (`hailo_dataflow_compiler-*.whl` saved into `vendor_containers/hailo/`) and builds `hailo-local:5.3`.
+  - **NXP**: One-click build for `nxp-local:1.0` (`onnx2tf` + TensorFlow / LiteRT).
+- **Compact ONNX Upload & Tensor Inspection**:
+  - Upload a self-contained `.onnx` model via **Choose ONNX model** / **Replace model** and automatically extract every runtime input's name, shape, and data type.
+  - Reject dynamic, undefined, zero, or negative input dimensions without replacing them with `1`.
+- **Unified Calibration Pipeline (`app/core/calibration_pipeline.py`)**:
+  - Upload a folder of calibration images (`.png`, `.jpg`, `.jpeg`) via **Choose calibration folder** and automatically letterbox-resize and convert them to `.npy` tensors matching the model's extracted input dimensions:
+    - **Qualcomm**: Writes per-sample NCHW `float32` tensors (`00000.npy`, `00001.npy`, …) normalized to `[0, 1]` into `vendor_containers/qualcomm/cmon/calibration/`.
+    - **Hailo**: Compresses up to 1024 images into a single stacked NHWC `uint8` array (`data.npy`) in `vendor_containers/hailo/cmon/calibration/data.npy`.
+    - **NXP**: Compresses up to 100 images into a single stacked NHWC `float32` array (`data.npy`) normalized to `[0, 1]` in `vendor_containers/nxp/cmon/calibration/data.npy`.
+- **Hailo Model Script Viewer & Discrete Optimization/Compression Sliders**:
+  - Upload a `.alls` script via **Choose model script (.alls)** and inspect its contents inside a foldable **View model script** panel.
+  - Automatically parses `model_optimization_flavor(optimization_level=..., compression_level=...)` from the uploaded `.alls` script to sync the discrete **Optimization Level** (`0–4`) and **Compression Level** (`0–5`) sliders.
+  - Any subsequent slider adjustments autosave to `config.yaml` and are appended after `model_script.alls` during `optimize_har`, overriding the script's flavor values.
+- **Sticky Bottom Export Bar**:
+  - Displays live readiness diagnostics (explaining any missing model or required fields), target artifact hint, an **Export log** drawer toggle, and the primary **Export** action button.
+
+Multiple inputs are supported for inspection and configuration storage. **Multi-input export is blocked** because the calibration pipeline targets single-input vision models (`4D` RGB input with fixed positive dimensions and dtype `float32` or `float16`).
 
 ## Requirements
 
 - Docker Engine or Docker Desktop running, with Docker Compose v2.
-- Support for `linux/amd64` containers for Qualcomm and Hailo tools. ARM hosts (such as Apple Silicon) use Docker's amd64 emulation.
+- Support for `linux/amd64` containers. ARM hosts (such as Apple Silicon) use Docker's `linux/amd64` emulation (`TARGET_PLATFORM=linux/amd64`).
 - Internet access for initial image builds, Python dependencies, and Qualcomm SDK download.
-- **Hailo SDK Wheel (Private / Not Committed)**: To build and use the Hailo container, you must manually place `hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl` inside `vendor_containers/hailo/`. This wheel is private and is excluded from Git via `.gitignore`.
-- A self-contained `.onnx` model and calibration images (`.png`, `.jpg`, `.jpeg`). Hailo conversions also use a `.alls` model script.
-
-The UI image uses Python 3.12. The Qualcomm image uses Ubuntu 24.04, Python 3.10 in `/opt/venv`, and QAIRT `2.45.0.260326`. The Hailo image uses Ubuntu 22.04, Python 3.10 in `/opt/venv`, and Hailo Dataflow Compiler `5.3.0`.
+- **Hailo SDK Wheel (Private / Not Committed)**: Building the Hailo container requires `hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl`, which can be uploaded directly on the `/install` page or placed in `vendor_containers/hailo/` (excluded from Git via `.gitignore`).
 
 ## Quick start
 
-Run these commands from the repository root:
+From the repository root, run:
 
 ```sh
-# 1. Build the Qualcomm image used by Qualcomm Export.
-docker compose -f vendor_containers/qualcomm/compose.yaml build qairt
-
-# 2. (Hailo) Place hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl in vendor_containers/hailo/
-#    and build the Hailo image used by Hailo Export.
-docker compose -f vendor_containers/hailo/compose.yaml build hailo
-
-# 3. Build and start the web application.
-docker compose up -d --build ui
+bash startapp.sh
 ```
 
-Open [http://localhost:8080](http://localhost:8080), then select **Qualcomm** or **Hailo**.
+`startapp.sh` automatically:
+1. Runs `./setup.sh` to create `.env` (from `.env.example`), initialize `vendor_containers/<vendor>/cmon/` directories, and copy default `config.yaml` files from `config_templates/`.
+2. Checks local vendor images (`qairt-local:2.45`, `hailo-local:5.3`, `nxp-local:1.0`).
+3. Starts the `ui` container in the background on [http://localhost:8080](http://localhost:8080).
 
-Export expects the local images `qairt-local:2.45` (for Qualcomm) and `hailo-local:5.3` (for Hailo); it does not build or download those images automatically. The separate `qairt-dev` and `hailo-dev` development containers do not need to be running for the UI's Export action.
-
-The supplied Compose configuration publishes port 8080 (plain HTTP) and mounts the Docker socket into the UI. The application has no authentication or TLS configuration; use this setup in a trusted local environment.
+Open [http://localhost:8080](http://localhost:8080) in your browser:
+- Click **Install SDKs** in the top-right header (or click any vendor card marked `▲ Not installed`) to build vendor SDK containers from the browser at [http://localhost:8080/install](http://localhost:8080/install).
+- Or build vendor images from the terminal using `make build-qairt`, `make build-hailo`, `make build-nxp`, or `make build-ui`.
 
 ## Upload and export a model
 
-1. On the landing page, select **Qualcomm** or **Hailo**.
-2. Click **Upload ONNX model** and select an `.onnx` file. The application saves it under `vendor_containers/<vendor>/cmon/models/<uuid>/`.
-3. Review the extracted input names, shapes, and data types. They are read-only (and empty when no ONNX model is loaded). If the model is unsupported, the page explains why Export is disabled.
-4. Click **Choose calibration folder** and select a directory containing `.png`, `.jpg`, or `.jpeg` calibration images. The application copies them into `vendor_containers/<vendor>/cmon/calibration/images/`, runs the vendor's `2npy.py` to generate `.npy` calibration data in `vendor_containers/<vendor>/cmon/calibration/`, and sets `calibration.directory` to `calibration/`.
-5. *(Hailo only)* Under **Model Script (.alls)**, upload your `.alls` script. It is saved to `vendor_containers/hailo/cmon/model_script.alls`.
-6. Choose quantization settings and the output directory/name.
-7. Click **Export** at the bottom-right of the page. Expand **Export log** to inspect progress or errors.
-
-The application re-inspects the actual model before launching Docker. Changing saved metadata cannot bypass the input checks. Editing the form after an export starts affects future exports; the running job uses a configuration snapshot.
-
-### Calibration data
-
-When you select a calibration folder in the UI, each vendor's `2npy.py` preprocesses `.png`, `.jpg`, or `.jpeg` images using the target `H × W` dimensions extracted from the ONNX model's input shape:
-
-- **Qualcomm** (`vendor_containers/qualcomm/cmon/app/2npy.py`):
-  - Letterbox-resizes up to 100 images to `H × W` with `(114, 114, 114)` padding, normalizes RGB values to `[0, 1]`, transposes to NCHW `(1, 3, H, W)`, and saves `00000.npy`, `00001.npy`, … in `vendor_containers/qualcomm/cmon/calibration/`.
-  - During Export, `2raw.py` validates that each `.npy` sample matches the configured shape and dtype and writes raw tensors plus `input_list.txt` before invoking `qnn-onnx-converter`.
-- **Hailo** (`vendor_containers/hailo/cmon/app/2npy.py`):
-  - Letterbox-resizes up to 1024 images to `H × W` with `(114, 114, 114)` padding using the ONNX model's extracted input height and width (`[1, 3, H, W]` or `[1, H, W, 3]`).
-  - Compresses all selected images into a single NHWC `uint8` array `(N, H, W, 3)` saved at `vendor_containers/hailo/cmon/calibration/data.npy`.
+1. On the landing page (`/`), select **Qualcomm**, **Hailo**, or **NXP**.
+2. Click **Choose ONNX model** and select a self-contained `.onnx` file. The application saves it under `vendor_containers/<vendor>/cmon/models/<uuid>/` and displays the inspected `Input name`, `Shape`, and `Data type`.
+3. Click **Choose calibration folder** and select a directory containing `.png`, `.jpg`, or `.jpeg` calibration images.
+4. *(Hailo only)* Click **Choose model script (.alls)** to upload your `.alls` script, expand **View model script** to review it, and adjust the **Optimization Level** (`0–4`) and **Compression Level** (`0–5`) sliders as needed.
+5. Configure quantization precision / target hardware and output directory/name (all changes autosave immediately).
+6. Click **Export** in the sticky bottom bar and click **Export log** to inspect live container output.
 
 ### Paths and output files
 
-Each vendor's shared data directory maps as follows (`<vendor>` is `qualcomm` or `hailo`):
+Each vendor's shared data directory maps as follows (`<vendor>` is `qualcomm`, `hailo`, or `nxp`):
 
 | Host directory | Export-container directory |
 | --- | --- |
@@ -96,7 +88,7 @@ With **Output Directory** set to `output/` and **Output Name** set to `my_model`
   ├── calibration_raw/
   └── .jobs/<uuid>/config.yaml
   ```
-- **Hailo** runs inside the output directory so all companion files are saved alongside the final `.hef` binary:
+- **Hailo** writes:
   ```text
   vendor_containers/hailo/cmon/output/
   ├── my_model.parsed.har
@@ -105,59 +97,55 @@ With **Output Directory** set to `output/` and **Output Name** set to `my_model`
   ├── hailo_sdk.*.log
   └── .jobs/<uuid>/config.yaml
   ```
-
-The job snapshot location remains `cmon/output/.jobs/` even when a different output directory is selected. Reusing an output name can overwrite earlier artifacts. Uploaded models, calibration data, outputs, and snapshots remain on the host and are not automatically cleaned up.
+- **NXP** writes:
+  ```text
+  vendor_containers/nxp/cmon/output/
+  ├── my_model.tflite
+  ├── saved_model/
+  └── .jobs/<uuid>/config.yaml
+  ```
 
 ## Configuration
 
 Active configurations live at:
-- Qualcomm: [vendor_containers/qualcomm/cmon/config.yaml](vendor_containers/qualcomm/cmon/config.yaml) (fallback: [config_templates/qualcomm.yaml](config_templates/qualcomm.yaml))
-- Hailo: [vendor_containers/hailo/cmon/config.yaml](vendor_containers/hailo/cmon/config.yaml) (fallback: [config_templates/hailo.yaml](config_templates/hailo.yaml))
-
-Upload inspection populates `model.path` and `model.inputs`, an ordered list of `{name, shape, dtype}` records. For a single input, it also derives `calibration.input_shape` and `calibration.dtype` (and for Hailo, synchronizes `inputs.onnx`, `parser.start_node_names`, and `parser.net_input_shapes`).
+- Qualcomm: `vendor_containers/qualcomm/cmon/config.yaml` (template: [config_templates/qualcomm.yaml](config_templates/qualcomm.yaml))
+- Hailo: `vendor_containers/hailo/cmon/config.yaml` (template: [config_templates/hailo.yaml](config_templates/hailo.yaml))
+- NXP: `vendor_containers/nxp/cmon/config.yaml` (template: [config_templates/nxp.yaml](config_templates/nxp.yaml))
 
 ## Repository layout
 
 ```text
 app/
-├── main.py                     # NiceGUI entry point
-├── ui/                         # Vendor pages, upload controls, design tokens & styling
-├── core/                       # YAML, ONNX inspection, export jobs, Docker runner
-└── vendors/                    # Vendor interface, QualcommAdapter, and HailoAdapter
-DESIGN.md                       # Dark tactile design system specification
-GEMINI.md                       # Project-level UI & design system rule
-config_templates/               # Default configurations (qualcomm.yaml, hailo.yaml)
+├── main.py                         # NiceGUI entry point
+├── ui/
+│   ├── pages.py                    # Landing (/), Install SDKs (/install), and Vendor (/vendor/{slug}) pages
+│   ├── components.py               # Header, vendor grid, sectioned form controls, sliders, file/folder pickers
+│   ├── tokens.css                  # Design tokens (Modern Dark Tactile system)
+│   └── style.css                   # Component stylesheet
+├── core/
+│   ├── calibration_pipeline.py     # Unified letterbox image-to-.npy calibration pipeline
+│   ├── config.py                   # YAML config loader/saver and nested key helpers
+│   ├── converter.py                # ConversionJob worker container lifecycle
+│   ├── docker_runner.py            # Docker socket runner and host bind-mount translation
+│   ├── image_builder.py            # Non-blocking Docker image builder for /install
+│   └── model_inputs.py             # ONNX runtime input tensor inspection and validation
+└── vendors/
+    ├── base.py                     # VendorAdapter abstract base class and shared field builders
+    ├── qualcomm.py                 # QualcommAdapter (QAIRT / QNN)
+    ├── hailo.py                    # HailoAdapter (Hailo DFC + .alls flavor parser)
+    └── nxp.py                      # NxpAdapter (NXP eIQ / LiteRT)
+config_templates/                   # Default YAML templates (qualcomm.yaml, hailo.yaml, nxp.yaml)
 vendor_containers/
-├── qualcomm/
-│   ├── Dockerfile              # QAIRT environment
-│   ├── compose.yaml            # Optional development container
-│   ├── install-qairt-deps.py   # SDK dependency installation
-│   ├── qairt-env.sh            # SDK environment setup
-│   ├── qairt-entrypoint.sh     # Worker entry point
-│   └── cmon/
-│       ├── app/2npy.py         # Image (.png/.jpg/.jpeg) to per-sample .npy preprocessing
-│       ├── app/2raw.py         # Calibration tensor preparation
-│       ├── app/convert.py      # ONNX-to-QNN conversion
-│       ├── config.yaml         # Active configuration
-│       ├── models/             # Local/uploaded ONNX files
-│       ├── calibration/        # Uploaded images and generated NumPy samples
-│       └── output/             # Generated artifacts and job snapshots
-└── hailo/
-    ├── Dockerfile              # Hailo DFC 5.3.0 environment (requires local .whl)
-    ├── compose.yaml            # Optional development container
-    ├── hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl  # Private SDK wheel (not committed)
-    └── cmon/
-        ├── app/2npy.py         # Image (.png/.jpg/.jpeg) to single data.npy compression
-        ├── app/converter.py    # ONNX -> HAR -> optimized HAR -> HEF pipeline
-        ├── app/main.py         # CLI entry point (python3 -m app.main --config ...)
-        ├── model_script.alls   # Active Hailo optimization script
-        ├── config.yaml         # Active configuration
-        ├── models/             # Local/uploaded ONNX files
-        ├── calibration/        # Uploaded images and compressed data.npy
-        └── output/             # Generated .har, .hef, logs, and job snapshots
+├── qualcomm/                       # QAIRT Dockerfile, entrypoint, and cmon/ conversion scripts
+├── hailo/                          # Hailo DFC Dockerfile and cmon/ conversion scripts
+└── nxp/                            # NXP onnx2tf/LiteRT Dockerfile and cmon/ conversion scripts
+DESIGN.md                           # Modern Dark Tactile design system specification
+GEMINI.md                           # Project UI & design system rules
+Makefile                            # Helper targets (setup, up, down, logs, build-*)
+setup.sh                            # Workspace directory and config initializer
+startapp.sh                         # One-command setup and UI startup script
+zip.sh                              # Repository archiver respecting .gitignore
 ```
-
-Data directories may be created on demand. Models, calibration samples, private `.whl` files, and generated outputs are Git-ignored.
 
 ## Development and operation
 
@@ -166,19 +154,5 @@ View logs, restart after Python source changes, or stop the UI:
 ```sh
 docker compose logs --tail 100 ui
 docker compose restart ui
-docker compose stop ui
+docker compose down
 ```
-
-Rebuild with `docker compose up -d --build ui` after changing UI dependencies, `Dockerfile.ui`, or volume mounts in `compose.yaml`. Rebuild the Qualcomm or Hailo image after changing its SDK environment. Python auto-reload is disabled.
-
-## Troubleshooting and limitations
-
-| Symptom | Check |
-| --- | --- |
-| Export is disabled | Read the model diagnostic and ensure all fields (including `.alls` on Hailo) are populated. Dynamic dimensions, multiple inputs, scalar inputs, and unsupported dtypes block export. |
-| Upload fails | Use a valid, self-contained ONNX file. External tensor-data sidecars and non-tensor inputs are unsupported. |
-| `No such image: qairt-local:2.45` or `hailo-local:5.3` | Run the corresponding vendor image build command from Quick start. For Hailo, ensure `hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl` is present in `vendor_containers/hailo/` before building. |
-| Docker connection fails | Confirm Docker is running and the UI can access its mounted socket. |
-| Model or calibration file is missing | Check paths inside `/workspace/cmon`, not just host paths. |
-| Calibration shape/dtype mismatch | Re-upload the calibration folder so `2npy.py` regenerates tensors for the current model's input dimensions. |
-| A worker name is already in use | Inspect `docker ps -a --filter name=toedge-export-` and its logs before retrying. |
