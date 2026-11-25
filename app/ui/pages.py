@@ -293,6 +293,8 @@ def vendor_config_page(slug: str):
                 if f.get("optional"):
                     continue
                 value = get_nested(config, f["key"])
+                if value is None:
+                    value = f.get("default")
                 if value is None or (isinstance(value, str) and not value.strip()):
                     missing.append(f["label"])
             return missing

@@ -363,6 +363,67 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
     color: var(--text-secondary);
 }
 
+/* ── Discrete Tactile Sliders ──────────────────────────────── */
+.slider-field-box {
+    background: var(--surface-field);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-input);
+    box-shadow: var(--highlight-field-inner);
+    padding: 14px 18px 12px;
+    transition: background-color var(--transition-base),
+                border-color var(--transition-base),
+                box-shadow var(--transition-base);
+}
+
+.slider-field-box:hover {
+    border-color: var(--border-hover);
+}
+
+.slider-header-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 10px;
+}
+
+.slider-level-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 12px;
+    border-radius: var(--radius-pill);
+    background: var(--accent-subtle);
+    color: var(--accent);
+    border: 1px solid rgba(107, 138, 255, 0.32);
+    font-size: 0.78rem;
+    font-weight: 600;
+}
+
+.slider-range-hint {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    font-weight: 500;
+}
+
+.tactile-slider {
+    padding-inline: 6px;
+}
+
+.slider-ticks-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-top: 6px;
+    flex-wrap: wrap;
+}
+
+.slider-tick-label {
+    font-size: 0.70rem;
+    color: var(--text-secondary);
+    line-height: 1.3;
+}
+
 @media (max-width: 600px) {
     .config-field {
         grid-template-columns: minmax(0, 1fr);

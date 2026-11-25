@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from typing import Callable
+
 from nicegui import ui, run as ng_run
 
 from app.core.calibration_pipeline import ALLOWED_IMAGE_EXTS
-from app.core.config import get_nested
+from app.core.config import get_nested, set_nested
 from app.core.docker_runner import check_vendor_image
 from app.core.model_inputs import local_model_path
 
@@ -89,6 +91,7 @@ def render_config_form(adapter, config: dict, autosave_fn, ui_mod=ui, run_mod=ng
     """Build sectioned configuration controls from adapter.config_fields."""
     current_section = None
     section_container = None
+    slider_updaters: dict[str, Callable[[int], None]] = {}
     for field in adapter.config_fields:
         section = field.get("section", "General")
         if section != current_section:
@@ -106,6 +109,9 @@ def render_config_form(adapter, config: dict, autosave_fn, ui_mod=ui, run_mod=ng
 
         key = field["key"]
         current_value = get_nested(config, key)
+        if current_value is None and "default" in field:
+            current_value = field["default"]
+            set_nested(config, key, current_value)
         ftype = field["type"]
         label = field["label"]
         help_text = field.get("help", "")
@@ -125,11 +131,32 @@ def render_config_form(adapter, config: dict, autosave_fn, ui_mod=ui, run_mod=ng
                     control = ui_mod.number(value=current_value or 0)
                 elif ftype == "select":
                     control = ui_mod.select(options=field.get("options", []), value=current_value)
+                elif ftype == "slider":
+                    _render_slider_field(
+                        key,
+                        current_value,
+                        field,
+                        help_text,
+                        autosave_fn,
+                        slider_updaters,
+                        ui_mod,
+                    )
+                    continue
                 elif ftype == "folder":
                     _render_folder_field(adapter, config, key, help_text, autosave_fn, ui_mod, run_mod)
                     continue
                 elif ftype == "file":
-                    _render_file_field(adapter, key, label, current_value, field, help_text, autosave_fn, ui_mod)
+                    _render_file_field(
+                        adapter,
+                        key,
+                        label,
+                        current_value,
+                        field,
+                        help_text,
+                        autosave_fn,
+                        slider_updaters,
+                        ui_mod,
+                    )
                     continue
                 else:
                     continue
@@ -141,6 +168,60 @@ def render_config_form(adapter, config: dict, autosave_fn, ui_mod=ui, run_mod=ng
 
     if current_section is not None and section_container is not None:
         section_container.__exit__(None, None, None)
+
+
+def _render_slider_field(
+    key: str,
+    current_value,
+    field: dict,
+    help_text: str,
+    autosave_fn,
+    slider_updaters: dict[str, Callable[[int], None]],
+    ui_mod,
+) -> None:
+    min_val = int(field.get("min", 0))
+    max_val = int(field.get("max", 4))
+    step_val = int(field.get("step", 1))
+    default_val = int(field.get("default", min_val))
+    try:
+        val = int(current_value) if current_value is not None else default_val
+    except (TypeError, ValueError):
+        val = default_val
+    val = max(min_val, min(max_val, val))
+    level_labels: dict[int, str] = field.get("level_labels", {})
+
+    with ui_mod.element("div").classes("slider-field-box"):
+        with ui_mod.element("div").classes("slider-header-row"):
+            badge_lbl = ui_mod.label(level_labels.get(val, str(val))).classes("slider-level-badge")
+            ui_mod.label(f"Level {min_val}–{max_val}").classes("slider-range-hint")
+        slider = (
+            ui_mod.slider(min=min_val, max=max_val, step=step_val, value=val)
+            .props("markers snap label-always color=primary")
+            .classes("w-full tactile-slider")
+        )
+        if level_labels:
+            with ui_mod.element("div").classes("slider-ticks-row"):
+                for lvl in range(min_val, max_val + 1, step_val):
+                    ui_mod.label(level_labels.get(lvl, str(lvl))).classes("slider-tick-label")
+
+    def on_slider_change(e, k=key, bl=badge_lbl, ll=level_labels, dval=default_val):
+        try:
+            new_v = int(round(float(e.args))) if e.args is not None else dval
+        except (TypeError, ValueError):
+            new_v = dval
+        bl.set_text(ll.get(new_v, str(new_v)))
+        autosave_fn(k, new_v)
+
+    slider.on("update:model-value", on_slider_change)
+
+    def set_slider_val(new_v: int, s=slider, bl=badge_lbl, ll=level_labels):
+        iv = int(new_v)
+        s.value = iv
+        bl.set_text(ll.get(iv, str(iv)))
+
+    slider_updaters[key] = set_slider_val
+    if help_text:
+        ui_mod.label(help_text).classes("config-field-help")
 
 
 def _render_folder_field(adapter, config: dict, key: str, help_text: str, autosave_fn, ui_mod, run_mod) -> None:
@@ -208,17 +289,33 @@ def _render_folder_field(adapter, config: dict, key: str, help_text: str, autosa
         ui_mod.label(help_text).classes("config-field-help")
 
 
-def _render_file_field(adapter, key: str, label: str, current_value, field: dict, help_text: str, autosave_fn, ui_mod) -> None:
+def _render_file_field(
+    adapter,
+    key: str,
+    label: str,
+    current_value,
+    field: dict,
+    help_text: str,
+    autosave_fn,
+    slider_updaters: dict[str, Callable[[int], None]],
+    ui_mod,
+) -> None:
     accept_ext = field.get("accept", ".alls")
     dest_rel = field.get("dest", "model_script.alls")
+    on_upload_hook = field.get("on_upload")
     current_file = str(current_value).strip() if current_value else ""
     existing_path = local_model_path(adapter.cmon_dir, current_file or dest_rel)
+    has_existing = existing_path.is_file()
     file_status_text = (
-        f"Active script: {existing_path.name}" if existing_path.is_file() else f"No {accept_ext} script uploaded yet."
+        f"Active script: {existing_path.name}" if has_existing else f"No {accept_ext} script uploaded yet."
+    )
+    initial_script_text = (
+        existing_path.read_text(encoding="utf-8", errors="replace") if has_existing else ""
     )
 
-    async def upload_single_file(event, k=key, ext=accept_ext, target_rel=dest_rel):
+    async def upload_single_file(event, k=key, ext=accept_ext, target_rel=dest_rel, hook=on_upload_hook):
         file_uploader.disable()
+        file_btn.disable()
         try:
             if Path(event.file.name).suffix.lower() != ext.lower():
                 raise ValueError(f"Please upload a {ext} file.")
@@ -226,18 +323,46 @@ def _render_file_field(adapter, key: str, label: str, current_value, field: dict
             dest_path.parent.mkdir(parents=True, exist_ok=True)
             await event.file.save(dest_path)
             autosave_fn(k, target_rel)
+            if callable(hook):
+                extra_updates = hook(dest_path) or {}
+                for extra_key, extra_val in extra_updates.items():
+                    autosave_fn(extra_key, extra_val)
+                    if extra_key in slider_updaters:
+                        slider_updaters[extra_key](extra_val)
             file_status.set_text(f"Uploaded {event.file.name} → {target_rel}")
             file_status.classes(replace="text-sm text-positive")
+            script_viewer.set_value(dest_path.read_text(encoding="utf-8", errors="replace"))
+            script_expansion.set_visibility(True)
         except Exception as exc:
             file_status.set_text(f"Upload failed: {exc}")
             file_status.classes(replace="text-sm text-negative")
         finally:
             file_uploader.reset()
             file_uploader.enable()
+            file_btn.enable()
 
     file_uploader = ui_mod.upload(
         label=f"Upload {label}", auto_upload=True, on_upload=upload_single_file
-    ).props(f"accept={accept_ext}").classes("w-full")
+    ).props(f"accept={accept_ext}").style("display:none")
+    file_input = ui_mod.element("input").props(f'type="file" accept="{accept_ext}"').style("display:none")
+    file_input.on(
+        "change",
+        js_handler=(
+            f"(e) => {{ const inp = e.target; const u = getElement({file_uploader.id}); "
+            f"if (u && u.$refs.qRef && inp.files.length) {{ u.$refs.qRef.addFiles(Array.from(inp.files)); }} "
+            f"inp.value = ''; }}"
+        ),
+    )
+    file_btn = ui_mod.button(f"Choose {label.lower()}", icon="upload_file").props("outline color=primary").on(
+        "click", js_handler=f"() => getHtmlElement({file_input.id}).click()"
+    )
     file_status = ui_mod.label(file_status_text).classes("text-sm")
     if help_text:
         ui_mod.label(help_text).classes("config-field-help")
+    with ui_mod.expansion("View model script", icon="description").classes("w-full q-mt-sm") as script_expansion:
+        script_viewer = (
+            ui_mod.textarea(value=initial_script_text)
+            .props("readonly outlined autogrow")
+            .classes("w-full")
+        )
+    script_expansion.set_visibility(has_existing)

@@ -1,44 +1,35 @@
 project:
   workdir: /workspace/cmon
-
 hardware:
   hw_arch: hailo10h
-
 model:
-  path: ""
-
+  path: ''
+  inputs: []
 calibration:
   directory: calibration/
-
 quantization:
   weights_bitwidth: 8
   act_bitwidth: 8
   float_bitwidth: 16
-
 output:
   directory: output/
   name: model
-
 inputs:
-  onnx: ""
+  onnx: ''
   calibration:
     mode: npy
     path: calibration/data.npy
-
 parser:
   net_name: model
   end_node_names: []
-
 outputs:
   parsed_har: output/model.parsed.har
   optimized_har: output/model.optimized.har
   hef: output/model.hef
-
 optimize:
   model_script: model_script.alls
   flavor:
     optimization_level: 2
-    compression_level: 1
-
+    compression_level: 2
 compile:
   compiler_optimization_level: max

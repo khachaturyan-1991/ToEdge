@@ -1,11 +1,57 @@
 """Hailo (Dataflow Compiler) vendor adapter."""
 
 import os
+import re
 from pathlib import Path
 
 from app.core.calibration_pipeline import CalibrationFormat
 from app.core.model_inputs import validate_single_input
 from app.vendors.base import VendorAdapter
+
+OPTIMIZATION_LEVEL_LABELS: dict[int, str] = {
+    0: "0: Equalization",
+    1: "1: +Bias Correction",
+    2: "2: +Finetune (≥1024 imgs)",
+    3: "3: +AdaRound (≥256 imgs)",
+    4: "4: +AdaRound Max (≥1024 imgs)",
+}
+
+COMPRESSION_LEVEL_LABELS: dict[int, str] = {
+    0: "0: 0% 4-bit",
+    1: "1: 20% 4-bit",
+    2: "2: 40% 4-bit",
+    3: "3: 60% 4-bit",
+    4: "4: 80% 4-bit",
+    5: "5: 100% 4-bit",
+}
+
+
+def parse_alls_flavor(alls_path: Path) -> dict[str, int]:
+    """Extract optimization_level (0..4) and compression_level (0..5) from model_optimization_flavor(...) in a .alls file."""
+    if not alls_path.is_file():
+        return {}
+    try:
+        raw_text = alls_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+
+    cleaned_lines = [
+        line.split("#", 1)[0]
+        for line in raw_text.splitlines()
+        if not line.lstrip().startswith("#")
+    ]
+    cleaned_text = "\n".join(cleaned_lines)
+
+    result: dict[str, int] = {}
+    for match in re.finditer(r"model_optimization_flavor\s*\(([^)]*)\)", cleaned_text):
+        args_str = match.group(1)
+        opt_match = re.search(r"\boptimization_level\s*=\s*(-?\d+)", args_str)
+        if opt_match:
+            result["optimization_level"] = max(0, min(4, int(opt_match.group(1))))
+        comp_match = re.search(r"\bcompression_level\s*=\s*(-?\d+)", args_str)
+        if comp_match:
+            result["compression_level"] = max(0, min(5, int(comp_match.group(1))))
+    return result
 
 
 class HailoAdapter(VendorAdapter):
@@ -55,9 +101,36 @@ class HailoAdapter(VendorAdapter):
                 "type": "file",
                 "accept": ".alls",
                 "dest": "model_script.alls",
+                "on_upload": self.apply_alls_flavor,
                 "help": "Upload a Hailo model script (.alls) for optimization and quantization.",
                 "section": "Calibration",
                 "icon": "description",
+            },
+            {
+                "key": "optimize.flavor.optimization_level",
+                "label": "Optimization Level",
+                "type": "slider",
+                "min": 0,
+                "max": 4,
+                "step": 1,
+                "default": 2,
+                "level_labels": OPTIMIZATION_LEVEL_LABELS,
+                "help": "Controls quantization effort and required calibration dataset size (0–4).",
+                "section": "Calibration",
+                "icon": "tune",
+            },
+            {
+                "key": "optimize.flavor.compression_level",
+                "label": "Compression Level",
+                "type": "slider",
+                "min": 0,
+                "max": 5,
+                "step": 1,
+                "default": 1,
+                "level_labels": COMPRESSION_LEVEL_LABELS,
+                "help": "Controls percentage of weights compressed from 8-bit to 4-bit (0–5).",
+                "section": "Calibration",
+                "icon": "compress",
             },
             {
                 "key": "parser.end_node_names",
@@ -94,6 +167,16 @@ class HailoAdapter(VendorAdapter):
 
     def docker_command(self, config_path: Path) -> list[str]:
         return ["python3", "-m", "app.main", "--config", str(config_path)]
+
+    def apply_alls_flavor(self, alls_path: Path) -> dict[str, int]:
+        """Return config key updates for optimization_level and compression_level parsed from a .alls script."""
+        parsed = parse_alls_flavor(alls_path)
+        updates: dict[str, int] = {}
+        if "optimization_level" in parsed:
+            updates["optimize.flavor.optimization_level"] = parsed["optimization_level"]
+        if "compression_level" in parsed:
+            updates["optimize.flavor.compression_level"] = parsed["compression_level"]
+        return updates
 
     def input_error(self, inputs: list[dict]) -> str | None:
         return validate_single_input(inputs, vendor_label="Hailo", require_4d_rgb=True)
