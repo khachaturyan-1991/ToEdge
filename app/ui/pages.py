@@ -15,7 +15,7 @@ from nicegui import app, ui, run
 from app.core.calibration_pipeline import ALLOWED_IMAGE_EXTS
 from app.core.config import get_nested, load_config, save_config, set_nested
 from app.core.converter import ConversionJob
-from app.core.docker_runner import check_vendor_image
+from app.core.docker_runner import check_docker_daemon, check_vendor_image
 from app.core.history_db import (
     delete_conversions,
     get_conversion,
@@ -93,6 +93,9 @@ def install_sdks_page():
         ui.label(f"● Available disk space: {free_gb:.1f} GB free").classes(
             "save-indicator saved"
         )
+        daemon_err = check_docker_daemon()
+        if daemon_err:
+            ui.label(daemon_err).classes("text-negative text-sm q-mb-md").props("role=alert")
 
         build_jobs: dict[str, ImageBuildJob | None] = {
             slug: None for slug in VENDORS

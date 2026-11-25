@@ -19,6 +19,8 @@ services:
       - NXP_IMAGE=${NXP_IMAGE:-nxp-local:1.0}
       - TARGET_PLATFORM=${TARGET_PLATFORM:-linux/amd64}
       - WORKER_MEM_LIMIT=${WORKER_MEM_LIMIT:-}
+      - HOST_UID=${HOST_UID:-}
+      - HOST_GID=${HOST_GID:-}
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\\\"TOEDGE_PORT\\\", \\\"8080\\\")}/', timeout=3)\""]

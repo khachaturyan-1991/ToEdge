@@ -134,7 +134,9 @@ app/
 │   ├── docker_runner.py            # Docker socket runner and host bind-mount translation
 │   ├── history_db.py               # SQLite conversion history store (jobs/history.db)
 │   ├── image_builder.py            # Non-blocking Docker image builder for /install
-│   └── model_inputs.py             # ONNX runtime input tensor inspection and validation
+│   ├── model_inputs.py             # ONNX runtime input tensor inspection and validation
+│   ├── onnx_profiler.py            # Containerized ONNX profiler & onnxsim runner
+│   └── workspace_paths.py          # Canonical /workspace/cmon <-> host cmon path resolution
 └── vendors/
     ├── base.py                     # VendorAdapter abstract base class and shared field builders
     ├── qualcomm.py                 # QualcommAdapter (QAIRT / QNN)
@@ -142,9 +144,10 @@ app/
     └── nxp.py                      # NxpAdapter (NXP eIQ / LiteRT)
 config_templates/                   # Default YAML templates (qualcomm.yaml, hailo.yaml, nxp.yaml)
 vendor_containers/
-├── qualcomm/                       # QAIRT Dockerfile, entrypoint, and cmon/ conversion scripts
-├── hailo/                          # Hailo DFC Dockerfile and cmon/ conversion scripts
-└── nxp/                            # NXP onnx2tf/LiteRT Dockerfile and cmon/ conversion scripts
+├── qualcomm/                       # QAIRT Dockerfile, entrypoint, and cmon/app/convert.py
+├── hailo/                          # Hailo DFC Dockerfile and cmon/app/convert.py
+├── nxp/                            # NXP onnx2tf/LiteRT Dockerfile and cmon/app/convert.py
+└── onnx/                           # ONNX profiler & onnxsim Dockerfile and cmon/app/profiler.py
 DESIGN.md                           # Modern Dark Tactile design system specification
 GEMINI.md                           # Project UI & design system rules
 Makefile                            # Helper targets (setup, up, down, logs, build-*)

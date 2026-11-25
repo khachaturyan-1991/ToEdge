@@ -10,6 +10,8 @@ vendor_containers/hailo/cmon/.install_logs/
 vendor_containers/nxp/cmon/models/
 vendor_containers/nxp/cmon/calibration/
 vendor_containers/nxp/cmon/output/
+vendor_containers/onnx/cmon/models/
+vendor_containers/onnx/cmon/output/
 __pycache__/
 *.pyc
 *.pyo
@@ -17,6 +19,9 @@ __pycache__/
 *.npy
 *.onnx
 *.hef
+*.har
+*.cpp
+*.bin
 *.pt
 *.log
 *.tflite

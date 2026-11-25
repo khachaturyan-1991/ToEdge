@@ -17,6 +17,8 @@ TOEDGE_PORT="${TOEDGE_PORT:-8080}"
 QAIRT_IMAGE="${QAIRT_IMAGE:-qairt-local:2.45}"
 HAILO_IMAGE="${HAILO_IMAGE:-hailo-local:5.3}"
 NXP_IMAGE="${NXP_IMAGE:-nxp-local:1.0}"
+export HOST_UID="${HOST_UID:-$(id -u)}"
+export HOST_GID="${HOST_GID:-$(id -g)}"
 
 if ! docker info >/dev/null 2>&1; then
     echo "ERROR: Docker daemon is not running or not accessible." >&2

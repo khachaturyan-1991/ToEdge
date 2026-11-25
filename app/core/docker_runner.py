@@ -1,13 +1,128 @@
-"""Docker execution and host bind-mount translation for conversion workers."""
+"""Docker execution, host bind-mount translation, workspace ownership normalization, and daemon diagnostics."""
 from pathlib import Path
 import os
+import stat
 
 import docker
 
 
+def detect_host_uid_gid(reference_path: Path | str | None = None) -> tuple[int, int]:
+    """
+    Determine the target host (UID, GID) for bind-mounted files.
+
+    Prefers HOST_UID/HOST_GID (or PUID/PGID) environment variables, then falls back
+    to the owner of `reference_path` on disk, and finally the current process UID/GID.
+    """
+    env_uid = (os.environ.get("HOST_UID") or os.environ.get("PUID") or "").strip()
+    env_gid = (os.environ.get("HOST_GID") or os.environ.get("PGID") or "").strip()
+
+    uid: int | None = int(env_uid) if env_uid.isdigit() else None
+    gid: int | None = int(env_gid) if env_gid.isdigit() else None
+
+    if (uid is None or gid is None) and reference_path is not None:
+        try:
+            st = Path(reference_path).stat()
+            if uid is None and st.st_uid != 0:
+                uid = int(st.st_uid)
+            if gid is None and st.st_gid != 0:
+                gid = int(st.st_gid)
+        except OSError:
+            pass
+
+    if uid is None:
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+    if gid is None:
+        gid = os.getgid() if hasattr(os, "getgid") else 0
+    return uid, gid
+
+
+def normalize_workspace_ownership(
+    target_path: Path | str,
+    reference_path: Path | str | None = None,
+) -> None:
+    """
+    Normalize permissions and UID/GID ownership under a bind-mounted directory.
+
+    Ensures directories are 0755 and files are at least 0644, and chowns root-created
+    artifacts back to the host user's UID/GID so host users never need `sudo`.
+    """
+    root = Path(target_path)
+    if not root.exists():
+        return
+    uid, gid = detect_host_uid_gid(reference_path or root)
+    is_root_proc = hasattr(os, "geteuid") and os.geteuid() == 0
+
+    def _fix_single(p: Path) -> None:
+        try:
+            if p.is_symlink():
+                return
+            st = p.stat()
+            if p.is_dir():
+                desired_mode = st.st_mode | stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
+            else:
+                desired_mode = st.st_mode | stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH
+            if (st.st_mode & 0o777) != (desired_mode & 0o777):
+                p.chmod(desired_mode & 0o777)
+            if is_root_proc and (uid != 0 or gid != 0) and (st.st_uid == 0 or st.st_gid == 0):
+                os.chown(p, uid, gid)
+        except OSError:
+            pass
+
+    _fix_single(root)
+    if root.is_dir():
+        for dirpath, dirnames, filenames in os.walk(root):
+            base = Path(dirpath)
+            for dname in dirnames:
+                _fix_single(base / dname)
+            for fname in filenames:
+                _fix_single(base / fname)
+
+
+def format_docker_error(exc: Exception) -> str:
+    """Turn low-level Docker socket or daemon exceptions into clear, actionable messages."""
+    raw = str(exc).strip()
+    lower = raw.lower()
+    if isinstance(exc, PermissionError) or "permission denied" in lower or "operation not permitted" in lower:
+        return (
+            "Docker socket permission denied (/var/run/docker.sock). "
+            "Ensure the Docker daemon is running and the container/user has read-write access to /var/run/docker.sock."
+        )
+    if (
+        "cannot connect to the docker daemon" in lower
+        or "connection refused" in lower
+        or ("docker.sock" in lower and "no such file" in lower)
+    ):
+        return (
+            "Cannot connect to the Docker daemon. "
+            "Start Docker Desktop (or the docker service) and verify /var/run/docker.sock is accessible."
+        )
+    return raw
+
+
+def check_docker_daemon(client_factory=docker.from_env) -> str | None:
+    """Return None if the Docker daemon is reachable, else an actionable diagnostic message."""
+    client = None
+    try:
+        client = client_factory()
+        if hasattr(client, "ping"):
+            client.ping()
+        return None
+    except Exception as exc:
+        return format_docker_error(exc)
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+
 class DockerRunner:
     def __init__(self):
-        self.client = docker.from_env()
+        try:
+            self.client = docker.from_env()
+        except Exception as exc:
+            raise RuntimeError(format_docker_error(exc)) from exc
 
     def host_path(self, path: str) -> str:
         """Translate UI-container paths to paths understood by the host daemon."""
@@ -26,7 +141,15 @@ class DockerRunner:
     def run_container(self, image, command=None, volumes=None, environment=None,
                       working_dir=None, name=None, mem_limit=None) -> str:
         # Require an explicitly installed image; never download during an export.
-        self.client.images.get(image)
+        try:
+            self.client.images.get(image)
+        except docker.errors.ImageNotFound as exc:
+            raise RuntimeError(
+                f"Vendor Docker image '{image}' is not installed. Build it on the Install SDKs (/install) page first."
+            ) from exc
+        except Exception as exc:
+            raise RuntimeError(format_docker_error(exc)) from exc
+
         if name:
             try:
                 existing = self.client.containers.get(name)
@@ -36,11 +159,18 @@ class DockerRunner:
                 if existing.status == 'running':
                     raise RuntimeError(f"Export container '{name}' is already running.")
                 existing.remove(force=True)
+
+        ref_path = next((Path(p) for p in (volumes or {}).keys()), None)
+        host_uid, host_gid = detect_host_uid_gid(ref_path)
+        env = dict(environment or {})
+        env.setdefault("HOST_UID", str(host_uid))
+        env.setdefault("HOST_GID", str(host_gid))
+
         effective_mem_limit = mem_limit or (os.environ.get('WORKER_MEM_LIMIT') or '').strip() or None
         translated = {self.host_path(path): spec for path, spec in (volumes or {}).items()}
         run_kwargs = dict(
             volumes=translated,
-            environment=environment,
+            environment=env,
             working_dir=working_dir,
             name=name,
             detach=True,
@@ -65,19 +195,26 @@ class DockerRunner:
         self.client.close()
 
 
-def check_vendor_image(image: str) -> str | None:
+def check_vendor_image(image: str, client_factory=docker.from_env) -> str | None:
     """Return None if Docker is reachable and image exists locally, else a warning string."""
+    client = None
     try:
-        client = docker.from_env()
+        client = client_factory()
     except Exception as exc:
-        return f"Docker daemon is not reachable: {exc}"
+        return format_docker_error(exc)
     try:
         client.images.get(image)
         return None
-    except Exception:
+    except docker.errors.ImageNotFound:
+        return f"Vendor Docker image '{image}' is not built yet. Build it before clicking Export."
+    except Exception as exc:
+        msg = format_docker_error(exc)
+        if msg != str(exc).strip():
+            return msg
         return f"Vendor Docker image '{image}' is not built yet. Build it before clicking Export."
     finally:
-        try:
-            client.close()
-        except Exception:
-            pass
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass

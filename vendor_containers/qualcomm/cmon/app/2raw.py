@@ -9,7 +9,14 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def resolve_path(value):
     path = Path(value).expanduser()
-    return path if path.is_absolute() else ROOT / path
+    if path.is_absolute():
+        for prefix in (Path('/workspace/cmon'), Path('/cmon')):
+            try:
+                return ROOT / path.relative_to(prefix)
+            except ValueError:
+                continue
+        return path
+    return ROOT / path
 
 
 def main():

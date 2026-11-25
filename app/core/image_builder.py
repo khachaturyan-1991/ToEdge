@@ -10,6 +10,8 @@ from threading import Lock
 
 import docker
 
+from app.core.docker_runner import format_docker_error, normalize_workspace_ownership
+
 _BUILD_LOCKS_GUARD = Lock()
 _BUILD_LOCKS: dict[str, Lock] = {}
 
@@ -108,10 +110,11 @@ class ImageBuildJob:
             self.logs.append(f"\nSuccessfully built and tagged {self.tag}\n")
             self.status = "completed"
         except Exception as exc:
-            self.error = str(exc)
+            self.error = format_docker_error(exc)
             self.logs.append(f"\nBuild failed: {self.error}\n")
             self.status = "failed"
         finally:
+            normalize_workspace_ownership(self.context_dir)
             if client is not None:
                 try:
                     client.close()

@@ -7,7 +7,7 @@ from threading import Lock
 from uuid import uuid4
 
 from app.core.config import save_config
-from app.core.docker_runner import DockerRunner
+from app.core.docker_runner import DockerRunner, format_docker_error, normalize_workspace_ownership
 from app.core.history_db import (
     PROJECT_ROOT,
     discover_artifacts,
@@ -107,9 +107,12 @@ class ConversionJob:
                 raise RuntimeError(f'Export failed (exit code {code}). See the log below.')
             self.status = 'completed'
         except Exception as exc:
-            self.error = str(exc)
+            self.error = format_docker_error(exc)
             self.status = 'failed'
         finally:
+            if root is not None and isinstance(root, Path):
+                for sub in ('output', 'models', 'calibration'):
+                    normalize_workspace_ownership(root / sub, reference_path=root)
             self._record_history(adapter, root, model_file, inputs, job_id)
             if runner:
                 try:

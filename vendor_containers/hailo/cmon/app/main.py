@@ -42,7 +42,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--config",
         "-c",
-        default="/cmon/config.yaml",
+        default="/workspace/cmon/config.yaml",
         type=Path,
         help="Path to YAML config file.",
     )

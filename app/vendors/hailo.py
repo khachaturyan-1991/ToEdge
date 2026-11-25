@@ -166,7 +166,7 @@ class HailoAdapter(VendorAdapter):
         return os.environ.get("HAILO_IMAGE") or "hailo-local:5.3"
 
     def docker_command(self, config_path: Path) -> list[str]:
-        return ["python3", "-m", "app.main", "--config", str(config_path)]
+        return ["python3", "-m", "app.convert", "--config", str(config_path)]
 
     def apply_alls_flavor(self, alls_path: Path) -> dict[str, int]:
         """Return config key updates for optimization_level and compression_level parsed from a .alls script."""
