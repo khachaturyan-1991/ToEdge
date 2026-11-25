@@ -1,0 +1,14 @@
+services:
+  onnx:
+    build: .
+    platform: ${TARGET_PLATFORM:-linux/amd64}
+    image: ${ONNX_IMAGE:-onnx-local:1.0}
+    container_name: onnx-dev
+    working_dir: /workspace/cmon
+    volumes:
+      - ./cmon:/workspace/cmon
+    restart: unless-stopped
+    init: true
+    stdin_open: true
+    tty: true
+    command: ["sleep", "infinity"]

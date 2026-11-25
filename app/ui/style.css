@@ -167,6 +167,32 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
     line-height: 1.45;
 }
 
+.model-simplify-toggle {
+    margin-left: auto;
+    color: var(--text-secondary);
+}
+
+.model-profile-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 14px;
+}
+
+.model-profile-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 5px 12px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-field);
+    color: var(--text-secondary);
+    font-size: 0.78rem;
+    font-weight: 500;
+    box-shadow: var(--highlight-inner);
+}
+
 /* ── Sticky bottom export bar ──────────────────────────────── */
 .sticky-export-bar {
     position: sticky;

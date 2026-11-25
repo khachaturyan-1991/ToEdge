@@ -28,6 +28,7 @@ from app.core.image_builder import (
     find_hailo_wheels,
 )
 from app.core.model_inputs import inspect_inputs, local_model_path
+from app.core.onnx_profiler import format_param_bytes, run_onnx_profiler
 from app.ui.components import (
     inject_theme,
     render_breadcrumb,
@@ -320,6 +321,7 @@ def vendor_config_page(slug: str):
         export_job = None
         initial_model_path = str(config.get("model", {}).get("path", "") or "").strip()
         model_error: str | None = "Inspecting model inputs…" if initial_model_path else None
+        model_profile: dict | None = None
         model_revision = 0
 
         def missing_required_labels() -> list[str]:
@@ -377,6 +379,30 @@ def vendor_config_page(slug: str):
                                 ui.input(value=str(value)).props(
                                     'readonly outlined input-class="text-center text-weight-bold"'
                                 ).classes("w-full")
+                if model_profile and model_profile.get("profile"):
+                    prof = model_profile["profile"]
+                    params_info = prof.get("params", {}) or {}
+                    ops_info = prof.get("ops", {}) or {}
+                    val_info = prof.get("validation", {}) or {}
+                    total_params = int(params_info.get("total_params", 0))
+                    total_bytes = int(params_info.get("total_bytes", 0))
+                    total_nodes = int(ops_info.get("total_nodes", 0))
+                    op_counts = ops_info.get("op_counts", {}) or {}
+                    top_ops = ", ".join(f"{k}: {v}" for k, v in list(op_counts.items())[:4])
+                    opsets = val_info.get("opsets", {}) or {}
+                    opset_ver = next(iter(opsets.values()), "—")
+                    with ui.element("div").classes("model-profile-bar"):
+                        ui.label(
+                            f"Params: {total_params:,} ({format_param_bytes(total_bytes)})"
+                        ).classes("model-profile-pill")
+                        ui.label(
+                            f"Nodes: {total_nodes:,}" + (f" ({top_ops})" if top_ops else "")
+                        ).classes("model-profile-pill")
+                        ui.label(f"Opset: {opset_ver}").classes("model-profile-pill")
+                    if model_profile.get("simplified_rel_path"):
+                        ui.label(
+                            f"● Simplified model saved: {model_profile['simplified_rel_path']}"
+                        ).classes("text-sm text-positive q-mt-xs")
             if model_error:
                 ui.label(model_error).classes("text-negative").props("role=alert")
 
@@ -411,12 +437,13 @@ def vendor_config_page(slug: str):
             update_export_state()
 
         async def upload_model(event):
-            nonlocal model_error, model_revision
+            nonlocal model_error, model_profile, model_revision
             model_revision += 1
             revision = model_revision
             uploader.disable()
             model_pick_btn.disable()
             model_error = "Inspecting uploaded model…"
+            model_profile = None
             update_export_state()
             model_details.refresh()
             try:
@@ -427,7 +454,14 @@ def vendor_config_page(slug: str):
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 await event.file.save(destination)
                 inputs = await run.io_bound(inspect_inputs, destination)
+                prof_result = await run.io_bound(
+                    run_onnx_profiler,
+                    adapter.cmon_dir,
+                    relative.as_posix(),
+                    bool(simplify_cb.value),
+                )
                 if revision == model_revision:
+                    model_profile = prof_result if prof_result.get("ok") else None
                     apply_inspection(relative.as_posix(), inputs)
             except Exception as exc:
                 model_error = f"Model upload failed: {exc}"
@@ -470,28 +504,35 @@ def vendor_config_page(slug: str):
                 model_path_label = ui.label(
                     initial_model_path if initial_model_path else "No ONNX model selected"
                 ).classes("model-picker-path" + ("" if initial_model_path else " empty"))
+                simplify_cb = ui.checkbox("Save simplified copy (.simplified.onnx)", value=False).classes(
+                    "text-sm model-simplify-toggle"
+                )
             model_details()
 
         async def inspect_current_model():
-            nonlocal model_error
+            nonlocal model_error, model_profile
             revision = model_revision
             value = str(config.get("model", {}).get("path", "") or "").strip()
             if not value:
                 if revision == model_revision:
                     config.setdefault("model", {})["inputs"] = []
                     model_error = None
+                    model_profile = None
                     update_model_picker_ui()
                     model_details.refresh()
                     update_export_state()
                 return
             try:
                 inputs = await run.io_bound(inspect_inputs, local_model_path(adapter.cmon_dir, value))
+                prof_result = await run.io_bound(run_onnx_profiler, adapter.cmon_dir, value, False)
                 if revision == model_revision:
+                    model_profile = prof_result if prof_result.get("ok") else None
                     apply_inspection(value, inputs)
             except Exception as exc:
                 if revision == model_revision:
                     config.setdefault("model", {})["inputs"] = []
                     model_error = f"Model inspection failed: {exc}"
+                    model_profile = None
                     model_details.refresh()
                     update_export_state()
 
