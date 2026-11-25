@@ -140,18 +140,13 @@ def install_sdks_page():
                         with ui.element("label").classes("config-field-label"):
                             ui.label("Hailo DFC Wheel (.whl)")
                         with ui.element("div").classes("config-field-control"):
-                            whl_status = ui.label(
-                                f"Detected wheel: {hailo_whl_state['name']}"
-                                if hailo_whl_state["name"]
-                                else "Upload hailo_dataflow_compiler-*.whl to enable installation."
-                            ).classes("text-sm q-mt-xs")
-
                             async def upload_hailo_whl(
                                 event,
                                 vdir=vendor_dir,
                                 state=hailo_whl_state,
-                                status_lbl=whl_status,
                             ):
+                                whl_uploader.disable()
+                                whl_btn.disable()
                                 try:
                                     fname = Path(event.file.name.replace("\\", "/")).name
                                     if Path(fname).suffix.lower() != ".whl":
@@ -160,18 +155,49 @@ def install_sdks_page():
                                     dest = vdir / fname
                                     await event.file.save(dest)
                                     state["name"] = fname
-                                    status_lbl.set_text(f"Uploaded wheel: {fname}")
-                                    status_lbl.classes(replace="text-sm text-positive q-mt-xs")
+                                    whl_status.set_text(f"Uploaded wheel: {fname}")
+                                    whl_status.classes(replace="text-sm text-positive")
                                     install_btn.enable()
                                 except Exception as exc:
-                                    status_lbl.set_text(f"Wheel upload failed: {exc}")
-                                    status_lbl.classes(replace="text-sm text-negative q-mt-xs")
+                                    whl_status.set_text(f"Wheel upload failed: {exc}")
+                                    whl_status.classes(replace="text-sm text-negative")
+                                finally:
+                                    whl_uploader.reset()
+                                    whl_uploader.enable()
+                                    whl_btn.enable()
 
-                            ui.upload(
-                                label="Upload Hailo SDK .whl",
-                                auto_upload=True,
-                                on_upload=upload_hailo_whl,
-                            ).props("accept=.whl").classes("w-full")
+                            whl_uploader = (
+                                ui.upload(
+                                    label="Upload Hailo SDK .whl",
+                                    auto_upload=True,
+                                    on_upload=upload_hailo_whl,
+                                )
+                                .props("accept=.whl")
+                                .style("display:none")
+                            )
+                            whl_input = (
+                                ui.element("input")
+                                .props('type="file" accept=".whl"')
+                                .style("display:none")
+                            )
+                            whl_input.on(
+                                "change",
+                                js_handler=(
+                                    f"(e) => {{ const inp = e.target; const u = getElement({whl_uploader.id}); "
+                                    f"if (u && u.$refs.qRef && inp.files.length) {{ u.$refs.qRef.addFiles(Array.from(inp.files)); }} "
+                                    f"inp.value = ''; }}"
+                                ),
+                            )
+                            whl_btn = (
+                                ui.button("Choose Hailo SDK wheel (.whl)", icon="upload_file")
+                                .props("outline color=primary")
+                                .on("click", js_handler=f"() => getHtmlElement({whl_input.id}).click()")
+                            )
+                            whl_status = ui.label(
+                                f"Detected wheel: {hailo_whl_state['name']}"
+                                if hailo_whl_state["name"]
+                                else "Upload hailo_dataflow_compiler-*.whl to enable installation."
+                            ).classes("text-sm")
                             ui.label(
                                 "Private Hailo Dataflow Compiler wheel (saved locally to vendor_containers/hailo/)."
                             ).classes("config-field-help")
