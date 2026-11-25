@@ -62,8 +62,8 @@ def landing_page():
     inject_theme()
     render_header()
     with ui.element("div").classes("page-container"):
-        ui.label("Select a Vendor").classes("page-title")
-        ui.label("Choose the target edge platform for your model conversion.").classes("page-subtitle")
+        ui.label("Select a Vendor").classes("page-title landing-title")
+        ui.label("Choose the target edge platform for your model conversion.").classes("page-subtitle landing-subtitle")
         render_vendor_grid(VENDORS)
 
 
@@ -274,49 +274,82 @@ def vendor_config_page(slug: str):
 
     with ui.element("div").classes("page-container"):
         render_breadcrumb(info["name"])
-        ui.label(f"{info['name']} Configuration").classes("page-title")
+        with ui.element("div").classes("page-header-row"):
+            ui.label(f"{info['name']} Configuration").classes("page-title")
+            save_label = ui.label("● All changes saved").classes("save-indicator saved")
         ui.label("Edit conversion parameters below. Changes are saved automatically.").classes("page-subtitle")
-        save_label = ui.label("● All changes saved").classes("save-indicator saved")
         image_warning = check_vendor_image(adapter.docker_image())
         if image_warning:
             ui.label(image_warning).classes("text-warning text-sm q-mb-md")
 
         export_job = None
-        model_error = "Inspecting model inputs…"
+        initial_model_path = str(config.get("model", {}).get("path", "") or "").strip()
+        model_error: str | None = "Inspecting model inputs…" if initial_model_path else None
         model_revision = 0
 
-        def fields_complete() -> bool:
+        def missing_required_labels() -> list[str]:
+            missing: list[str] = []
             for f in adapter.config_fields:
                 if f.get("optional"):
                     continue
                 value = get_nested(config, f["key"])
                 if value is None or (isinstance(value, str) and not value.strip()):
-                    return False
-            return True
+                    missing.append(f["label"])
+            return missing
+
+        def fields_complete() -> bool:
+            return len(missing_required_labels()) == 0
 
         def update_export_state():
-            ready = model_error is None and fields_complete()
+            current_path = str(config.get("model", {}).get("path", "") or "").strip()
+            has_model = bool(current_path)
+            missing = missing_required_labels()
+            ready = has_model and model_error is None and not missing
             export_button.props(f'color={"positive" if ready else "negative"}')
             export_button.set_enabled(ready)
+            if export_job is None or export_job.status not in ("running",):
+                if not has_model:
+                    export_status.set_text("Upload an ONNX model to enable export.")
+                elif model_error:
+                    export_status.set_text(model_error)
+                elif missing:
+                    export_status.set_text(f"Required fields needed: {', '.join(missing)}")
+                else:
+                    export_status.set_text("Ready to export.")
 
         @ui.refreshable
         def model_details():
-            has_model = bool(config.get("model", {}).get("path"))
-            tensors = config.get("model", {}).get("inputs", []) if has_model else []
-            rows = [
-                [("Input name", t["name"]), ("Shape", json.dumps(t["shape"])), ("Data type", t["dtype"])]
-                for t in tensors
-            ] or [[("Input name", ""), ("Shape", ""), ("Data type", "")]]
-            for row_fields in rows:
-                with ui.row().classes("w-full"):
-                    for label, value in row_fields:
-                        with ui.column().classes("gap-1 flex-1"):
-                            ui.label(label).classes("config-field-label")
-                            ui.input(value=str(value)).props(
-                                'readonly outlined input-class="text-center text-weight-bold"'
-                            ).classes("w-full")
+            current_path = str(config.get("model", {}).get("path", "") or "").strip()
+            has_model = bool(current_path)
+            if not has_model and not model_error:
+                ui.label(
+                    "Upload an .onnx model to inspect input tensor name, shape, and data type."
+                ).classes("model-empty-hint")
+                return
+            if has_model:
+                tensors = config.get("model", {}).get("inputs", [])
+                rows = [
+                    [("Input name", t["name"]), ("Shape", json.dumps(t["shape"])), ("Data type", t["dtype"])]
+                    for t in tensors
+                ] or [[("Input name", ""), ("Shape", ""), ("Data type", "")]]
+                for row_fields in rows:
+                    with ui.row().classes("w-full"):
+                        for label, value in row_fields:
+                            with ui.column().classes("gap-1 flex-1"):
+                                ui.label(label).classes("config-field-label")
+                                ui.input(value=str(value)).props(
+                                    'readonly outlined input-class="text-center text-weight-bold"'
+                                ).classes("w-full")
             if model_error:
                 ui.label(model_error).classes("text-negative").props("role=alert")
+
+        def update_model_picker_ui():
+            current_path = str(config.get("model", {}).get("path", "") or "").strip()
+            model_pick_btn.set_text("Replace model" if current_path else "Choose ONNX model")
+            model_path_label.set_text(current_path if current_path else "No ONNX model selected")
+            model_path_label.classes(
+                replace="model-picker-path" + ("" if current_path else " empty")
+            )
 
         def apply_inspection(model_path: str, inputs: list[dict]):
             nonlocal model_error
@@ -336,6 +369,7 @@ def vendor_config_page(slug: str):
                     except Exception:
                         pass
             save_label.set_text("● All changes saved")
+            update_model_picker_ui()
             model_details.refresh()
             update_export_state()
 
@@ -344,6 +378,7 @@ def vendor_config_page(slug: str):
             model_revision += 1
             revision = model_revision
             uploader.disable()
+            model_pick_btn.disable()
             model_error = "Inspecting uploaded model…"
             update_export_state()
             model_details.refresh()
@@ -362,20 +397,57 @@ def vendor_config_page(slug: str):
                 model_details.refresh()
                 update_export_state()
             finally:
+                uploader.reset()
                 uploader.enable()
+                model_pick_btn.enable()
 
         with ui.element("div").classes("config-section"):
             ui.html('<div class="config-section-title"><span class="material-icons">smart_toy</span>Model</div>')
-            uploader = ui.upload(label="Upload ONNX model", auto_upload=True, on_upload=upload_model).props("accept=.onnx").classes("w-full q-mb-md")
+            uploader = (
+                ui.upload(label="Upload ONNX model", auto_upload=True, on_upload=upload_model)
+                .props("accept=.onnx")
+                .style("display:none")
+            )
+            onnx_file_input = (
+                ui.element("input")
+                .props('type="file" accept=".onnx"')
+                .style("display:none")
+            )
+            onnx_file_input.on(
+                "change",
+                js_handler=(
+                    f"(e) => {{ const inp = e.target; const u = getElement({uploader.id}); "
+                    f"if (u && u.$refs.qRef && inp.files.length) {{ u.$refs.qRef.addFiles(Array.from(inp.files)); }} "
+                    f"inp.value = ''; }}"
+                ),
+            )
+            with ui.element("div").classes("model-picker-row"):
+                model_pick_btn = (
+                    ui.button(
+                        "Replace model" if initial_model_path else "Choose ONNX model",
+                        icon="upload_file",
+                    )
+                    .props("outline color=primary")
+                    .on("click", js_handler=f"() => getHtmlElement({onnx_file_input.id}).click()")
+                )
+                model_path_label = ui.label(
+                    initial_model_path if initial_model_path else "No ONNX model selected"
+                ).classes("model-picker-path" + ("" if initial_model_path else " empty"))
             model_details()
 
         async def inspect_current_model():
             nonlocal model_error
             revision = model_revision
+            value = str(config.get("model", {}).get("path", "") or "").strip()
+            if not value:
+                if revision == model_revision:
+                    config.setdefault("model", {})["inputs"] = []
+                    model_error = None
+                    update_model_picker_ui()
+                    model_details.refresh()
+                    update_export_state()
+                return
             try:
-                value = config.get("model", {}).get("path", "")
-                if not value:
-                    raise ValueError("Upload an ONNX model before exporting.")
                 inputs = await run.io_bound(inspect_inputs, local_model_path(adapter.cmon_dir, value))
                 if revision == model_revision:
                     apply_inspection(value, inputs)
@@ -399,6 +471,8 @@ def vendor_config_page(slug: str):
                 return
             export_button.disable()
             uploader.disable()
+            model_pick_btn.disable()
+            log_drawer.set_visibility(True)
             export_status.set_text("Exporting…")
             export_job = ConversionJob(slug, config)
             export_log.set_value("")
@@ -415,6 +489,7 @@ def vendor_config_page(slug: str):
             finally:
                 update_export_state()
                 uploader.enable()
+                model_pick_btn.enable()
 
         def _autosave(key: str, value, label_ref=save_label):
             if isinstance(value, str) and value.strip().startswith("["):
@@ -432,11 +507,21 @@ def vendor_config_page(slug: str):
 
         render_config_form(adapter, config, _autosave, ui_mod=ui, run_mod=run)
 
-        with ui.row().classes("items-center justify-between w-full"):
-            export_status = ui.label("").classes("text-sm")
-            export_button = ui.button("Export", icon="play_arrow", on_click=export_model).props("color=negative")
-            export_button.disable()
-        ui.label(adapter.export_hint).classes("text-sm")
-        with ui.expansion("Export log", icon="terminal").classes("w-full"):
-            export_log = ui.textarea().props("readonly outlined").classes("w-full")
+        with ui.element("div").classes("sticky-export-bar"):
+            with ui.row().classes("items-center justify-between w-full gap-3"):
+                with ui.column().classes("gap-1 flex-1"):
+                    export_status = ui.label("").classes("text-sm")
+                    ui.label(adapter.export_hint).classes("export-hint-text")
+                ui.button(
+                    "Export log",
+                    icon="terminal",
+                    on_click=lambda: log_drawer.set_visibility(not log_drawer.visible),
+                ).props("outline color=primary")
+                export_button = ui.button("Export", icon="play_arrow", on_click=export_model).props("color=negative")
+                export_button.disable()
+            with ui.element("div").classes("export-log-drawer w-full") as log_drawer:
+                export_log = ui.textarea().props("readonly outlined").classes("w-full")
+            log_drawer.set_visibility(False)
+
+        update_export_state()
         ui.timer(0.5, refresh_export)

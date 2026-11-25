@@ -26,6 +26,7 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
 
 /* ── Top bar / header ──────────────────────────────────────── */
 .toedge-header {
+    width: 100%;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -49,10 +50,11 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
     color: var(--accent);
 }
 
-.toedge-header-left {
+.toedge-header-right {
     display: flex;
     align-items: center;
-    gap: 24px;
+    gap: 12px;
+    margin-left: auto;
 }
 
 .header-nav-link {
@@ -89,10 +91,24 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
 
 /* ── Page container ────────────────────────────────────────── */
 .page-container {
+    width: 100%;
     max-width: 960px;
     margin: 0 auto;
-    padding: 40px 24px 80px;
+    padding: 40px 24px 120px;
     animation: fadeInUp 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.page-header-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 8px;
+}
+
+.page-header-row .page-title,
+.page-header-row .save-indicator {
+    margin-bottom: 0;
 }
 
 .page-title {
@@ -110,37 +126,90 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
     font-weight: 400;
 }
 
+.landing-title,
+.landing-subtitle {
+    text-align: center;
+}
+
+/* ── Compact ONNX model picker & empty state ───────────────── */
+.model-picker-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 12px 16px;
+    border-radius: var(--radius-input);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-field-readonly);
+    box-shadow: var(--highlight-field-inner);
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+}
+
+.model-picker-path {
+    font-size: 0.86rem;
+    font-weight: 500;
+    color: var(--text-primary);
+    word-break: break-all;
+}
+
+.model-picker-path.empty {
+    color: var(--text-muted);
+    font-weight: 400;
+}
+
+.model-empty-hint {
+    font-size: 0.84rem;
+    color: var(--text-secondary);
+    line-height: 1.45;
+}
+
+/* ── Sticky bottom export bar ──────────────────────────────── */
+.sticky-export-bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 20;
+    width: 100%;
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
+    border-top: 1px solid var(--border-subtle);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-md);
+    padding: 14px 24px;
+    margin-top: 24px;
+    transition: background-color var(--transition-base),
+                border-color var(--transition-base),
+                box-shadow var(--transition-base);
+}
+
+.export-hint-text {
+    font-size: 0.76rem;
+    color: var(--text-secondary);
+}
+
+.export-log-drawer {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border-subtle);
+}
+
 /* ── Vendor cards grid ─────────────────────────────────────── */
 .vendor-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 20px;
 }
 
-.vendor-cell {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 12px;
-    min-width: 0;
-}
-
-.vendor-status-pill {
-    justify-content: center;
-    width: 100%;
-    margin-bottom: 0;
-    text-align: center;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+@media (max-width: 720px) {
+    .vendor-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
 }
 
 .vendor-card {
-    flex: 1;
     background: var(--surface-card);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-card);
-    padding: 32px 24px;
+    padding: 28px 20px 24px;
     text-align: center;
     cursor: pointer;
     transition: transform var(--transition-base),
@@ -150,6 +219,16 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
     box-shadow: var(--shadow-sm);
     position: relative;
     overflow: hidden;
+}
+
+.vendor-card-status {
+    position: absolute;
+    top: 14px;
+    right: 14px;
+    margin-bottom: 0;
+    padding: 4px 10px;
+    font-size: 0.72rem;
+    line-height: 1.2;
 }
 
 .vendor-card::before {
@@ -182,6 +261,7 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
 
 .vendor-card .vendor-icon {
     font-size: 2.4rem;
+    margin-top: 8px;
     margin-bottom: 14px;
     display: block;
     color: var(--card-accent, var(--accent));
