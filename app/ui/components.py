@@ -46,9 +46,7 @@ def render_header() -> None:
 def render_breadcrumb(vendor_name: str) -> None:
     """Render the breadcrumb navigation bar on vendor pages."""
     with ui.element("div").classes("breadcrumb"):
-        ui.link("← Vendors", "/").style(
-            "text-decoration:none; color:var(--accent); font-weight:500;"
-        )
+        ui.link("← Vendors", "/").classes("breadcrumb-pill")
         ui.label("/").classes("separator")
         ui.label(vendor_name).style("color:var(--text-primary); font-weight:600;")
 

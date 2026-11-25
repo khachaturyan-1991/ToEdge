@@ -30,6 +30,10 @@ Currently implemented NPU export backends:
   - Any subsequent slider adjustments autosave to `config.yaml` and are appended after `model_script.alls` during `optimize_har`, overriding the script's flavor values.
 - **Sticky Bottom Export Bar**:
   - Displays live readiness diagnostics (explaining any missing model or required fields), target artifact hint, an **Export log** drawer toggle, and the primary **Export** action button.
+- **SQLite Conversion History & Artifact Downloads (`/history`)**:
+  - Automatically logs every completed or failed conversion run to `jobs/history.db` (`app/core/history_db.py`) with local timestamp, original `.onnx` filename, two-line input/output tensor metadata (`in: ...` / `out: ...`), vendor + quantization/optimization summary, status, and output file paths.
+  - Clicking a saved model name in `/history` downloads the compiled binary directly (`FileResponse` for `.hef` / `.tflite`, or a packaged `.zip` archive for multi-file Qualcomm `.cpp` + `.bin` outputs) via `/api/history/{run_id}/download` so you can save it to any folder on your computer.
+  - Multi-select rows to delete past history entries, with an optional *"Also delete output files from disk"* toggle.
 
 Multiple inputs are supported for inspection and configuration storage. **Multi-input export is blocked** because the calibration pipeline targets single-input vision models (`4D` RGB input with fixed positive dimensions and dtype `float32` or `float16`).
 
@@ -65,6 +69,7 @@ Open [http://localhost:8080](http://localhost:8080) in your browser:
 4. *(Hailo only)* Click **Choose model script (.alls)** to upload your `.alls` script, expand **View model script** to review it, and adjust the **Optimization Level** (`0–4`) and **Compression Level** (`0–5`) sliders as needed.
 5. Configure quantization precision / target hardware and output directory/name (all changes autosave immediately).
 6. Click **Export** in the sticky bottom bar and click **Export log** to inspect live container output.
+7. Open **History** (`/history`) from the top-right header to review past conversions, download compiled model artifacts to any local directory, or clean up old runs.
 
 ### Paths and output files
 
@@ -118,7 +123,7 @@ Active configurations live at:
 app/
 ├── main.py                         # NiceGUI entry point
 ├── ui/
-│   ├── pages.py                    # Landing (/), Install SDKs (/install), and Vendor (/vendor/{slug}) pages
+│   ├── pages.py                    # Landing (/), Install SDKs (/install), History (/history), and Vendor (/vendor/{slug}) pages
 │   ├── components.py               # Header, vendor grid, sectioned form controls, sliders, file/folder pickers
 │   ├── tokens.css                  # Design tokens (Modern Dark Tactile system)
 │   └── style.css                   # Component stylesheet
@@ -127,6 +132,7 @@ app/
 │   ├── config.py                   # YAML config loader/saver and nested key helpers
 │   ├── converter.py                # ConversionJob worker container lifecycle
 │   ├── docker_runner.py            # Docker socket runner and host bind-mount translation
+│   ├── history_db.py               # SQLite conversion history store (jobs/history.db)
 │   ├── image_builder.py            # Non-blocking Docker image builder for /install
 │   └── model_inputs.py             # ONNX runtime input tensor inspection and validation
 └── vendors/

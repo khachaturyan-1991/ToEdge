@@ -746,21 +746,46 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
 .breadcrumb {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     font-size: 0.85rem;
     color: var(--text-muted);
     margin-bottom: 24px;
 }
 
-.breadcrumb a {
-    color: var(--accent);
-    text-decoration: none;
+.breadcrumb a,
+.breadcrumb .breadcrumb-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 14px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-field);
+    color: var(--text-primary);
+    font-size: 0.84rem;
     font-weight: 500;
-    transition: color var(--transition-base);
+    text-decoration: none;
+    box-shadow: var(--shadow-sm);
+    transition: background-color var(--transition-base),
+                border-color var(--transition-base),
+                color var(--transition-base),
+                box-shadow var(--transition-base),
+                transform var(--transition-base);
 }
 
-.breadcrumb a:hover {
-    color: var(--accent-hover);
+.breadcrumb a:hover,
+.breadcrumb .breadcrumb-pill:hover {
+    background: var(--surface-field-focus);
+    border-color: var(--border-hover);
+    color: var(--accent);
+    box-shadow: var(--shadow-md);
+    transform: translateY(-1px);
+}
+
+.breadcrumb a:focus-visible,
+.breadcrumb .breadcrumb-pill:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color) !important;
+    outline-offset: var(--focus-ring-offset) !important;
 }
 
 .breadcrumb .separator {
