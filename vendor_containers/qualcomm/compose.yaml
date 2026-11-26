@@ -1,6 +1,9 @@
 services:
   qairt:
-    build: .
+    build:
+      context: .
+      args:
+        QAIRT_ZIP: ${QAIRT_ZIP:-v2.45.0.260326.zip}
     platform: ${TARGET_PLATFORM:-linux/amd64}
     image: ${QAIRT_IMAGE:-qairt-local:2.45}
     container_name: qairt-dev

@@ -1,0 +1,89 @@
+"""Qualcomm AI Hub (qai-hub) vendor adapter."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from app.core.model_inputs import validate_single_input
+from app.vendors.base import VendorAdapter
+
+QAIHUB_TOKEN_VOLUME = "qaihub_config"
+
+
+class QaiHubAdapter(VendorAdapter):
+    """Adapter for the Qualcomm AI Hub (qai-hub) conversion & profiling container."""
+
+    @property
+    def name(self) -> str:
+        return "Qualcomm AI Hub"
+
+    @property
+    def card_title(self) -> str:
+        return "Qualcomm AI Hub"
+
+    @property
+    def slug(self) -> str:
+        return "qaihub"
+
+    @property
+    def description(self) -> str:
+        return "AI Hub Cloud — QNN, TFLite, ONNX"
+
+    @property
+    def icon(self) -> str:
+        return "cloud_upload"
+
+    @property
+    def export_hint(self) -> str:
+        return "Submits and downloads compiled/profiled artifacts from Qualcomm AI Hub into the configured output directory."
+
+    @property
+    def config_fields(self) -> list[dict]:
+        return [
+            {
+                "key": "target.device",
+                "label": "Target Device",
+                "type": "text",
+                "help": "Qualcomm AI Hub target device name (e.g. 'Samsung Galaxy S24 (Family)').",
+                "section": "Target",
+                "icon": "smartphone",
+            },
+            {
+                "key": "target.chipset",
+                "label": "Target Chipset",
+                "type": "text",
+                "optional": True,
+                "help": "Optional chipset identifier (leave empty to use the selected device's chipset).",
+                "section": "Target",
+                "icon": "memory",
+            },
+            {
+                "key": "target.runtime",
+                "label": "Target Runtime",
+                "type": "select",
+                "options": ["qnn_dlc", "tflite", "onnx"],
+                "help": "Target runtime format for AI Hub compilation.",
+                "section": "Target",
+                "icon": "tune",
+            },
+            self.calibration_folder_field(
+                "Select a folder containing .png, .jpg, or .jpeg calibration images."
+            ),
+            *self.quantization_fields(),
+            *self.output_fields(),
+        ]
+
+    def docker_image(self) -> str:
+        return os.environ.get("QAIHUB_IMAGE") or "qaihub-local:1.0"
+
+    def docker_volumes(self, job_dir: Path) -> dict:
+        volumes = super().docker_volumes(job_dir)
+        volumes[QAIHUB_TOKEN_VOLUME] = {"bind": "/root/.qai_hub", "mode": "rw"}
+        return volumes
+
+    def docker_command(self, config_path: Path) -> list[str]:
+        return ["python3", "-m", "app.convert", "--config", str(config_path)]
+
+    def input_error(self, inputs: list[dict]) -> str | None:
+        return validate_single_input(inputs, vendor_label="Qualcomm AI Hub", require_4d_rgb=False)

@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 from threading import Lock
+import zipfile
 
 import docker
 
@@ -78,6 +79,29 @@ def find_hailo_wheels(hailo_dir: Path) -> list[Path]:
     if not hailo_dir.is_dir():
         return []
     return sorted(p for p in hailo_dir.glob("*.whl") if p.is_file())
+
+
+def extract_qualcomm_zip_version(zip_filename: str | Path) -> str:
+    """
+    Extract the SDK version string from a Qualcomm QAIRT .zip filename.
+
+    Examples:
+    - 'v2.45.0.260326.zip' -> '2.45.0.260326'
+    - 'qairt-v2.50.0.zip' -> '2.50.0'
+    """
+    name = Path(str(zip_filename or "").replace("\\", "/")).name
+    stem = Path(name).stem
+    match = re.search(r"v?(\d+(?:\.\d+)+)", stem, flags=re.IGNORECASE)
+    if match:
+        return match.group(1).strip()
+    return "2.45"
+
+
+def find_qualcomm_zips(qualcomm_dir: Path) -> list[Path]:
+    """Return sorted .zip files present in vendor_containers/qualcomm/."""
+    if not qualcomm_dir.is_dir():
+        return []
+    return sorted(p for p in qualcomm_dir.glob("*.zip") if p.is_file())
 
 
 def configure_qaihub_token(
@@ -158,6 +182,13 @@ class ImageBuildJob:
             dockerfile = self.context_dir / "Dockerfile"
             if not dockerfile.is_file():
                 raise FileNotFoundError(f"Dockerfile not found at {dockerfile}")
+            if "QAIRT_ZIP" in self.buildargs:
+                zip_path = self.context_dir / self.buildargs["QAIRT_ZIP"]
+                if not zip_path.is_file():
+                    raise FileNotFoundError(f"QAIRT_ZIP archive not found at {zip_path}")
+                with zipfile.ZipFile(zip_path, "r") as zf:
+                    if not zf.namelist():
+                        raise ValueError(f"QAIRT_ZIP archive is empty: {zip_path}")
 
             platform = os.environ.get("TARGET_PLATFORM") or "linux/amd64"
             self.logs.append(

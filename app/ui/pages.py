@@ -26,13 +26,13 @@ from app.core.history_db import (
     list_conversions,
 )
 from app.core.image_builder import (
-    QUALCOMM_QAIRT_VERSIONS,
     ImageBuildJob,
     available_disk_gb,
     configure_qaihub_token,
     extract_hailo_wheel_version,
+    extract_qualcomm_zip_version,
     find_hailo_wheels,
-    normalize_qairt_build_version,
+    find_qualcomm_zips,
 )
 from app.core.model_inputs import inspect_inputs, local_model_path
 from app.core.onnx_profiler import format_param_bytes, run_onnx_profiler
@@ -158,24 +158,95 @@ def install_sdks_page():
                     else "Installed versions: none"
                 ).classes("config-field-help q-mb-sm")
 
-                qairt_version_select = None
+                qualcomm_zip_state = {"name": ""}
                 hailo_whl_state = {"name": ""}
                 qaihub_token_input = None
                 qaihub_token_status = None
                 qaihub_save_btn = None
 
                 if slug == "qualcomm":
-                    default_qairt = "v2.45.0" if "v2.45.0" in QUALCOMM_QAIRT_VERSIONS else QUALCOMM_QAIRT_VERSIONS[0]
+                    existing_zips = find_qualcomm_zips(vendor_dir)
+                    if existing_zips:
+                        qualcomm_zip_state["name"] = existing_zips[-1].name
+
                     with ui.element("div").classes("config-field"):
                         with ui.element("label").classes("config-field-label"):
-                            ui.label("QAIRT Version")
+                            ui.label("Qualcomm QAIRT SDK (.zip)")
                         with ui.element("div").classes("config-field-control"):
-                            qairt_version_select = ui.select(
-                                options=QUALCOMM_QAIRT_VERSIONS,
-                                value=default_qairt,
-                            ).props("outlined dense").classes("w-full")
+                            async def upload_qualcomm_zip(
+                                event,
+                                vdir=vendor_dir,
+                                state=qualcomm_zip_state,
+                                adp=adapter,
+                            ):
+                                zip_uploader.disable()
+                                zip_btn.disable()
+                                try:
+                                    fname = Path(event.file.name.replace("\\", "/")).name
+                                    if Path(fname).suffix.lower() != ".zip":
+                                        raise ValueError("Please upload a .zip file.")
+                                    vdir.mkdir(parents=True, exist_ok=True)
+                                    dest = vdir / fname
+                                    tmp_dest = vdir / f".{fname}.part"
+                                    await event.file.save(tmp_dest)
+                                    with zipfile.ZipFile(tmp_dest, "r") as zf:
+                                        if not zf.namelist():
+                                            raise ValueError("Uploaded .zip archive is empty.")
+                                    tmp_dest.replace(dest)
+                                    state["name"] = fname
+                                    zip_ver = extract_qualcomm_zip_version(fname)
+                                    zip_status.set_text(
+                                        f"Uploaded archive: {fname} → image tag {adp.image_for_version(zip_ver)}"
+                                    )
+                                    zip_status.classes(replace="text-sm text-positive")
+                                    install_btn.enable()
+                                except Exception as exc:
+                                    zip_status.set_text(f"Archive upload failed: {exc}")
+                                    zip_status.classes(replace="text-sm text-negative")
+                                finally:
+                                    zip_uploader.reset()
+                                    zip_uploader.enable()
+                                    zip_btn.enable()
+
+                            zip_uploader = (
+                                ui.upload(
+                                    label="Upload QAIRT SDK .zip",
+                                    auto_upload=True,
+                                    on_upload=upload_qualcomm_zip,
+                                )
+                                .props("accept=.zip")
+                                .style("display:none")
+                            )
+                            zip_input = (
+                                ui.element("input")
+                                .props('type="file" accept=".zip"')
+                                .style("display:none")
+                            )
+                            zip_input.on(
+                                "change",
+                                js_handler=(
+                                    f"(e) => {{ const inp = e.target; const u = getElement({zip_uploader.id}); "
+                                    f"if (u && u.$refs.qRef && inp.files.length) {{ u.$refs.qRef.addFiles(Array.from(inp.files)); }} "
+                                    f"inp.value = ''; }}"
+                                ),
+                            )
+                            zip_btn = (
+                                ui.button("Choose QAIRT SDK archive (.zip)", icon="upload_file")
+                                .props("outline color=primary")
+                                .on("click", js_handler=f"() => getHtmlElement({zip_input.id}).click()")
+                            )
+                            initial_zip_ver = (
+                                extract_qualcomm_zip_version(qualcomm_zip_state["name"])
+                                if qualcomm_zip_state["name"]
+                                else ""
+                            )
+                            zip_status = ui.label(
+                                f"Detected archive: {qualcomm_zip_state['name']} → image tag {adapter.image_for_version(initial_zip_ver)}"
+                                if qualcomm_zip_state["name"]
+                                else "Upload QAIRT SDK .zip (e.g. v2.45.0.260326.zip) to enable installation."
+                            ).classes("text-sm")
                             ui.label(
-                                "Select a QAIRT release (v2.43.0–v2.52.0). Each version builds its own qairt-local:<version> image without overwriting other installed versions."
+                                "The Qualcomm image version tag is automatically derived from the uploaded .zip filename (saved locally to vendor_containers/qualcomm/)."
                             ).classes("config-field-help")
 
                 elif slug == "hailo":
@@ -201,7 +272,12 @@ def install_sdks_page():
                                         raise ValueError("Please upload a .whl file.")
                                     vdir.mkdir(parents=True, exist_ok=True)
                                     dest = vdir / fname
-                                    await event.file.save(dest)
+                                    tmp_dest = vdir / f".{fname}.part"
+                                    await event.file.save(tmp_dest)
+                                    with zipfile.ZipFile(tmp_dest, "r") as zf:
+                                        if not zf.namelist():
+                                            raise ValueError("Uploaded .whl archive is empty.")
+                                    tmp_dest.replace(dest)
                                     state["name"] = fname
                                     whl_ver = extract_hailo_wheel_version(fname)
                                     whl_status.set_text(
@@ -329,6 +405,8 @@ def install_sdks_page():
                             "Install / Build Version" if is_ready else "Install",
                             icon="build",
                         ).props("color=primary")
+                        if slug == "qualcomm" and not qualcomm_zip_state["name"]:
+                            install_btn.disable()
                         if slug == "hailo" and not hailo_whl_state["name"]:
                             install_btn.disable()
 
@@ -346,7 +424,7 @@ def install_sdks_page():
                     bstatus=build_status,
                     ibtn=install_btn,
                     obtn=open_btn,
-                    qselect=qairt_version_select,
+                    qstate=qualcomm_zip_state,
                     hstate=hailo_whl_state,
                     qtok=qaihub_token_input,
                     qtok_lbl=qaihub_token_status,
@@ -354,10 +432,14 @@ def install_sdks_page():
                 ):
                     buildargs: dict[str, str] = {}
                     target_tag = default_tag
-                    if s == "qualcomm" and qselect is not None:
-                        selected_ver = str(qselect.value or "v2.45.0").strip()
-                        buildargs["QAIRT_VERSION"] = normalize_qairt_build_version(selected_ver)
-                        target_tag = adp.image_for_version(selected_ver)
+                    if s == "qualcomm":
+                        if not qstate["name"]:
+                            bstatus.set_text("Upload a QAIRT .zip archive first.")
+                            bstatus.classes(replace="text-sm text-negative")
+                            return
+                        buildargs["QAIRT_ZIP"] = qstate["name"]
+                        zip_ver = extract_qualcomm_zip_version(qstate["name"])
+                        target_tag = adp.image_for_version(zip_ver)
                     elif s == "hailo":
                         if not hstate["name"]:
                             bstatus.set_text("Upload a Hailo .whl file first.")
