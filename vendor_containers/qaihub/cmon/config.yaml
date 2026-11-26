@@ -1,19 +1,17 @@
 model:
-  path: ""
-
+  path: ''
+  inputs: []
 target:
-  device: "Samsung Galaxy S24 (Family)"
-  chipset: ""
-  runtime: "qnn_dlc"
-
+  device: QSC6490
+  chipset: ''
+  runtime: qnn_dlc
 calibration:
   directory: calibration/
-
 quantization:
   weights_bitwidth: 8
   act_bitwidth: 8
   float_bitwidth: 16
-
 output:
   directory: output/
   name: model
+docker_version: '1.0'

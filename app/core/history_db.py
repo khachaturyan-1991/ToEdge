@@ -258,6 +258,12 @@ def summarize_settings(vendor_slug: str, config: dict) -> str:
         target = (config.get("target", {}) or {}).get("soc") or (config.get("hardware", {}) or {}).get("soc")
         if target:
             parts.append(str(target))
+    elif vendor_slug == "qaihub":
+        target_cfg = config.get("target", {}) or {}
+        if target_cfg.get("device"):
+            parts.append(str(target_cfg["device"]))
+        if target_cfg.get("runtime"):
+            parts.append(str(target_cfg["runtime"]))
     return " · ".join(parts) if parts else "Default"
 
 
@@ -285,6 +291,23 @@ def discover_artifacts(vendor_slug: str, cmon_dir: Path, config: dict) -> tuple[
             out_dir / f"{out_name}.cpp",
             out_dir / f"{out_name}.bin",
         ]
+        companion_candidates = []
+    elif vendor_slug == "qaihub":
+        runtime = str((config.get("target", {}) or {}).get("runtime") or "qnn_dlc").strip()
+        runtime_ext = {
+            "qnn_dlc": ".dlc",
+            "qnn_context_binary": ".bin",
+            "tflite": ".tflite",
+            "onnx": ".onnx",
+        }.get(runtime, ".bin")
+        primary_candidates = list(dict.fromkeys([
+            out_dir / f"{out_name}{runtime_ext}",
+            out_dir / f"{out_name}.dlc",
+            out_dir / f"{out_name}.bin",
+            out_dir / f"{out_name}.tflite",
+            out_dir / f"{out_name}.onnx",
+            out_dir / f"{out_name}.zip",
+        ]))
         companion_candidates = []
     else:
         primary_candidates = []

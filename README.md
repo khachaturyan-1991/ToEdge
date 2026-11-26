@@ -4,17 +4,19 @@ ToEdge is a NiceGUI web application for uploading ONNX models, inspecting their 
 
 Currently implemented NPU export backends:
 
-- **Qualcomm QAIRT / QNN** (`qairt-local:2.45`) — converts and quantizes an ONNX model into a **QNN `.cpp` model and `.bin` weights** via `qnn-onnx-converter`.
-- **Hailo Dataflow Compiler (DFC)** (`hailo-local:5.3`) — translates, optimizes/quantizes (using an uploaded `.alls` model script, interactive **Optimization Level** and **Compression Level** sliders, and calibration dataset), and compiles an ONNX model into a **Hailo `.hef` binary** alongside `.parsed.har`, `.optimized.har`, and compiler logs.
+- **Qualcomm QAIRT / QNN** (`qairt-local:<version>`) — converts and quantizes an ONNX model into a **QNN `.cpp` model and `.bin` weights** via `qnn-onnx-converter`.
+- **Qualcomm AI Hub (`qai-hub`)** (`qaihub-local:1.0`) — submits ONNX models to Qualcomm AI Hub for cloud compilation targeting Snapdragon devices and downloads **`.dlc` (`qnn_dlc`), `.bin` (`qnn_context_binary`), `.tflite`, or `.onnx`** artifacts.
+- **Hailo Dataflow Compiler (DFC)** (`hailo-local:<version>`) — translates, optimizes/quantizes (using an uploaded `.alls` model script, interactive **Optimization Level** and **Compression Level** sliders, and calibration dataset), and compiles an ONNX model into a **Hailo `.hef` binary** alongside `.parsed.har`, `.optimized.har`, and compiler logs.
 - **NXP eIQ / LiteRT** (`nxp-local:1.0`) — converts an ONNX model to a TensorFlow `SavedModel` (`onnx2tf`) and quantizes it into an **INT8 (`int8_full`) or FP16 `.tflite` model** for NXP i.MX NPUs.
 
 ## Capabilities
 
-- **3-Column Vendor Landing Page (`/`)**: Displays live Docker image readiness badges (`● Ready` or `▲ Not installed`) in the top-right corner of each vendor card (**Qualcomm**, **Hailo**, **NXP**). Clicking an unbuilt vendor card routes directly to `/install`.
+- **Vendor Landing Page (`/`)**: Displays live Docker image readiness badges (`● Ready` or `▲ Not installed`) in the top-right corner of each vendor card (**Qualcomm**, **Qualcomm AI Hub**, **Hailo**, **NXP**). Clicking an unbuilt vendor card routes directly to `/install`.
 - **In-App SDK Container Installer (`/install`)**:
   - Displays available host disk space and per-vendor build cards with live streaming build logs.
-  - **Qualcomm**: Selects the QAIRT version (default `2.45.0.260326`) and builds `qairt-local:2.45` (downloading the Qualcomm Community SDK automatically during build).
-  - **Hailo**: Accepts an in-browser `.whl` upload (`hailo_dataflow_compiler-*.whl` saved into `vendor_containers/hailo/`) and builds `hailo-local:5.3`.
+  - **Qualcomm**: Accepts an in-browser QAIRT `.zip` upload (`vendor_containers/qualcomm/`) and builds `qairt-local:<version>` derived from the archive filename.
+  - **Qualcomm AI Hub**: Builds `qaihub-local:1.0` (`qai-hub`) and configures your masked **AI Hub API Token** inside the persistent `~/.qai_hub` Docker volume (`qaihub_config`) without writing raw tokens to `.env` or `config.yaml`.
+  - **Hailo**: Accepts an in-browser `.whl` upload (`hailo_dataflow_compiler-*.whl` saved into `vendor_containers/hailo/`) and builds `hailo-local:<version>`.
   - **NXP**: One-click build for `nxp-local:1.0` (`onnx2tf` + TensorFlow / LiteRT).
 - **Compact ONNX Upload & Tensor Inspection**:
   - Upload a self-contained `.onnx` model via **Choose ONNX model** / **Replace model** and automatically extract every runtime input's name, shape, and data type.
@@ -63,7 +65,7 @@ Open [http://localhost:8080](http://localhost:8080) in your browser:
 
 ## Upload and export a model
 
-1. On the landing page (`/`), select **Qualcomm**, **Hailo**, or **NXP**.
+1. On the landing page (`/`), select **Qualcomm**, **Qualcomm AI Hub**, **Hailo**, or **NXP**.
 2. Click **Choose ONNX model** and select a self-contained `.onnx` file. The application saves it under `vendor_containers/<vendor>/cmon/models/<uuid>/` and displays the inspected `Input name`, `Shape`, and `Data type`.
 3. Click **Choose calibration folder** and select a directory containing `.png`, `.jpg`, or `.jpeg` calibration images.
 4. *(Hailo only)* Click **Choose model script (.alls)** to upload your `.alls` script, expand **View model script** to review it, and adjust the **Optimization Level** (`0–4`) and **Compression Level** (`0–5`) sliders as needed.
@@ -114,6 +116,7 @@ With **Output Directory** set to `output/` and **Output Name** set to `my_model`
 
 Active configurations live at:
 - Qualcomm: `vendor_containers/qualcomm/cmon/config.yaml` (template: [config_templates/qualcomm.yaml](config_templates/qualcomm.yaml))
+- Qualcomm AI Hub: `vendor_containers/qaihub/cmon/config.yaml` (template: [config_templates/qaihub.yaml](config_templates/qaihub.yaml))
 - Hailo: `vendor_containers/hailo/cmon/config.yaml` (template: [config_templates/hailo.yaml](config_templates/hailo.yaml))
 - NXP: `vendor_containers/nxp/cmon/config.yaml` (template: [config_templates/nxp.yaml](config_templates/nxp.yaml))
 
@@ -140,11 +143,13 @@ app/
 └── vendors/
     ├── base.py                     # VendorAdapter abstract base class and shared field builders
     ├── qualcomm.py                 # QualcommAdapter (QAIRT / QNN)
+    ├── qaihub.py                   # QaiHubAdapter (Qualcomm AI Hub cloud compile & profile)
     ├── hailo.py                    # HailoAdapter (Hailo DFC + .alls flavor parser)
     └── nxp.py                      # NxpAdapter (NXP eIQ / LiteRT)
-config_templates/                   # Default YAML templates (qualcomm.yaml, hailo.yaml, nxp.yaml)
+config_templates/                   # Default YAML templates (qualcomm.yaml, qaihub.yaml, hailo.yaml, nxp.yaml)
 vendor_containers/
 ├── qualcomm/                       # QAIRT Dockerfile, entrypoint, and cmon/app/convert.py
+├── qaihub/                         # Qualcomm AI Hub Dockerfile, persistent ~/.qai_hub volume, and cmon/app/convert.py
 ├── hailo/                          # Hailo DFC Dockerfile and cmon/app/convert.py
 ├── nxp/                            # NXP onnx2tf/LiteRT Dockerfile and cmon/app/convert.py
 └── onnx/                           # ONNX profiler & onnxsim Dockerfile and cmon/app/profiler.py

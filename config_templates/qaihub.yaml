@@ -3,6 +3,7 @@ model:
 
 target:
   device: "Samsung Galaxy S24 (Family)"
+  os: ""
   chipset: ""
   runtime: "qnn_dlc"
 

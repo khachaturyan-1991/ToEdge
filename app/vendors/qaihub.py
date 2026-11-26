@@ -10,6 +10,20 @@ from app.vendors.base import VendorAdapter
 
 QAIHUB_TOKEN_VOLUME = "qaihub_config"
 
+QAIHUB_TARGET_DEVICES: list[str] = [
+    "Samsung Galaxy S24 (Family)",
+    "Samsung Galaxy S24 Ultra",
+    "Samsung Galaxy S23 (Family)",
+    "Snapdragon X Elite CRD",
+    "Snapdragon X Plus 8-Core CRD",
+    "Snapdragon 8 Gen 3 QRD",
+    "Snapdragon 8 Elite QRD",
+    "RB3 Gen 2 (Proxy)",
+    "QCS8550 (Proxy)",
+    "QCS6490 (Proxy)",
+    "SA8295P ADP",
+]
+
 
 class QaiHubAdapter(VendorAdapter):
     """Adapter for the Qualcomm AI Hub (qai-hub) conversion & profiling container."""
@@ -44,17 +58,28 @@ class QaiHubAdapter(VendorAdapter):
             {
                 "key": "target.device",
                 "label": "Target Device",
-                "type": "text",
-                "help": "Qualcomm AI Hub target device name (e.g. 'Samsung Galaxy S24 (Family)').",
+                "type": "select",
+                "options": list(QAIHUB_TARGET_DEVICES),
+                "default": QAIHUB_TARGET_DEVICES[0],
+                "help": "Qualcomm AI Hub target device for cloud compilation.",
                 "section": "Target",
                 "icon": "smartphone",
+            },
+            {
+                "key": "target.os",
+                "label": "Target OS Version",
+                "type": "text",
+                "optional": True,
+                "help": "Optional target OS version (e.g. '14' for Android 14; leave empty for device default).",
+                "section": "Target",
+                "icon": "settings",
             },
             {
                 "key": "target.chipset",
                 "label": "Target Chipset",
                 "type": "text",
                 "optional": True,
-                "help": "Optional chipset identifier (leave empty to use the selected device's chipset).",
+                "help": "Optional chipset override (leave empty to use the selected device's chipset).",
                 "section": "Target",
                 "icon": "memory",
             },
@@ -62,7 +87,8 @@ class QaiHubAdapter(VendorAdapter):
                 "key": "target.runtime",
                 "label": "Target Runtime",
                 "type": "select",
-                "options": ["qnn_dlc", "tflite", "onnx"],
+                "options": ["qnn_dlc", "qnn_context_binary", "tflite", "onnx"],
+                "default": "qnn_dlc",
                 "help": "Target runtime format for AI Hub compilation.",
                 "section": "Target",
                 "icon": "tune",
@@ -71,7 +97,9 @@ class QaiHubAdapter(VendorAdapter):
                 "Select a folder containing .png, .jpg, or .jpeg calibration images."
             ),
             *self.quantization_fields(),
-            *self.output_fields(),
+            *self.output_fields(
+                "Directory where downloaded AI Hub compiled artifacts are written."
+            ),
         ]
 
     def docker_image(self) -> str:
