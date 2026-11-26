@@ -91,8 +91,14 @@ class ConversionJob:
             _prune_old_subdirs(root / 'output' / '.jobs', keep=MAX_RETAINED_JOBS, protected={job_dir})
             _prune_old_subdirs(root / 'models', keep=MAX_RETAINED_MODELS, protected={model_file.parent})
             runner = runner_factory()
+            selected_ver = str(self.config.get('docker_version') or '').strip()
+            if selected_ver and hasattr(adapter, 'image_for_version') and callable(adapter.image_for_version):
+                resolved_img = adapter.image_for_version(selected_ver)
+                target_image = resolved_img if isinstance(resolved_img, str) else adapter.docker_image()
+            else:
+                target_image = adapter.docker_image()
             self.container_id = runner.run_container(
-                adapter.docker_image(),
+                target_image,
                 command=adapter.docker_command(Path('/workspace/cmon') / snapshot.relative_to(root)),
                 volumes=adapter.docker_volumes(job_dir),
                 environment={'PYTHONUNBUFFERED': '1'},

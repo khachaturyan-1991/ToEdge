@@ -174,7 +174,36 @@ class VendorAdapter(ABC):
 
     @abstractmethod
     def docker_image(self) -> str:
-        """Return the Docker image name used for conversion."""
+        """Return the default Docker image name used for conversion."""
+
+    def image_repo(self) -> str:
+        """Return the Docker image repository prefix (e.g. 'qairt-local', 'hailo-local')."""
+        raw = self.docker_image()
+        return raw.split(":", 1)[0].strip()
+
+    def default_image_version(self) -> str:
+        """Return the default tag version portion of docker_image()."""
+        raw = self.docker_image()
+        if ":" in raw:
+            return raw.split(":", 1)[1].strip() or "latest"
+        return "latest"
+
+    def image_for_version(self, version: str | None = None) -> str:
+        """Build `<image_repo>:<version>` for a selected version tag."""
+        ver = str(version or "").strip()
+        if not ver:
+            return self.docker_image()
+        if ":" in ver:
+            return ver
+        return f"{self.image_repo()}:{ver}"
+
+    def resolve_docker_image(self, config: dict | None = None) -> str:
+        """Resolve the active Docker image tag from config['docker_version'] or default docker_image()."""
+        if isinstance(config, dict):
+            selected = str(config.get("docker_version") or "").strip()
+            if selected:
+                return self.image_for_version(selected)
+        return self.docker_image()
 
     def docker_volumes(self, job_dir: Path) -> dict:
         """Return volume mounts for the conversion container."""

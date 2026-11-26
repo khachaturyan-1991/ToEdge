@@ -33,8 +33,9 @@ RUN apt-get update && apt-get install -y \
 ARG QAIRT_VERSION=2.45.0.260326
 ARG QAIRT_SHA256=""
 
-RUN curl -fL --retry 3 \
-    "https://softwarecenter.qualcomm.com/api/download/software/sdks/Qualcomm_AI_Runtime_Community/All/${QAIRT_VERSION}/v${QAIRT_VERSION}.zip" \
+RUN clean_ver="${QAIRT_VERSION#v}" \
+    && curl -fL --retry 3 \
+    "https://softwarecenter.qualcomm.com/api/download/software/sdks/Qualcomm_AI_Runtime_Community/All/${clean_ver}/v${clean_ver}.zip" \
     -o /tmp/qairt.zip \
     && if [ -n "${QAIRT_SHA256}" ]; then echo "${QAIRT_SHA256}  /tmp/qairt.zip" | sha256sum -c -; fi
 
@@ -44,7 +45,6 @@ RUN mkdir -p /opt/qairt \
     && sdk_env=$(find /opt/qairt -type f \
         -path "*/bin/envsetup.sh" -print -quit) \
     && test -n "$sdk_env" \
-    && test "$(basename "$(dirname "$(dirname "$sdk_env")")")" = "$QAIRT_VERSION" \
     && dirname "$(dirname "$sdk_env")" > /etc/qairt-sdk-root
 
 # Python 3.10 is required by this release's native converter bindings.

@@ -15,7 +15,11 @@ from nicegui import app, ui, run
 from app.core.calibration_pipeline import ALLOWED_IMAGE_EXTS
 from app.core.config import get_nested, load_config, save_config, set_nested
 from app.core.converter import ConversionJob
-from app.core.docker_runner import check_docker_daemon, check_vendor_image
+from app.core.docker_runner import (
+    check_docker_daemon,
+    check_vendor_image,
+    list_installed_vendor_versions,
+)
 from app.core.history_db import (
     delete_conversions,
     get_conversion,
@@ -25,7 +29,9 @@ from app.core.image_builder import (
     QUALCOMM_QAIRT_VERSIONS,
     ImageBuildJob,
     available_disk_gb,
+    extract_hailo_wheel_version,
     find_hailo_wheels,
+    normalize_qairt_build_version,
 )
 from app.core.model_inputs import inspect_inputs, local_model_path
 from app.core.onnx_profiler import format_param_bytes, run_onnx_profiler
@@ -112,8 +118,17 @@ def install_sdks_page():
                 continue
             adapter = info["adapter"]
             vendor_dir = adapter.cmon_dir.parent
+            image_repo = adapter.image_repo()
             image_tag = adapter.docker_image()
-            is_ready = check_vendor_image(image_tag) is None
+            installed_versions = list_installed_vendor_versions(image_repo)
+            is_ready = bool(installed_versions) or (check_vendor_image(image_tag) is None)
+
+            def _format_ready_pill(repo: str, versions: list[str], fallback_tag: str, ready: bool) -> str:
+                if versions:
+                    return f"● Ready ({repo}: {', '.join(versions)})"
+                if ready:
+                    return f"● Ready ({fallback_tag})"
+                return "▲ Not installed"
 
             with ui.element("div").classes("tactile-card"):
                 with ui.row().classes("items-center justify-between w-full q-mb-md"):
@@ -123,25 +138,32 @@ def install_sdks_page():
                             "font-size:1.1rem; font-weight:600; color:var(--text-primary);"
                         )
                     status_pill = ui.label(
-                        f"● Ready ({image_tag})" if is_ready else "▲ Not installed"
+                        _format_ready_pill(image_repo, installed_versions, image_tag, is_ready)
                     ).classes(
                         "save-indicator saved" if is_ready else "save-indicator missing"
                     ).style("margin-bottom:0;")
+
+                installed_summary_lbl = ui.label(
+                    f"Installed versions: {', '.join(f'{image_repo}:{v}' for v in installed_versions)}"
+                    if installed_versions
+                    else "Installed versions: none"
+                ).classes("config-field-help q-mb-sm")
 
                 qairt_version_select = None
                 hailo_whl_state = {"name": ""}
 
                 if slug == "qualcomm":
+                    default_qairt = "v2.45.0" if "v2.45.0" in QUALCOMM_QAIRT_VERSIONS else QUALCOMM_QAIRT_VERSIONS[0]
                     with ui.element("div").classes("config-field"):
                         with ui.element("label").classes("config-field-label"):
                             ui.label("QAIRT Version")
                         with ui.element("div").classes("config-field-control"):
                             qairt_version_select = ui.select(
                                 options=QUALCOMM_QAIRT_VERSIONS,
-                                value=QUALCOMM_QAIRT_VERSIONS[0],
+                                value=default_qairt,
                             ).props("outlined dense").classes("w-full")
                             ui.label(
-                                "The Qualcomm Community SDK archive downloads automatically from Qualcomm Software Center during the container build."
+                                "Select a QAIRT release (v2.43.0–v2.52.0). Each version builds its own qairt-local:<version> image without overwriting other installed versions."
                             ).classes("config-field-help")
 
                 elif slug == "hailo":
@@ -157,6 +179,7 @@ def install_sdks_page():
                                 event,
                                 vdir=vendor_dir,
                                 state=hailo_whl_state,
+                                adp=adapter,
                             ):
                                 whl_uploader.disable()
                                 whl_btn.disable()
@@ -168,7 +191,10 @@ def install_sdks_page():
                                     dest = vdir / fname
                                     await event.file.save(dest)
                                     state["name"] = fname
-                                    whl_status.set_text(f"Uploaded wheel: {fname}")
+                                    whl_ver = extract_hailo_wheel_version(fname)
+                                    whl_status.set_text(
+                                        f"Uploaded wheel: {fname} → image tag {adp.image_for_version(whl_ver)}"
+                                    )
                                     whl_status.classes(replace="text-sm text-positive")
                                     install_btn.enable()
                                 except Exception as exc:
@@ -206,13 +232,18 @@ def install_sdks_page():
                                 .props("outline color=primary")
                                 .on("click", js_handler=f"() => getHtmlElement({whl_input.id}).click()")
                             )
+                            initial_whl_ver = (
+                                extract_hailo_wheel_version(hailo_whl_state["name"])
+                                if hailo_whl_state["name"]
+                                else ""
+                            )
                             whl_status = ui.label(
-                                f"Detected wheel: {hailo_whl_state['name']}"
+                                f"Detected wheel: {hailo_whl_state['name']} → image tag {adapter.image_for_version(initial_whl_ver)}"
                                 if hailo_whl_state["name"]
                                 else "Upload hailo_dataflow_compiler-*.whl to enable installation."
                             ).classes("text-sm")
                             ui.label(
-                                "Private Hailo Dataflow Compiler wheel (saved locally to vendor_containers/hailo/)."
+                                "The Hailo image version tag is automatically derived from the uploaded .whl filename."
                             ).classes("config-field-help")
 
                 elif slug == "nxp":
@@ -232,7 +263,7 @@ def install_sdks_page():
                         open_btn.set_visibility(is_ready)
 
                         install_btn = ui.button(
-                            "Reinstall" if is_ready else "Install",
+                            "Install / Build Version" if is_ready else "Install",
                             icon="build",
                         ).props("color=primary")
                         if slug == "hailo" and not hailo_whl_state["name"]:
@@ -243,10 +274,12 @@ def install_sdks_page():
 
                 async def run_sdk_build(
                     s=slug,
-                    vname=info["name"],
+                    adp=adapter,
+                    repo=image_repo,
                     vdir=vendor_dir,
-                    tag=image_tag,
+                    default_tag=image_tag,
                     pill=status_pill,
+                    inst_lbl=installed_summary_lbl,
                     bstatus=build_status,
                     ibtn=install_btn,
                     obtn=open_btn,
@@ -254,30 +287,42 @@ def install_sdks_page():
                     hstate=hailo_whl_state,
                 ):
                     buildargs: dict[str, str] = {}
+                    target_tag = default_tag
                     if s == "qualcomm" and qselect is not None:
-                        buildargs["QAIRT_VERSION"] = str(qselect.value)
+                        selected_ver = str(qselect.value or "v2.45.0").strip()
+                        buildargs["QAIRT_VERSION"] = normalize_qairt_build_version(selected_ver)
+                        target_tag = adp.image_for_version(selected_ver)
                     elif s == "hailo":
                         if not hstate["name"]:
                             bstatus.set_text("Upload a Hailo .whl file first.")
                             bstatus.classes(replace="text-sm text-negative")
                             return
                         buildargs["HAILO_WHL"] = hstate["name"]
+                        whl_ver = extract_hailo_wheel_version(hstate["name"])
+                        target_tag = adp.image_for_version(whl_ver)
 
                     ibtn.disable()
-                    bstatus.set_text("Installing…")
+                    bstatus.set_text(f"Installing {target_tag}…")
                     bstatus.classes(replace="text-sm")
-                    job = ImageBuildJob(s, vdir, tag, buildargs=buildargs)
+                    job = ImageBuildJob(s, vdir, target_tag, buildargs=buildargs)
                     build_jobs[s] = job
                     log_widgets[s].set_value("")
                     try:
                         await run.io_bound(job.start)
                         refresh_build_logs()
                         if job.status == "completed":
-                            bstatus.set_text("Installed")
+                            updated_vers = list_installed_vendor_versions(repo)
+                            bstatus.set_text(f"Installed {target_tag}")
                             bstatus.classes(replace="text-sm text-positive")
-                            pill.set_text(f"● Ready ({tag})")
+                            pill.set_text(_format_ready_pill(repo, updated_vers, target_tag, True))
                             pill.classes(replace="save-indicator saved")
-                            ibtn.set_text("Reinstall")
+                            if updated_vers:
+                                inst_lbl.set_text(
+                                    f"Installed versions: {', '.join(f'{repo}:{v}' for v in updated_vers)}"
+                                )
+                            else:
+                                inst_lbl.set_text(f"Installed versions: {target_tag}")
+                            ibtn.set_text("Install / Build Version")
                             obtn.set_visibility(True)
                         else:
                             bstatus.set_text(job.error or "Failed")
@@ -317,7 +362,26 @@ def vendor_config_page(slug: str):
             ui.label(f"{info['name']} Configuration").classes("page-title")
             save_label = ui.label("● All changes saved").classes("save-indicator saved")
         ui.label("Edit conversion parameters below. Changes are saved automatically.").classes("page-subtitle")
-        image_warning = check_vendor_image(adapter.docker_image())
+
+        installed_versions = list_installed_vendor_versions(adapter.image_repo())
+        saved_docker_ver = str(config.get("docker_version") or "").strip()
+        if installed_versions:
+            active_docker_ver = (
+                saved_docker_ver if saved_docker_ver in installed_versions else installed_versions[0]
+            )
+            version_options = installed_versions
+        else:
+            active_docker_ver = saved_docker_ver or adapter.default_image_version()
+            version_options = [active_docker_ver]
+
+        if saved_docker_ver != active_docker_ver and installed_versions:
+            config["docker_version"] = active_docker_ver
+            try:
+                save_config(config, config_path)
+            except OSError:
+                pass
+
+        image_warning = check_vendor_image(adapter.image_for_version(active_docker_ver))
         if image_warning:
             ui.label(image_warning).classes("text-warning text-sm q-mb-md")
 
@@ -474,6 +538,32 @@ def vendor_config_page(slug: str):
                 uploader.reset()
                 uploader.enable()
                 model_pick_btn.enable()
+
+        with ui.element("div").classes("config-section"):
+            ui.html(
+                '<div class="config-section-title"><span class="material-icons">deployed_code</span>SDK Environment</div>'
+            )
+            with ui.element("div").classes("config-field"):
+                with ui.element("label").props('for="config-docker-version"').classes("config-field-label"):
+                    ui.label("SDK / Container Version")
+                with ui.element("div").classes("config-field-control"):
+                    version_select = (
+                        ui.select(options=version_options, value=active_docker_ver)
+                        .props('outlined dense input-id="config-docker-version"')
+                        .classes("w-full")
+                    )
+                    version_help_lbl = ui.label(
+                        f"Active conversion image: {adapter.image_for_version(active_docker_ver)}"
+                    ).classes("config-field-help")
+
+                    def _on_version_change(e):
+                        chosen = str(e.args or "").strip() or active_docker_ver
+                        _autosave("docker_version", chosen)
+                        version_help_lbl.set_text(
+                            f"Active conversion image: {adapter.image_for_version(chosen)}"
+                        )
+
+                    version_select.on("update:model-value", _on_version_change)
 
         with ui.element("div").classes("config-section"):
             ui.html('<div class="config-section-title"><span class="material-icons">smart_toy</span>Model</div>')

@@ -1,6 +1,7 @@
 """Docker execution, host bind-mount translation, workspace ownership normalization, and daemon diagnostics."""
 from pathlib import Path
 import os
+import re
 import stat
 
 import docker
@@ -195,8 +196,62 @@ class DockerRunner:
         self.client.close()
 
 
+def parse_image_repo_and_version(image: str) -> tuple[str, str]:
+    """Split a Docker image reference `<repo>:<version>` into `(repo, version)`."""
+    raw = str(image or "").strip()
+    if ":" in raw:
+        repo, ver = raw.split(":", 1)
+        return repo.strip(), ver.strip() or "latest"
+    return raw, "latest"
+
+
+def _version_sort_key(version: str) -> tuple:
+    """Natural sort key for version strings (e.g. 'v2.52.0' > 'v2.45.0' > '2.43.0')."""
+    cleaned = version.lstrip("vV")
+    parts: list[tuple[int, int | str]] = []
+    for token in re.split(r"[._-]", cleaned):
+        if token.isdigit():
+            parts.append((1, int(token)))
+        else:
+            parts.append((0, token))
+    return (tuple(parts), version)
+
+
+def list_installed_vendor_versions(
+    image_or_repo: str,
+    client_factory=docker.from_env,
+) -> list[str]:
+    """
+    Return all locally installed version tags for a vendor's image repository,
+    sorted newest-first (e.g. `['v2.52.0', '2.45']` for `'qairt-local'`).
+    """
+    repo, _ = parse_image_repo_and_version(image_or_repo)
+    if not repo:
+        return []
+    prefix = f"{repo}:"
+    client = None
+    versions: set[str] = set()
+    try:
+        client = client_factory()
+        for img in client.images.list():
+            for tag in getattr(img, "tags", None) or []:
+                if isinstance(tag, str) and tag.startswith(prefix):
+                    ver = tag[len(prefix) :].strip()
+                    if ver and ver != "<none>":
+                        versions.add(ver)
+    except Exception:
+        return []
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+    return sorted(versions, key=_version_sort_key, reverse=True)
+
+
 def check_vendor_image(image: str, client_factory=docker.from_env) -> str | None:
-    """Return None if Docker is reachable and image exists locally, else a warning string."""
+    """Return None if Docker is reachable and the image (or any version of its repo) exists locally, else a warning string."""
     client = None
     try:
         client = client_factory()
@@ -206,6 +261,15 @@ def check_vendor_image(image: str, client_factory=docker.from_env) -> str | None
         client.images.get(image)
         return None
     except docker.errors.ImageNotFound:
+        repo, _ = parse_image_repo_and_version(image)
+        prefix = f"{repo}:"
+        try:
+            for img in client.images.list():
+                for tag in getattr(img, "tags", None) or []:
+                    if isinstance(tag, str) and tag.startswith(prefix):
+                        return None
+        except Exception:
+            pass
         return f"Vendor Docker image '{image}' is not built yet. Build it before clicking Export."
     except Exception as exc:
         msg = format_docker_error(exc)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 import os
 from pathlib import Path
+import re
 import shutil
 from threading import Lock
 
@@ -16,8 +17,41 @@ _BUILD_LOCKS_GUARD = Lock()
 _BUILD_LOCKS: dict[str, Lock] = {}
 
 QUALCOMM_QAIRT_VERSIONS: list[str] = [
-    "2.45.0.260326",
+    "v2.43.0",
+    "v2.44.0",
+    "v2.45.0",
+    "v2.46.0",
+    "v2.47.0",
+    "v2.48.0",
+    "v2.49.0",
+    "v2.50.0",
+    "v2.51.0",
+    "v2.52.0",
 ]
+
+
+def normalize_qairt_build_version(version: str) -> str:
+    """Return the QAIRT_VERSION build-arg value (stripping any leading 'v' for Qualcomm URL paths)."""
+    cleaned = str(version or "").strip()
+    if cleaned.lower().startswith("v"):
+        cleaned = cleaned[1:]
+    return cleaned or "2.45.0.260326"
+
+
+def extract_hailo_wheel_version(whl_filename: str | Path) -> str:
+    """
+    Extract the SDK version string from a Hailo Dataflow Compiler .whl filename.
+
+    Example: 'hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl' -> '5.3.0'.
+    """
+    name = Path(str(whl_filename or "").replace("\\", "/")).name
+    match = re.match(r"^hailo_dataflow_compiler-([^-]+)-.*\.whl$", name, flags=re.IGNORECASE)
+    if match:
+        return match.group(1).strip()
+    generic = re.match(r"^[^-]+-([^-]+)-.*\.whl$", name, flags=re.IGNORECASE)
+    if generic:
+        return generic.group(1).strip()
+    return "5.3"
 
 
 def get_build_lock(vendor_slug: str) -> Lock:
