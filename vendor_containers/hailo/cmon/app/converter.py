@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 from pathlib import Path
+import json
 import os
 
 os.environ["LC_ALL"] = "C"
@@ -9,10 +12,115 @@ os.environ.setdefault("USER", "root")
 import numpy as np
 import yaml
 import onnx
-from hailo_sdk_client import ClientRunner
-from hailo_sdk_common.paths_manager.paths import SDKPaths
+try:
+    from hailo_sdk_client import ClientRunner
+    from hailo_sdk_common.paths_manager.paths import SDKPaths
+except ImportError:  # pragma: no cover - allows importing helper functions outside Hailo container
+    ClientRunner = None  # type: ignore[assignment,misc]
+    SDKPaths = None  # type: ignore[assignment,misc]
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _coerce_positive_float(val: object) -> float | None:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        fval = float(val)
+        return fval if fval > 0 else None
+    if isinstance(val, str):
+        cleaned = val.strip().lower().replace("fps", "").replace("ms", "").strip()
+        try:
+            fval = float(cleaned)
+            return fval if fval > 0 else None
+        except ValueError:
+            return None
+    return None
+
+
+def _search_metric_keys(obj: object, candidate_keys: tuple[str, ...]) -> float | None:
+    """Recursively search a nested dict/list for the first positive numeric value matching candidate_keys."""
+    if isinstance(obj, dict):
+        lower_map = {str(k).lower(): v for k, v in obj.items()}
+        for key in candidate_keys:
+            if key in lower_map:
+                coerced = _coerce_positive_float(lower_map[key])
+                if coerced is not None:
+                    return coerced
+        for v in obj.values():
+            if isinstance(v, (dict, list)):
+                found = _search_metric_keys(v, candidate_keys)
+                if found is not None:
+                    return found
+    elif isinstance(obj, list):
+        for item in obj:
+            found = _search_metric_keys(item, candidate_keys)
+            if found is not None:
+                return found
+    return None
+
+
+def extract_hailo_profile_metrics(profile_export: object) -> tuple[float | None, float | None]:
+    """
+    Extract `(latency_ms, fps)` from `ClientRunner.profile()` output.
+
+    `ClientRunner.profile()` returns `(summary_json, csv_table, latency_data, accuracy_data)`.
+    Single-context models report FPS/latency directly in `summary_json` / `latency_data`;
+    multi-context models without `runtime_data` may omit FPS/latency (returning `(None, None)`).
+    """
+    summary_obj: object = None
+    latency_obj: object = None
+
+    if isinstance(profile_export, (tuple, list)):
+        if len(profile_export) >= 1:
+            summary_obj = profile_export[0]
+        if len(profile_export) >= 3:
+            latency_obj = profile_export[2]
+    else:
+        summary_obj = profile_export
+
+    if isinstance(summary_obj, (bytes, bytearray)):
+        summary_obj = summary_obj.decode("utf-8", errors="replace")
+    if isinstance(summary_obj, str):
+        text = summary_obj.strip()
+        if text.startswith("{") or text.startswith("["):
+            try:
+                summary_obj = json.loads(text)
+            except json.JSONDecodeError:
+                pass
+
+    if isinstance(latency_obj, (bytes, bytearray)):
+        latency_obj = latency_obj.decode("utf-8", errors="replace")
+    if isinstance(latency_obj, str):
+        text = latency_obj.strip()
+        if text.startswith("{") or text.startswith("["):
+            try:
+                latency_obj = json.loads(text)
+            except json.JSONDecodeError:
+                pass
+
+    fps = _search_metric_keys(
+        summary_obj,
+        ("fps", "hw_fps", "max_fps", "throughput", "frames_per_second", "stream_fps"),
+    )
+    latency_ms = _search_metric_keys(
+        summary_obj,
+        ("latency_ms", "hw_latency_ms", "total_latency_ms", "batch_latency_ms", "latency", "hw_latency", "total_latency"),
+    )
+    if latency_ms is None and latency_obj is not None:
+        direct_lat = _coerce_positive_float(latency_obj)
+        if direct_lat is not None:
+            latency_ms = direct_lat
+        else:
+            latency_ms = _search_metric_keys(
+                latency_obj,
+                ("latency_ms", "hw_latency_ms", "total_latency_ms", "latency", "hw_latency", "total_latency"),
+            )
+
+    if fps is not None and latency_ms is None and fps > 0:
+        latency_ms = 1000.0 / fps
+    elif latency_ms is not None and fps is None and latency_ms > 0:
+        fps = 1000.0 / latency_ms
+
+    return latency_ms, fps
 
 
 class Converter:
@@ -361,7 +469,64 @@ class Converter:
 
         hef = runner.compile()
         output_hef_path.write_bytes(hef)
+        self.profile_har(
+            har_path=input_har_path,
+            hef_path=output_hef_path,
+            runner=runner,
+        )
         return output_hef_path
+
+    def profile_har(
+        self,
+        har_path: str | Path | None = None,
+        hef_path: str | Path | None = None,
+        runner: ClientRunner | None = None,
+    ) -> tuple[float | None, float | None]:
+        """Run Hailo DFC profiler on the produced HAR/HEF and print latency (ms) and FPS."""
+        try:
+            active_runner = runner if runner is not None else ClientRunner(har=str(har_path))
+            profile_cfg = self.cfg.get("profile", {}) or {}
+            compile_cfg = self.cfg.get("compile", {}) or {}
+            raw_runtime_data = profile_cfg.get("runtime_data") or compile_cfg.get("runtime_data")
+            resolved_runtime_data = self._resolve(raw_runtime_data) if raw_runtime_data else None
+            runtime_data_arg = (
+                str(resolved_runtime_data)
+                if resolved_runtime_data is not None and resolved_runtime_data.is_file()
+                else None
+            )
+            hef_arg = (
+                str(hef_path)
+                if hef_path is not None and Path(hef_path).is_file()
+                else None
+            )
+            try:
+                profile_export = active_runner.profile(
+                    hef_filename=hef_arg,
+                    runtime_data=runtime_data_arg,
+                )
+            except Exception:
+                fresh_runner = ClientRunner(har=str(har_path))
+                profile_export = fresh_runner.profile()
+
+            latency_ms, fps = extract_hailo_profile_metrics(profile_export)
+            if latency_ms is not None and fps is not None:
+                print(
+                    f"Estimated latency: {latency_ms:.2f} ms | Throughput: {fps:.2f} FPS",
+                    flush=True,
+                )
+                print(
+                    f"HAILO_METRICS: latency_ms={latency_ms:.4f} fps={fps:.4f}",
+                    flush=True,
+                )
+            else:
+                print(
+                    "Hailo HAR profile completed (FPS/latency not available without device runtime_data for multi-context models).",
+                    flush=True,
+                )
+            return latency_ms, fps
+        except Exception as exc:
+            print(f"Warning: Skipping Hailo HAR performance profiling: {exc}", flush=True)
+            return None, None
 
     def run_pipeline(self) -> Path:
         output_dir, parsed_har, optimized_har, hef_path = self._output_paths()

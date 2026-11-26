@@ -54,11 +54,11 @@ def _prune_old_subdirs(parent: Path, keep: int, protected: set[Path] | None = No
 
 
 def extract_performance_metrics(logs) -> tuple[float | None, float | None]:
-    """Parse `(latency_ms, fps)` from worker stdout logs (`QAIHUB_METRICS: latency_ms=... fps=...`)."""
+    """Parse `(latency_ms, fps)` from worker stdout logs (`QAIHUB_METRICS:`, `HAILO_METRICS:`, or `TOEDGE_METRICS:`)."""
     text = "".join(logs) if not isinstance(logs, str) else logs
     matches = list(
         re.finditer(
-            r"QAIHUB_METRICS:\s*latency_ms=([0-9]+(?:\.[0-9]+)?)\s+fps=([0-9]+(?:\.[0-9]+)?)",
+            r"(?:TOEDGE_METRICS|QAIHUB_METRICS|HAILO_METRICS):\s*latency_ms=([0-9]+(?:\.[0-9]+)?)\s+fps=([0-9]+(?:\.[0-9]+)?)",
             text,
         )
     )
