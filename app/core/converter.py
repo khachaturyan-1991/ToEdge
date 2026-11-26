@@ -2,6 +2,7 @@
 from collections import deque
 from copy import deepcopy
 from pathlib import Path
+import re
 import shutil
 from threading import Lock
 from uuid import uuid4
@@ -52,6 +53,21 @@ def _prune_old_subdirs(parent: Path, keep: int, protected: set[Path] | None = No
             shutil.rmtree(d, ignore_errors=True)
 
 
+def extract_performance_metrics(logs) -> tuple[float | None, float | None]:
+    """Parse `(latency_ms, fps)` from worker stdout logs (`QAIHUB_METRICS: latency_ms=... fps=...`)."""
+    text = "".join(logs) if not isinstance(logs, str) else logs
+    matches = list(
+        re.finditer(
+            r"QAIHUB_METRICS:\s*latency_ms=([0-9]+(?:\.[0-9]+)?)\s+fps=([0-9]+(?:\.[0-9]+)?)",
+            text,
+        )
+    )
+    if not matches:
+        return None, None
+    last = matches[-1]
+    return float(last.group(1)), float(last.group(2))
+
+
 class ConversionJob:
     def __init__(self, vendor_slug: str, config: dict):
         self.vendor_slug = vendor_slug
@@ -60,6 +76,8 @@ class ConversionJob:
         self.logs = deque(maxlen=1000)
         self.error = None
         self.container_id = None
+        self.latency_ms: float | None = None
+        self.fps: float | None = None
 
     def start(self, adapter, runner_factory=DockerRunner):
         export_lock = get_export_lock(self.vendor_slug)
@@ -154,6 +172,9 @@ class ConversionJob:
             except ValueError:
                 import os
                 db_path = None if os.environ.get('TOEDGE_HISTORY_DB') else (root / 'history.db')
+            latency_ms, fps = extract_performance_metrics(self.logs)
+            self.latency_ms = latency_ms
+            self.fps = fps
             record_conversion(
                 run_id=job_id,
                 vendor_slug=self.vendor_slug,
@@ -164,6 +185,8 @@ class ConversionJob:
                 status=self.status,
                 artifact_name=artifact_name,
                 artifact_paths=artifact_paths,
+                fps=fps,
+                latency_ms=latency_ms,
                 db_path=db_path,
             )
         except Exception:

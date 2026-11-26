@@ -5,7 +5,7 @@ ToEdge is a NiceGUI web application for uploading ONNX models, inspecting their 
 Currently implemented NPU export backends:
 
 - **Qualcomm QAIRT / QNN** (`qairt-local:<version>`) — converts and quantizes an ONNX model into a **QNN `.cpp` model and `.bin` weights** via `qnn-onnx-converter`.
-- **Qualcomm AI Hub (`qai-hub`)** (`qaihub-local:1.0`) — submits ONNX models to Qualcomm AI Hub for cloud compilation targeting Snapdragon devices and downloads **`.dlc` (`qnn_dlc`), `.bin` (`qnn_context_binary`), `.tflite`, or `.onnx`** artifacts.
+- **Qualcomm AI Hub (`qai-hub`)** (`qaihub-local:1.0`) — submits ONNX models to Qualcomm AI Hub for cloud compilation targeting Snapdragon devices and downloads **`.dlc` (`qnn_dlc`), `precompiled_qnn_onnx`, `.tflite`, or `.onnx`** artifacts.
 - **Hailo Dataflow Compiler (DFC)** (`hailo-local:<version>`) — translates, optimizes/quantizes (using an uploaded `.alls` model script, interactive **Optimization Level** and **Compression Level** sliders, and calibration dataset), and compiles an ONNX model into a **Hailo `.hef` binary** alongside `.parsed.har`, `.optimized.har`, and compiler logs.
 - **NXP eIQ / LiteRT** (`nxp-local:1.0`) — converts an ONNX model to a TensorFlow `SavedModel` (`onnx2tf`) and quantizes it into an **INT8 (`int8_full`) or FP16 `.tflite` model** for NXP i.MX NPUs.
 

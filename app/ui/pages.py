@@ -731,8 +731,8 @@ def vendor_config_page(slug: str):
                         f"Active conversion image: {adapter.image_for_version(active_docker_ver)}"
                     ).classes("config-field-help")
 
-                    def _on_version_change(e):
-                        chosen = str(e.args or "").strip() or active_docker_ver
+                    def _on_version_change(_e):
+                        chosen = str(version_select.value or "").strip() or active_docker_ver
                         _autosave("docker_version", chosen)
                         version_help_lbl.set_text(
                             f"Active conversion image: {adapter.image_for_version(chosen)}"
@@ -831,11 +831,18 @@ def vendor_config_page(slug: str):
             try:
                 await run.io_bound(export_job.start, adapter)
                 refresh_export()
-                export_status.set_text(
-                    "Export completed. Files are in the configured output directory."
-                    if export_job.status == "completed"
-                    else (export_job.error or "Export failed.")
-                )
+                if export_job.status == "completed":
+                    if export_job.fps is not None and export_job.latency_ms is not None:
+                        export_status.set_text(
+                            f"Export completed ({export_job.latency_ms:.2f} ms · {export_job.fps:.2f} FPS). "
+                            "Files are in the configured output directory."
+                        )
+                    else:
+                        export_status.set_text(
+                            "Export completed. Files are in the configured output directory."
+                        )
+                else:
+                    export_status.set_text(export_job.error or "Export failed.")
             except Exception as exc:
                 export_status.set_text(f"Export failed: {exc}")
             finally:
@@ -990,6 +997,13 @@ def history_page():
                 "sortable": True,
             },
             {
+                "name": "performance_display",
+                "label": "Performance",
+                "field": "fps",
+                "align": "left",
+                "sortable": True,
+            },
+            {
                 "name": "artifact_name",
                 "label": "Saved Model",
                 "field": "artifact_name",
@@ -1048,6 +1062,20 @@ def history_page():
                         {{ props.row.status === 'completed' ? '● Completed' : '▲ Failed' }}
                     </span>
                 </div>
+            </q-td>
+            """,
+        )
+        history_table.add_slot(
+            "body-cell-performance_display",
+            """
+            <q-td :props="props">
+                <div v-if="props.row.fps !== null && props.row.fps !== undefined" class="history-io-cell">
+                    <span style="font-weight:600; color:var(--status-positive);">{{ Number(props.row.fps).toFixed(1) }} FPS</span>
+                    <span v-if="props.row.latency_ms !== null && props.row.latency_ms !== undefined" class="history-settings-sub">
+                        {{ Number(props.row.latency_ms).toFixed(2) }} ms
+                    </span>
+                </div>
+                <span v-else style="color:var(--text-muted);">—</span>
             </q-td>
             """,
         )

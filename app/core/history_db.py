@@ -27,7 +27,7 @@ def resolve_db_path(db_path: Path | str | None = None) -> Path:
 
 
 def init_db(db_path: Path | str | None = None) -> Path:
-    """Ensure the SQLite history database and conversions table exist."""
+    """Ensure the SQLite history database and conversions table exist (migrating older schemas)."""
     target = resolve_db_path(db_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(str(target)) as conn:
@@ -43,10 +43,19 @@ def init_db(db_path: Path | str | None = None) -> Path:
                 settings_summary TEXT NOT NULL,
                 status TEXT NOT NULL,
                 artifact_name TEXT NOT NULL,
-                artifact_paths TEXT NOT NULL
+                artifact_paths TEXT NOT NULL,
+                fps REAL,
+                latency_ms REAL
             )
             """
         )
+        existing_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(conversions)").fetchall()
+        }
+        if "fps" not in existing_cols:
+            conn.execute("ALTER TABLE conversions ADD COLUMN fps REAL")
+        if "latency_ms" not in existing_cols:
+            conn.execute("ALTER TABLE conversions ADD COLUMN latency_ms REAL")
         conn.commit()
     return target
 
@@ -61,6 +70,8 @@ def record_conversion(
     status: str,
     artifact_name: str = "",
     artifact_paths: list[str] | None = None,
+    fps: float | None = None,
+    latency_ms: float | None = None,
     run_id: str | None = None,
     created_at: str | None = None,
     db_path: Path | str | None = None,
@@ -70,13 +81,16 @@ def record_conversion(
     rec_id = run_id or uuid4().hex
     ts = created_at or datetime.now().astimezone().isoformat(timespec="seconds")
     paths_list = [str(p) for p in (artifact_paths or [])]
+    fps_val = float(fps) if fps is not None else None
+    lat_val = float(latency_ms) if latency_ms is not None else None
     with sqlite3.connect(str(target)) as conn:
         conn.execute(
             """
             INSERT OR REPLACE INTO conversions (
                 id, created_at, vendor_slug, vendor_name, original_model_name,
-                io_details, settings_summary, status, artifact_name, artifact_paths
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                io_details, settings_summary, status, artifact_name, artifact_paths,
+                fps, latency_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 rec_id,
@@ -89,6 +103,8 @@ def record_conversion(
                 status,
                 artifact_name,
                 json.dumps(paths_list),
+                fps_val,
+                lat_val,
             ),
         )
         conn.commit()
@@ -103,6 +119,8 @@ def record_conversion(
         "status": status,
         "artifact_name": artifact_name,
         "artifact_paths": paths_list,
+        "fps": fps_val,
+        "latency_ms": lat_val,
     }
 
 
@@ -113,6 +131,8 @@ def _row_to_dict(row: sqlite3.Row) -> dict:
         data["artifact_paths"] = [str(p) for p in raw_paths] if isinstance(raw_paths, list) else []
     except (json.JSONDecodeError, TypeError):
         data["artifact_paths"] = []
+    data["fps"] = float(data["fps"]) if data.get("fps") is not None else None
+    data["latency_ms"] = float(data["latency_ms"]) if data.get("latency_ms") is not None else None
     return data
 
 
@@ -296,7 +316,8 @@ def discover_artifacts(vendor_slug: str, cmon_dir: Path, config: dict) -> tuple[
         runtime = str((config.get("target", {}) or {}).get("runtime") or "qnn_dlc").strip()
         runtime_ext = {
             "qnn_dlc": ".dlc",
-            "qnn_context_binary": ".bin",
+            "precompiled_qnn_onnx": ".onnx",
+            "qnn_context_binary": ".onnx",
             "tflite": ".tflite",
             "onnx": ".onnx",
         }.get(runtime, ".bin")

@@ -137,6 +137,8 @@ def render_config_form(
                 elif ftype == "number":
                     control = ui_mod.number(value=current_value or 0)
                 elif ftype == "select":
+                    if isinstance(current_value, dict):
+                        current_value = current_value.get("label") or current_value.get("value")
                     options_fn = field.get("options_for_version")
                     if callable(options_fn):
                         options = list(options_fn(active_docker_ver))
@@ -184,7 +186,13 @@ def render_config_form(
                     continue
 
                 control.props(f'outlined dense input-id="{input_id}"').classes("w-full")
-                control.on("update:model-value", lambda e, k=key: autosave_fn(k, e.args))
+                if ftype == "select":
+                    control.on(
+                        "update:model-value",
+                        lambda _e, k=key, ctrl=control: autosave_fn(k, ctrl.value),
+                    )
+                else:
+                    control.on("update:model-value", lambda e, k=key: autosave_fn(k, e.args))
                 if help_text:
                     ui_mod.label(help_text).classes("config-field-help")
 

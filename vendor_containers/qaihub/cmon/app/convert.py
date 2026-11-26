@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import os
 from pathlib import Path
 import yaml
@@ -13,9 +14,13 @@ CONTAINER_CMON_PREFIXES = (Path("/workspace/cmon"), Path("/cmon"))
 
 RUNTIME_EXTENSIONS: dict[str, str] = {
     "qnn_dlc": ".dlc",
-    "qnn_context_binary": ".bin",
+    "precompiled_qnn_onnx": ".onnx",
     "tflite": ".tflite",
     "onnx": ".onnx",
+}
+
+LEGACY_RUNTIME_ALIASES: dict[str, str] = {
+    "qnn_context_binary": "precompiled_qnn_onnx",
 }
 
 
@@ -75,6 +80,50 @@ def _build_input_specs(cfg: dict) -> dict[str, tuple[tuple[int, ...], str]] | No
     return specs or None
 
 
+LEGACY_DEVICE_ALIASES: dict[str, str] = {
+    "QCS6490 (Proxy)": "Dragonwing RB3 Gen 2 Vision Kit",
+    "RB3 Gen 2 (Proxy)": "Dragonwing RB3 Gen 2 Vision Kit",
+}
+
+
+def _normalize_device_name(raw_device: object) -> str:
+    """Extract a clean device name even if a serialized Quasar `{value, label}` dict string is passed."""
+    if isinstance(raw_device, dict):
+        name = str(raw_device.get("label") or raw_device.get("value") or "").strip()
+        return LEGACY_DEVICE_ALIASES.get(name, name)
+    text = str(raw_device or "").strip()
+    if text.startswith("{") and text.endswith("}"):
+        try:
+            parsed = ast.literal_eval(text)
+            if isinstance(parsed, dict):
+                name = str(parsed.get("label") or parsed.get("value") or "").strip()
+                return LEGACY_DEVICE_ALIASES.get(name, name)
+        except (ValueError, SyntaxError):
+            pass
+    return LEGACY_DEVICE_ALIASES.get(text, text)
+
+
+def _extract_latency_and_fps(profile_data: dict) -> tuple[float | None, float | None]:
+    """Extract estimated inference latency (ms) and throughput (FPS) from a qai-hub profile dict."""
+    if not isinstance(profile_data, dict):
+        return None, None
+    exec_summary = profile_data.get("execution_summary")
+    est_us = None
+    if isinstance(exec_summary, dict):
+        est_us = exec_summary.get("estimated_inference_time")
+    if est_us is None:
+        est_us = profile_data.get("estimated_inference_time")
+    try:
+        est_us_val = float(est_us)
+    except (TypeError, ValueError):
+        return None, None
+    if est_us_val <= 0:
+        return None, None
+    latency_ms = est_us_val / 1000.0
+    fps = 1_000_000.0 / est_us_val
+    return latency_ms, fps
+
+
 def run_qaihub_compile(cfg: dict) -> Path:
     """Submit a compilation job to Qualcomm AI Hub and download the target artifact."""
     ini = ensure_qaihub_token()
@@ -86,10 +135,11 @@ def run_qaihub_compile(cfg: dict) -> Path:
         raise FileNotFoundError(f"Model not found: {model_path}")
 
     target_cfg = cfg.get("target") or {}
-    device_name = str(target_cfg.get("device") or "Samsung Galaxy S24 (Family)").strip()
+    device_name = _normalize_device_name(target_cfg.get("device")) or "Samsung Galaxy S24 (Family)"
     device_os = str(target_cfg.get("os") or "").strip()
     chipset = str(target_cfg.get("chipset") or "").strip()
-    runtime = str(target_cfg.get("runtime") or "qnn_dlc").strip()
+    raw_runtime = str(target_cfg.get("runtime") or "qnn_dlc").strip()
+    runtime = LEGACY_RUNTIME_ALIASES.get(raw_runtime, raw_runtime)
 
     out_cfg = cfg.get("output") or {}
     out_dir = resolve_path(str(out_cfg.get("directory") or "output/"))
@@ -128,6 +178,32 @@ def run_qaihub_compile(cfg: dict) -> Path:
     dest_path = out_dir / f"{out_name}{ext}"
     downloaded = Path(compile_job.download_target_model(str(dest_path)))
     print(f"Downloaded compiled artifact: {downloaded}", flush=True)
+
+    # Profile the compiled target model to measure on-device latency and FPS.
+    try:
+        target_model = compile_job.get_target_model()
+        profile_job = hub.submit_profile_job(model=target_model, device=device)
+        profile_job.wait()
+        prof_status = profile_job.get_status()
+        if prof_status.success:
+            profile_data = profile_job.download_profile()
+            latency_ms, fps = _extract_latency_and_fps(profile_data)
+            if latency_ms is not None and fps is not None:
+                print(
+                    f"Estimated latency: {latency_ms:.2f} ms | Throughput: {fps:.2f} FPS",
+                    flush=True,
+                )
+                print(
+                    f"QAIHUB_METRICS: latency_ms={latency_ms:.4f} fps={fps:.4f}",
+                    flush=True,
+                )
+            else:
+                print("Profile completed, but estimated_inference_time was not reported.", flush=True)
+        else:
+            print(f"Warning: AI Hub profile job did not succeed: {prof_status.message}", flush=True)
+    except Exception as exc:
+        print(f"Warning: Skipping AI Hub performance profiling: {exc}", flush=True)
+
     return downloaded
 
 

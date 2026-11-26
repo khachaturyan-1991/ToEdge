@@ -13,15 +13,20 @@ QAIHUB_TOKEN_VOLUME = "qaihub_config"
 QAIHUB_TARGET_DEVICES: list[str] = [
     "Samsung Galaxy S24 (Family)",
     "Samsung Galaxy S24 Ultra",
+    "Samsung Galaxy S25 (Family)",
+    "Samsung Galaxy S26 (Family)",
     "Samsung Galaxy S23 (Family)",
     "Snapdragon X Elite CRD",
     "Snapdragon X Plus 8-Core CRD",
-    "Snapdragon 8 Gen 3 QRD",
-    "Snapdragon 8 Elite QRD",
-    "RB3 Gen 2 (Proxy)",
+    "Snapdragon X2 Elite CRD",
+    "Snapdragon 8 Elite Gen 6 QRD",
     "QCS8550 (Proxy)",
-    "QCS6490 (Proxy)",
+    "Dragonwing RB3 Gen 2 Vision Kit",
+    "Dragonwing IQ-9075 EVK",
+    "Dragonwing Q-6690 MTP",
     "SA8295P ADP",
+    "SA8775P ADP",
+    "Arduino VENTUNO Q",
 ]
 
 
@@ -87,7 +92,7 @@ class QaiHubAdapter(VendorAdapter):
                 "key": "target.runtime",
                 "label": "Target Runtime",
                 "type": "select",
-                "options": ["qnn_dlc", "qnn_context_binary", "tflite", "onnx"],
+                "options": ["qnn_dlc", "precompiled_qnn_onnx", "tflite", "onnx"],
                 "default": "qnn_dlc",
                 "help": "Target runtime format for AI Hub compilation.",
                 "section": "Target",
