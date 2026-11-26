@@ -126,7 +126,10 @@ class DockerRunner:
             raise RuntimeError(format_docker_error(exc)) from exc
 
     def host_path(self, path: str) -> str:
-        """Translate UI-container paths to paths understood by the host daemon."""
+        """Translate UI-container paths to paths understood by the host daemon (leaving named volumes as-is)."""
+        raw = str(path)
+        if "/" not in raw and "\\" not in raw and not raw.startswith(".") and not raw.startswith("~"):
+            return raw
         if not Path('/.dockerenv').exists():
             return str(Path(path).resolve())
         mounts = self.client.containers.get(os.environ['HOSTNAME']).attrs['Mounts']

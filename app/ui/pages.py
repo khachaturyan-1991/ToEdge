@@ -29,6 +29,7 @@ from app.core.image_builder import (
     QUALCOMM_QAIRT_VERSIONS,
     ImageBuildJob,
     available_disk_gb,
+    configure_qaihub_token,
     extract_hailo_wheel_version,
     find_hailo_wheels,
     normalize_qairt_build_version,
@@ -44,6 +45,7 @@ from app.ui.components import (
 )
 from app.vendors.hailo import HailoAdapter
 from app.vendors.nxp import NxpAdapter
+from app.vendors.qaihub import QAIHUB_TOKEN_VOLUME, QaiHubAdapter
 from app.vendors.qualcomm import QualcommAdapter
 
 
@@ -53,6 +55,13 @@ VENDORS: dict[str, dict] = {
         "desc": "QAIRT / QNN — INT8, FP16",
         "icon": "memory",
         "adapter": QualcommAdapter(),
+        "enabled": True,
+    },
+    "qaihub": {
+        "name": "Qualcomm AI Hub",
+        "desc": "AI Hub Cloud — QNN, TFLite, ONNX",
+        "icon": "cloud_upload",
+        "adapter": QaiHubAdapter(),
         "enabled": True,
     },
     "hailo": {
@@ -151,6 +160,9 @@ def install_sdks_page():
 
                 qairt_version_select = None
                 hailo_whl_state = {"name": ""}
+                qaihub_token_input = None
+                qaihub_token_status = None
+                qaihub_save_btn = None
 
                 if slug == "qualcomm":
                     default_qairt = "v2.45.0" if "v2.45.0" in QUALCOMM_QAIRT_VERSIONS else QUALCOMM_QAIRT_VERSIONS[0]
@@ -251,6 +263,57 @@ def install_sdks_page():
                         "Installs TensorFlow, LiteRT, and onnx2tf inside an isolated Ubuntu container for ONNX → SavedModel → INT8/FP16 .tflite quantization."
                     ).classes("config-field-help q-mb-md")
 
+                elif slug == "qaihub":
+                    with ui.element("div").classes("config-field"):
+                        with ui.element("label").classes("config-field-label"):
+                            ui.label("AI Hub API Token")
+                        with ui.element("div").classes("config-field-control"):
+                            qaihub_token_input = ui.input(
+                                password=True,
+                                password_toggle_button=True,
+                                placeholder="Paste your Qualcomm AI Hub API token",
+                            ).props("outlined dense").classes("w-full")
+                            qaihub_token_status = ui.label(
+                                "Token is stored inside the persistent ~/.qai_hub Docker volume (never saved in .env or config.yaml)."
+                            ).classes("config-field-help")
+
+                            async def save_qaihub_token_only(
+                                t_inp=qaihub_token_input,
+                                t_lbl=qaihub_token_status,
+                                img_tag=image_tag,
+                            ):
+                                tok = str(t_inp.value or "").strip()
+                                if not tok:
+                                    t_lbl.set_text("Enter an API token first.")
+                                    t_lbl.classes(replace="text-sm text-negative")
+                                    return
+                                save_tok_btn.disable()
+                                t_lbl.set_text("Configuring qai-hub token in persistent volume…")
+                                t_lbl.classes(replace="text-sm")
+                                try:
+                                    await run.io_bound(
+                                        configure_qaihub_token,
+                                        tok,
+                                        img_tag,
+                                        QAIHUB_TOKEN_VOLUME,
+                                    )
+                                    t_inp.set_value("")
+                                    t_lbl.set_text("● API token configured in persistent ~/.qai_hub volume.")
+                                    t_lbl.classes(replace="text-sm text-positive")
+                                except Exception as exc:
+                                    t_lbl.set_text(f"Token configuration failed: {exc}")
+                                    t_lbl.classes(replace="text-sm text-negative")
+                                finally:
+                                    save_tok_btn.enable()
+
+                            qaihub_save_btn = (
+                                ui.button("Save Token", icon="vpn_key", on_click=save_qaihub_token_only)
+                                .props("outline color=primary")
+                                .classes("q-mt-xs")
+                            )
+                            qaihub_save_btn.set_enabled(is_ready)
+                            save_tok_btn = qaihub_save_btn
+
                 with ui.row().classes("items-center justify-between w-full q-mt-md"):
                     build_status = ui.label(
                         "Installed" if is_ready else ""
@@ -285,6 +348,9 @@ def install_sdks_page():
                     obtn=open_btn,
                     qselect=qairt_version_select,
                     hstate=hailo_whl_state,
+                    qtok=qaihub_token_input,
+                    qtok_lbl=qaihub_token_status,
+                    qsave_btn=qaihub_save_btn,
                 ):
                     buildargs: dict[str, str] = {}
                     target_tag = default_tag
@@ -311,6 +377,27 @@ def install_sdks_page():
                         await run.io_bound(job.start)
                         refresh_build_logs()
                         if job.status == "completed":
+                            if s == "qaihub":
+                                if qsave_btn is not None:
+                                    qsave_btn.enable()
+                                if qtok is not None and str(qtok.value or "").strip():
+                                    try:
+                                        await run.io_bound(
+                                            configure_qaihub_token,
+                                            str(qtok.value).strip(),
+                                            target_tag,
+                                            QAIHUB_TOKEN_VOLUME,
+                                        )
+                                        qtok.set_value("")
+                                        if qtok_lbl is not None:
+                                            qtok_lbl.set_text(
+                                                "● API token configured in persistent ~/.qai_hub volume."
+                                            )
+                                            qtok_lbl.classes(replace="text-sm text-positive")
+                                    except Exception as tok_exc:
+                                        if qtok_lbl is not None:
+                                            qtok_lbl.set_text(f"Token setup failed: {tok_exc}")
+                                            qtok_lbl.classes(replace="text-sm text-negative")
                             updated_vers = list_installed_vendor_versions(repo)
                             bstatus.set_text(f"Installed {target_tag}")
                             bstatus.classes(replace="text-sm text-positive")

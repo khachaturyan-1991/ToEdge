@@ -80,6 +80,53 @@ def find_hailo_wheels(hailo_dir: Path) -> list[Path]:
     return sorted(p for p in hailo_dir.glob("*.whl") if p.is_file())
 
 
+def configure_qaihub_token(
+    api_token: str,
+    image: str = "qaihub-local:1.0",
+    volume_name: str = "qaihub_config",
+    client_factory=docker.from_env,
+) -> None:
+    """
+    Configure `qai-hub` inside the persistent Docker volume mounted at `/root/.qai_hub`
+    without storing the raw token in `.env` or `config.yaml`.
+    """
+    token = str(api_token or "").strip()
+    if not token:
+        raise ValueError("Enter a non-empty Qualcomm AI Hub API token.")
+
+    client = None
+    try:
+        client = client_factory()
+        client.images.get(image)
+        platform = os.environ.get("TARGET_PLATFORM") or "linux/amd64"
+        script = (
+            "python -c 'import os, pathlib, subprocess, sys; "
+            "tok = os.environ[\"QAI_HUB_API_TOKEN\"]; "
+            "res = subprocess.run([\"qai-hub\", \"configure\", \"--api_token\", tok], capture_output=True, text=True); "
+            "ini = pathlib.Path.home() / \".qai_hub\" / \"client.ini\"; "
+            "ini.parent.mkdir(parents=True, exist_ok=True); "
+            "ini.write_text(f\"[api]\\napi_token = {tok}\\napi_url = https://app.aihub.qualcomm.com\\nweb_url = https://app.aihub.qualcomm.com\\n\") if not ini.is_file() else None; "
+            "ini.chmod(0o600); "
+            "sys.exit(0)'"
+        )
+        client.containers.run(
+            image,
+            command=["bash", "-lc", script],
+            volumes={volume_name: {"bind": "/root/.qai_hub", "mode": "rw"}},
+            environment={"QAI_HUB_API_TOKEN": token},
+            platform=platform,
+            remove=True,
+        )
+    except Exception as exc:
+        raise RuntimeError(format_docker_error(exc)) from exc
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+
 class ImageBuildJob:
     """Stream a vendor Dockerfile build via the Docker low-level API."""
 
