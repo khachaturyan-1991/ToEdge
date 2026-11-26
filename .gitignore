@@ -15,6 +15,9 @@ vendor_containers/onnx/cmon/output/
 vendor_containers/qaihub/cmon/models/
 vendor_containers/qaihub/cmon/calibration/
 vendor_containers/qaihub/cmon/output/
+vendor_containers/deepx/cmon/models/
+vendor_containers/deepx/cmon/calibration/
+vendor_containers/deepx/cmon/output/
 __pycache__/
 *.pyc
 *.pyo
@@ -23,6 +26,7 @@ __pycache__/
 *.onnx
 *.hef
 *.har
+*.dxnn
 *.cpp
 *.bin
 *.pt

@@ -1,4 +1,4 @@
-.PHONY: setup up down build-ui build-qualcomm build-hailo test
+.PHONY: setup up down build-ui build-qualcomm build-qaihub build-hailo build-nxp build-deepx test
 
 setup:
 	./setup.sh
@@ -16,12 +16,18 @@ build-qualcomm: setup
 	./scripts/setup.sh qualcomm
 	docker compose -f vendor_containers/qualcomm/compose.yaml build qairt
 
+build-qaihub: setup
+	docker compose -f vendor_containers/qaihub/compose.yaml build qaihub
+
 build-hailo: setup
 	./scripts/setup.sh hailo
 	docker compose -f vendor_containers/hailo/compose.yaml build hailo
 
 build-nxp: setup
 	docker compose -f vendor_containers/nxp/compose.yaml build nxp
+
+build-deepx: setup
+	docker compose -f vendor_containers/deepx/compose.yaml build deepx
 
 test:
 	docker compose run --rm --no-deps -v "$(PWD)/tests:/workspace/tests:ro" ui python -m unittest discover -s tests -v

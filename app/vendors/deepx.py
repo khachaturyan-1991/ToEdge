@@ -1,0 +1,93 @@
+"""DEEPX (dx-com / DXNN) vendor adapter."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from app.core.model_inputs import validate_single_input
+from app.vendors.base import VendorAdapter
+
+DEEPX_TARGET_NPUS: list[str] = [
+    "DX-M1",
+    "DX-M1M",
+    "DX-H1",
+]
+
+
+class DeepxAdapter(VendorAdapter):
+    """Adapter for the DEEPX ONNX -> .dxnn conversion container."""
+
+    @property
+    def name(self) -> str:
+        return "DEEPX DX-COM"
+
+    @property
+    def card_title(self) -> str:
+        return "DEEPX"
+
+    @property
+    def slug(self) -> str:
+        return "deepx"
+
+    @property
+    def description(self) -> str:
+        return "DX-COM / DXNN — INT8"
+
+    @property
+    def icon(self) -> str:
+        return "precision_manufacturing"
+
+    @property
+    def export_hint(self) -> str:
+        return "Compiles and quantizes an ONNX model into a DEEPX .dxnn NPU binary in the configured output directory."
+
+    @property
+    def config_fields(self) -> list[dict]:
+        return [
+            {
+                "key": "target.npu",
+                "label": "Target NPU",
+                "type": "select",
+                "options": list(DEEPX_TARGET_NPUS),
+                "default": DEEPX_TARGET_NPUS[0],
+                "help": "Target DEEPX NPU processor architecture (e.g. DX-M1).",
+                "section": "Target",
+                "icon": "memory",
+            },
+            self.calibration_folder_field(
+                "Select a folder containing .png, .jpg, or .jpeg calibration images for DX-COM INT8 quantization."
+            ),
+            {
+                "key": "calibration.method",
+                "label": "Calibration Method",
+                "type": "select",
+                "options": ["ema", "minmax"],
+                "default": "ema",
+                "help": "Quantization calibration algorithm ('ema' recommended for most vision models).",
+                "section": "Calibration",
+                "icon": "tune",
+            },
+            {
+                "key": "calibration.num_samples",
+                "label": "Calibration Samples",
+                "type": "number",
+                "default": 32,
+                "help": "Number of calibration images sampled during INT8 quantization.",
+                "section": "Calibration",
+                "icon": "tune",
+            },
+            *self.quantization_fields(),
+            *self.output_fields(
+                "Directory where compiled .dxnn and dx_config.json artifacts are written."
+            ),
+        ]
+
+    def docker_image(self) -> str:
+        return os.environ.get("DEEPX_IMAGE") or "deepx-local:1.0"
+
+    def docker_command(self, config_path: Path) -> list[str]:
+        return ["python3", "-m", "app.convert", "--config", str(config_path)]
+
+    def input_error(self, inputs: list[dict]) -> str | None:
+        return validate_single_input(inputs, vendor_label="DEEPX", require_4d_rgb=True)

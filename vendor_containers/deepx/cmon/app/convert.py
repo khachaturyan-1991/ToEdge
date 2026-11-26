@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""DEEPX (dx-com / DXNN) ONNX -> .dxnn conversion entrypoint."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import numpy as np
+import onnx
+from PIL import Image
+import yaml
+
+CMON_ROOT = (
+    Path("/workspace/cmon")
+    if Path("/workspace/cmon").is_dir()
+    else Path(__file__).resolve().parent.parent
+)
+CONTAINER_CMON_PREFIXES = (Path("/workspace/cmon"), Path("/cmon"))
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
+
+
+def resolve_path(value: str | Path) -> Path:
+    """Resolve relative or container-mounted (/workspace/cmon, /cmon) paths against CMON_ROOT."""
+    path = Path(value).expanduser()
+    if path.is_absolute():
+        for prefix in CONTAINER_CMON_PREFIXES:
+            try:
+                return CMON_ROOT / path.relative_to(prefix)
+            except ValueError:
+                continue
+        return path
+    return CMON_ROOT / path
+
+
+def load_yaml(config_path: str | Path) -> dict:
+    resolved = resolve_path(config_path)
+    if not resolved.is_file():
+        raise FileNotFoundError(f"Config file not found: {config_path}")
+    with resolved.open("r", encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
+def _extract_input_spec(cfg: dict, model_path: Path) -> tuple[str, list[int], int, int]:
+    """
+    Determine `(input_name, shape_4d_batch1, height, width)` from `cfg['model']['inputs']`
+    or by inspecting the ONNX graph directly.
+    """
+    inputs = (cfg.get("model") or {}).get("inputs") or []
+    name = ""
+    shape: list[int] = []
+    if inputs and isinstance(inputs[0], dict):
+        name = str(inputs[0].get("name") or "").strip()
+        raw_shape = inputs[0].get("shape")
+        if isinstance(raw_shape, list) and len(raw_shape) == 4 and all(isinstance(d, int) and d > 0 for d in raw_shape):
+            shape = [int(d) for d in raw_shape]
+
+    if not name or len(shape) != 4:
+        model = onnx.load(str(model_path), load_external_data=False)
+        initializer_names = {init.name for init in model.graph.initializer}
+        for inp in model.graph.input:
+            if inp.name in initializer_names:
+                continue
+            dims = [
+                int(d.dim_value)
+                for d in inp.type.tensor_type.shape.dim
+                if d.WhichOneof("value") == "dim_value" and d.dim_value > 0
+            ]
+            if len(dims) == 4:
+                name = inp.name
+                shape = dims
+                break
+
+    if not name or len(shape) != 4:
+        raise ValueError(
+            "DEEPX dx-com requires a single 4D static-shape input tensor (e.g. [1, 3, H, W])."
+        )
+
+    # dx-com requires batch size 1 during compilation
+    shape[0] = 1
+    if shape[1] in (1, 3):
+        height, width = int(shape[2]), int(shape[3])
+    elif shape[3] in (1, 3):
+        height, width = int(shape[1]), int(shape[2])
+    else:
+        height, width = int(shape[2]), int(shape[3])
+
+    return name, shape, height, width
+
+
+def _prepare_calibration_images(cal_dir: Path, out_dir: Path, height: int, width: int) -> tuple[Path, int]:
+    """
+    Return `(dataset_dir, image_count)` containing `.jpg`/`.png` files for dx-com's default_loader.
+    Uses `calibration/images/` if present, otherwise reconstructs `.png` files from `calibration/*.npy`.
+    """
+    images_dir = cal_dir / "images"
+    if images_dir.is_dir():
+        img_files = sorted(
+            p for p in images_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+        )
+        if img_files:
+            return images_dir, len(img_files)
+
+    if cal_dir.is_dir():
+        direct_imgs = sorted(
+            p for p in cal_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+        )
+        if direct_imgs:
+            return cal_dir, len(direct_imgs)
+
+    # Fallback: materialize PNGs from calibration/*.npy tensors if present
+    npy_files = sorted(cal_dir.glob("*.npy")) if cal_dir.is_dir() else []
+    if npy_files:
+        synth_dir = out_dir / ".dx_calib_images"
+        synth_dir.mkdir(parents=True, exist_ok=True)
+        written = 0
+        for npy_path in npy_files:
+            arr = np.load(str(npy_path))
+            if arr.ndim == 4 and arr.shape[0] >= 1:
+                samples = [arr[i] for i in range(arr.shape[0])]
+            elif arr.ndim == 3:
+                samples = [arr]
+            else:
+                continue
+            for sample in samples:
+                # Convert NCHW (3, H, W) -> HWC (H, W, 3)
+                if sample.ndim == 3 and sample.shape[0] in (1, 3) and sample.shape[2] not in (1, 3):
+                    sample = np.transpose(sample, (1, 2, 0))
+                if sample.dtype != np.uint8:
+                    max_val = float(np.max(sample)) if sample.size else 1.0
+                    scaled = sample * 255.0 if max_val <= 1.5 else sample
+                    uint8_img = np.clip(scaled, 0, 255).astype(np.uint8)
+                else:
+                    uint8_img = sample
+                if uint8_img.ndim == 3 and uint8_img.shape[2] == 1:
+                    uint8_img = np.repeat(uint8_img, 3, axis=2)
+                img = Image.fromarray(uint8_img)
+                if img.size != (width, height):
+                    img = img.resize((width, height), Image.Resampling.BILINEAR)
+                img.save(synth_dir / f"{written:05d}.png")
+                written += 1
+        if written > 0:
+            return synth_dir, written
+
+    raise FileNotFoundError(
+        f"No calibration images found in {images_dir} (or .npy tensors in {cal_dir}). "
+        "Upload a calibration image folder in the UI before exporting."
+    )
+
+
+def build_dxcom_config(
+    *,
+    input_name: str,
+    input_shape: list[int],
+    height: int,
+    width: int,
+    dataset_dir: Path,
+    calibration_method: str,
+    calibration_num: int,
+) -> dict:
+    """Build the JSON configuration dictionary consumed by `dxcom -c dx_config.json`."""
+    is_nchw = input_shape[1] in (1, 3) and input_shape[3] not in (1, 3)
+    preprocessings: list[dict] = [
+        {"resize": {"width": int(width), "height": int(height)}},
+        {"convertColor": {"form": "BGR2RGB"}},
+        {"div": {"x": 255.0}},
+    ]
+    if is_nchw:
+        preprocessings.append({"transpose": {"axis": [2, 0, 1]}})
+    preprocessings.append({"expandDim": {"axis": 0}})
+
+    return {
+        "inputs": {
+            input_name: [int(d) for d in input_shape],
+        },
+        "calibration_method": calibration_method,
+        "calibration_num": int(calibration_num),
+        "default_loader": {
+            "dataset_path": str(dataset_dir),
+            "file_extensions": ["jpg", "jpeg", "png", "JPG", "JPEG", "PNG"],
+            "preprocessings": preprocessings,
+        },
+    }
+
+
+def run_deepx_compile(cfg: dict) -> Path:
+    """Generate dx_config.json, invoke `dxcom`, and return the compiled `.dxnn` path."""
+    model_raw = str((cfg.get("model") or {}).get("path") or "").strip()
+    if not model_raw:
+        raise ValueError("Model path is required in config.yaml (model.path).")
+    model_path = resolve_path(model_raw)
+    if not model_path.is_file():
+        raise FileNotFoundError(f"Model not found: {model_path}")
+
+    target_cfg = cfg.get("target") or {}
+    target_npu = str(target_cfg.get("npu") or "DX-M1").strip() or "DX-M1"
+
+    cal_cfg = cfg.get("calibration") or {}
+    cal_dir = resolve_path(str(cal_cfg.get("directory") or "calibration/"))
+    cal_method = str(cal_cfg.get("method") or "ema").strip().lower()
+    if cal_method not in ("ema", "minmax"):
+        cal_method = "ema"
+    try:
+        requested_num = max(1, int(cal_cfg.get("num_samples") or 32))
+    except (TypeError, ValueError):
+        requested_num = 32
+
+    out_cfg = cfg.get("output") or {}
+    out_dir = resolve_path(str(out_cfg.get("directory") or "output/"))
+    out_name = str(out_cfg.get("name") or "model").strip() or "model"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    input_name, input_shape, height, width = _extract_input_spec(cfg, model_path)
+    dataset_dir, available_count = _prepare_calibration_images(cal_dir, out_dir, height, width)
+    cal_num = min(requested_num, available_count)
+
+    dx_config = build_dxcom_config(
+        input_name=input_name,
+        input_shape=input_shape,
+        height=height,
+        width=width,
+        dataset_dir=dataset_dir,
+        calibration_method=cal_method,
+        calibration_num=cal_num,
+    )
+    dx_config_path = out_dir / "dx_config.json"
+    dx_config_path.write_text(json.dumps(dx_config, indent=2), encoding="utf-8")
+
+    print(
+        f"DEEPX compile config written to {dx_config_path} "
+        f"(target_npu={target_npu}, input={input_name} {input_shape}, "
+        f"method={cal_method}, samples={cal_num}/{available_count})",
+        flush=True,
+    )
+
+    dxcom_bin = shutil.which("dxcom") or "/opt/deepx/venv-dx-compiler/bin/dxcom"
+    cmd = [
+        dxcom_bin,
+        "-m",
+        str(model_path),
+        "-c",
+        str(dx_config_path),
+        "-o",
+        str(out_dir),
+    ]
+    print(f"Running DEEPX compiler: {' '.join(cmd)}", flush=True)
+    proc = subprocess.run(cmd, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"dxcom exited with status {proc.returncode}")
+
+    target_dxnn = out_dir / f"{out_name}.dxnn"
+    stem_dxnn = out_dir / f"{model_path.stem}.dxnn"
+    if not target_dxnn.is_file():
+        if stem_dxnn.is_file():
+            shutil.move(str(stem_dxnn), str(target_dxnn))
+        else:
+            candidates = sorted(out_dir.glob("*.dxnn"), key=lambda p: p.stat().st_mtime, reverse=True)
+            if candidates:
+                shutil.move(str(candidates[0]), str(target_dxnn))
+
+    if not target_dxnn.is_file():
+        raise FileNotFoundError(f"DEEPX compiler completed, but {target_dxnn} was not found in {out_dir}.")
+
+    print(f"Compiled DEEPX NPU binary: {target_dxnn}", flush=True)
+    return target_dxnn
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="DEEPX (dx-com) ONNX -> .dxnn worker.")
+    parser.add_argument("--config", "-c", default="/workspace/cmon/config.yaml")
+    args = parser.parse_args()
+
+    cfg = load_yaml(args.config)
+    output = run_deepx_compile(cfg)
+    print(f"Output: {output}", flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr, flush=True)
+        sys.exit(1)

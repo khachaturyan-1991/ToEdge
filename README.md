@@ -8,6 +8,7 @@ Currently implemented NPU export backends:
 - **Qualcomm AI Hub (`qai-hub`)** (`qaihub-local:1.0`) — submits ONNX models to Qualcomm AI Hub for cloud compilation targeting Snapdragon devices and downloads **`.dlc` (`qnn_dlc`), `precompiled_qnn_onnx`, `.tflite`, or `.onnx`** artifacts.
 - **Hailo Dataflow Compiler (DFC)** (`hailo-local:<version>`) — translates, optimizes/quantizes (using an uploaded `.alls` model script, interactive **Optimization Level** and **Compression Level** sliders, and calibration dataset), and compiles an ONNX model into a **Hailo `.hef` binary** alongside `.parsed.har`, `.optimized.har`, and compiler logs.
 - **NXP eIQ / LiteRT** (`nxp-local:1.0`) — converts an ONNX model to a TensorFlow `SavedModel` (`onnx2tf`) and quantizes it into an **INT8 (`int8_full`) or FP16 `.tflite` model** for NXP i.MX NPUs.
+- **DEEPX DX-COM (`dxcom`)** (`deepx-local:1.0`) — quantizes and compiles an ONNX model into a **DEEPX `.dxnn` NPU binary** (targeting `DX-M1`, `DX-M1M`, or `DX-H1`).
 
 ## Capabilities
 
@@ -18,6 +19,7 @@ Currently implemented NPU export backends:
   - **Qualcomm AI Hub**: Builds `qaihub-local:1.0` (`qai-hub`) and configures your masked **AI Hub API Token** inside the persistent `~/.qai_hub` Docker volume (`qaihub_config`) without writing raw tokens to `.env` or `config.yaml`.
   - **Hailo**: Accepts an in-browser `.whl` upload (`hailo_dataflow_compiler-*.whl` saved into `vendor_containers/hailo/`) and builds `hailo-local:<version>`.
   - **NXP**: One-click build for `nxp-local:1.0` (`onnx2tf` + TensorFlow / LiteRT).
+  - **DEEPX**: One-click build for `deepx-local:1.0` (`dx-com` / `dxcom`).
 - **Compact ONNX Upload & Tensor Inspection**:
   - Upload a self-contained `.onnx` model via **Choose ONNX model** / **Replace model** and automatically extract every runtime input's name, shape, and data type.
   - Reject dynamic, undefined, zero, or negative input dimensions without replacing them with `1`.
@@ -119,6 +121,7 @@ Active configurations live at:
 - Qualcomm AI Hub: `vendor_containers/qaihub/cmon/config.yaml` (template: [config_templates/qaihub.yaml](config_templates/qaihub.yaml))
 - Hailo: `vendor_containers/hailo/cmon/config.yaml` (template: [config_templates/hailo.yaml](config_templates/hailo.yaml))
 - NXP: `vendor_containers/nxp/cmon/config.yaml` (template: [config_templates/nxp.yaml](config_templates/nxp.yaml))
+- DEEPX: `vendor_containers/deepx/cmon/config.yaml` (template: [config_templates/deepx.yaml](config_templates/deepx.yaml))
 
 ## Repository layout
 
@@ -145,13 +148,15 @@ app/
     ├── qualcomm.py                 # QualcommAdapter (QAIRT / QNN)
     ├── qaihub.py                   # QaiHubAdapter (Qualcomm AI Hub cloud compile & profile)
     ├── hailo.py                    # HailoAdapter (Hailo DFC + .alls flavor parser)
-    └── nxp.py                      # NxpAdapter (NXP eIQ / LiteRT)
-config_templates/                   # Default YAML templates (qualcomm.yaml, qaihub.yaml, hailo.yaml, nxp.yaml)
+    ├── nxp.py                      # NxpAdapter (NXP eIQ / LiteRT)
+    └── deepx.py                    # DeepxAdapter (DEEPX DX-COM / DXNN)
+config_templates/                   # Default YAML templates (qualcomm.yaml, qaihub.yaml, hailo.yaml, nxp.yaml, deepx.yaml)
 vendor_containers/
 ├── qualcomm/                       # QAIRT Dockerfile, entrypoint, and cmon/app/convert.py
 ├── qaihub/                         # Qualcomm AI Hub Dockerfile, persistent ~/.qai_hub volume, and cmon/app/convert.py
 ├── hailo/                          # Hailo DFC Dockerfile and cmon/app/convert.py
 ├── nxp/                            # NXP onnx2tf/LiteRT Dockerfile and cmon/app/convert.py
+├── deepx/                          # DEEPX dx-com Dockerfile and cmon/app/convert.py
 └── onnx/                           # ONNX profiler & onnxsim Dockerfile and cmon/app/profiler.py
 DESIGN.md                           # Modern Dark Tactile design system specification
 GEMINI.md                           # Project UI & design system rules

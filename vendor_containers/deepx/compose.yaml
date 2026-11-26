@@ -1,0 +1,16 @@
+services:
+  deepx:
+    build: .
+    platform: ${TARGET_PLATFORM:-linux/amd64}
+    image: ${DEEPX_IMAGE:-deepx-local:1.0}
+    container_name: deepx-dev
+    working_dir: /workspace/cmon
+    environment:
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./cmon:/workspace/cmon
+    restart: unless-stopped
+    init: true
+    stdin_open: true
+    tty: true
+    command: ["sleep", "infinity"]

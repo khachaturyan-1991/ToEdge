@@ -284,6 +284,13 @@ def summarize_settings(vendor_slug: str, config: dict) -> str:
             parts.append(str(target_cfg["device"]))
         if target_cfg.get("runtime"):
             parts.append(str(target_cfg["runtime"]))
+    elif vendor_slug == "deepx":
+        target_cfg = config.get("target", {}) or {}
+        cal_cfg = config.get("calibration", {}) or {}
+        if target_cfg.get("npu"):
+            parts.append(str(target_cfg["npu"]))
+        if cal_cfg.get("method"):
+            parts.append(str(cal_cfg["method"]).upper())
     return " · ".join(parts) if parts else "Default"
 
 
@@ -306,6 +313,9 @@ def discover_artifacts(vendor_slug: str, cmon_dir: Path, config: dict) -> tuple[
     elif vendor_slug == "nxp":
         primary_candidates = [out_dir / f"{out_name}.tflite"]
         companion_candidates = []
+    elif vendor_slug == "deepx":
+        primary_candidates = [out_dir / f"{out_name}.dxnn"]
+        companion_candidates = [out_dir / "dx_config.json"]
     elif vendor_slug == "qualcomm":
         primary_candidates = [
             out_dir / f"{out_name}.cpp",
@@ -347,6 +357,8 @@ def discover_artifacts(vendor_slug: str, cmon_dir: Path, config: dict) -> tuple[
         artifact_name = f"{out_name}.hef"
     elif vendor_slug == "nxp":
         artifact_name = f"{out_name}.tflite"
+    elif vendor_slug == "deepx":
+        artifact_name = f"{out_name}.dxnn"
     elif vendor_slug == "qualcomm":
         artifact_name = f"{out_name}.cpp"
     else:

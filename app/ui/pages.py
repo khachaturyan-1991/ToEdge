@@ -43,6 +43,7 @@ from app.ui.components import (
     render_header,
     render_vendor_grid,
 )
+from app.vendors.deepx import DeepxAdapter
 from app.vendors.hailo import HailoAdapter
 from app.vendors.nxp import NxpAdapter
 from app.vendors.qaihub import QAIHUB_TOKEN_VOLUME, QaiHubAdapter
@@ -76,6 +77,13 @@ VENDORS: dict[str, dict] = {
         "desc": "eIQ / LiteRT — INT8, FP16",
         "icon": "settings_input_component",
         "adapter": NxpAdapter(),
+        "enabled": True,
+    },
+    "deepx": {
+        "name": "DEEPX",
+        "desc": "DX-COM / DXNN — INT8",
+        "icon": "precision_manufacturing",
+        "adapter": DeepxAdapter(),
         "enabled": True,
     },
 }
@@ -337,6 +345,11 @@ def install_sdks_page():
                 elif slug == "nxp":
                     ui.label(
                         "Installs TensorFlow, LiteRT, and onnx2tf inside an isolated Ubuntu container for ONNX → SavedModel → INT8/FP16 .tflite quantization."
+                    ).classes("config-field-help q-mb-md")
+
+                elif slug == "deepx":
+                    ui.label(
+                        "Installs DEEPX Model Compiler (dx-com / dxcom) inside an isolated Ubuntu linux/amd64 container for ONNX → INT8 .dxnn NPU compilation."
                     ).classes("config-field-help q-mb-md")
 
                 elif slug == "qaihub":
@@ -899,7 +912,7 @@ def build_history_download_response(run_id: str, db_path: Path | str | None = No
         raise HTTPException(status_code=404, detail="Compiled artifact file(s) no longer exist on disk.")
 
     vendor_slug = rec.get("vendor_slug", "")
-    if vendor_slug in ("hailo", "nxp") or len(existing_files) == 1:
+    if vendor_slug in ("hailo", "nxp", "deepx") or len(existing_files) == 1:
         primary = existing_files[0]
         return FileResponse(
             path=str(primary),
@@ -953,8 +966,10 @@ def history_page():
                             options={
                                 "all": "All Vendors",
                                 "qualcomm": "Qualcomm",
+                                "qaihub": "Qualcomm AI Hub",
                                 "hailo": "Hailo",
                                 "nxp": "NXP",
+                                "deepx": "DEEPX",
                             },
                             value="all",
                         )

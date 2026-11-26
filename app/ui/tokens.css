@@ -44,6 +44,7 @@
     --qualcomm:               #5b7cfa;
     --hailo:                  #00B4D8;
     --nxp:                    #FFA500;
+    --deepx:                  #10b981;
 
     /* ── Depth & Volume (Multi-layered shadows + inner highlights) ── */
     --highlight-inner:        inset 0 1px 0 rgba(255, 255, 255, 0.06);
