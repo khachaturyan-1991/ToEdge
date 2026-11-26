@@ -86,11 +86,19 @@ def render_vendor_grid(vendors: dict[str, dict]) -> None:
                     card.style("cursor:pointer;")
 
 
-def render_config_form(adapter, config: dict, autosave_fn, ui_mod=ui, run_mod=ng_run) -> None:
-    """Build sectioned configuration controls from adapter.config_fields."""
+def render_config_form(
+    adapter,
+    config: dict,
+    autosave_fn,
+    ui_mod=ui,
+    run_mod=ng_run,
+) -> dict[str, Callable[[list, object], None]]:
+    """Build sectioned configuration controls from adapter.config_fields and return select option updaters."""
     current_section = None
     section_container = None
     slider_updaters: dict[str, Callable[[int], None]] = {}
+    select_updaters: dict[str, Callable[[list, object], None]] = {}
+    active_docker_ver = str(config.get("docker_version") or "").strip() or None
     for field in adapter.config_fields:
         section = field.get("section", "General")
         if section != current_section:
@@ -129,7 +137,22 @@ def render_config_form(adapter, config: dict, autosave_fn, ui_mod=ui, run_mod=ng
                 elif ftype == "number":
                     control = ui_mod.number(value=current_value or 0)
                 elif ftype == "select":
-                    control = ui_mod.select(options=field.get("options", []), value=current_value)
+                    options_fn = field.get("options_for_version")
+                    if callable(options_fn):
+                        options = list(options_fn(active_docker_ver))
+                    else:
+                        options = list(field.get("options", []))
+                    if options and current_value not in options:
+                        current_value = options[0]
+                        set_nested(config, key, current_value)
+                    control = ui_mod.select(options=options, value=current_value)
+
+                    def _update_select(new_opts: list, new_val: object, ctrl=control):
+                        ctrl.options = list(new_opts)
+                        ctrl.value = new_val
+                        ctrl.update()
+
+                    select_updaters[key] = _update_select
                 elif ftype == "slider":
                     _render_slider_field(
                         key,
@@ -167,6 +190,7 @@ def render_config_form(adapter, config: dict, autosave_fn, ui_mod=ui, run_mod=ng
 
     if current_section is not None and section_container is not None:
         section_container.__exit__(None, None, None)
+    return select_updaters
 
 
 def _render_slider_field(

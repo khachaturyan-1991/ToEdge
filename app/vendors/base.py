@@ -11,6 +11,7 @@ from app.core.calibration_pipeline import (
     generate_calibration_dataset,
     resolve_target_hw_and_dtype,
 )
+from app.core.config import get_nested, set_nested
 from app.core.model_inputs import config_with_inputs
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -204,6 +205,28 @@ class VendorAdapter(ABC):
             if selected:
                 return self.image_for_version(selected)
         return self.docker_image()
+
+    def on_docker_version_change(self, config: dict, version: str | None) -> dict[str, tuple[list, object]]:
+        """
+        Reconcile version-dependent fields when the selected SDK/container version changes.
+
+        Returns `{field_key: (allowed_options, selected_value)}` for any field in
+        `config_fields` that defines an `options_for_version` callable.
+        """
+        updates: dict[str, tuple[list, object]] = {}
+        for field in self.config_fields:
+            options_fn = field.get("options_for_version")
+            if not callable(options_fn):
+                continue
+            key = field["key"]
+            allowed = list(options_fn(version))
+            if not allowed:
+                continue
+            current = get_nested(config, key)
+            chosen = current if current in allowed else allowed[0]
+            set_nested(config, key, chosen)
+            updates[key] = (allowed, chosen)
+        return updates
 
     def docker_volumes(self, job_dir: Path) -> dict:
         """Return volume mounts for the conversion container."""

@@ -25,6 +25,32 @@ COMPRESSION_LEVEL_LABELS: dict[int, str] = {
     5: "5: 100% 4-bit",
 }
 
+HAILO_CHIPS_DFC_3: list[str] = ["hailo8", "hailo8l", "hailo8r"]
+HAILO_CHIPS_DFC_5: list[str] = ["hailo10h", "hailo15h", "hailo15l"]
+
+
+def supported_hailo_chips(sdk_version: str | None = None) -> list[str]:
+    """
+    Return compatible Hailo target chip architectures (`hardware.hw_arch`) for a given Hailo DFC version.
+
+    - DFC 3.x -> Hailo-8 family: ['hailo8', 'hailo8l', 'hailo8r']
+    - DFC 5.x (default) -> Hailo-10 / Hailo-15 family: ['hailo10h', 'hailo15h', 'hailo15l']
+    """
+    raw = str(sdk_version or "").strip()
+    if ":" in raw:
+        raw = raw.split(":", 1)[1].strip()
+    raw = raw.lstrip("vV")
+    match = re.match(r"^(\d+)", raw)
+    if match:
+        major = int(match.group(1))
+        if major == 3:
+            return list(HAILO_CHIPS_DFC_3)
+        if major == 4:
+            return ["hailo15h", "hailo15l", *HAILO_CHIPS_DFC_3]
+        if major >= 5:
+            return list(HAILO_CHIPS_DFC_5)
+    return list(HAILO_CHIPS_DFC_5)
+
 
 def parse_alls_flavor(alls_path: Path) -> dict[str, int]:
     """Extract optimization_level (0..4) and compression_level (0..5) from model_optimization_flavor(...) in a .alls file."""
@@ -92,6 +118,17 @@ class HailoAdapter(VendorAdapter):
     @property
     def config_fields(self) -> list[dict]:
         return [
+            {
+                "key": "hardware.hw_arch",
+                "label": "Target Chip Architecture",
+                "type": "select",
+                "options": list(HAILO_CHIPS_DFC_5),
+                "default": HAILO_CHIPS_DFC_5[0],
+                "options_for_version": supported_hailo_chips,
+                "help": "Target Hailo NPU architecture compatible with the selected Hailo DFC container version.",
+                "section": "Hardware",
+                "icon": "memory",
+            },
             self.calibration_folder_field(
                 "Select a folder containing .png, .jpg, or .jpeg calibration images to compress into calibration/data.npy."
             ),

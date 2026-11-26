@@ -376,10 +376,14 @@ def vendor_config_page(slug: str):
 
         if saved_docker_ver != active_docker_ver and installed_versions:
             config["docker_version"] = active_docker_ver
-            try:
-                save_config(config, config_path)
-            except OSError:
-                pass
+        else:
+            config.setdefault("docker_version", active_docker_ver)
+        if hasattr(adapter, "on_docker_version_change"):
+            adapter.on_docker_version_change(config, active_docker_ver)
+        try:
+            save_config(config, config_path)
+        except OSError:
+            pass
 
         image_warning = check_vendor_image(adapter.image_for_version(active_docker_ver))
         if image_warning:
@@ -539,6 +543,8 @@ def vendor_config_page(slug: str):
                 uploader.enable()
                 model_pick_btn.enable()
 
+        select_updaters: dict = {}
+
         with ui.element("div").classes("config-section"):
             ui.html(
                 '<div class="config-section-title"><span class="material-icons">deployed_code</span>SDK Environment</div>'
@@ -562,6 +568,12 @@ def vendor_config_page(slug: str):
                         version_help_lbl.set_text(
                             f"Active conversion image: {adapter.image_for_version(chosen)}"
                         )
+                        if hasattr(adapter, "on_docker_version_change"):
+                            dep_updates = adapter.on_docker_version_change(config, chosen)
+                            for dep_key, (allowed_opts, selected_val) in dep_updates.items():
+                                _autosave(dep_key, selected_val)
+                                if dep_key in select_updaters:
+                                    select_updaters[dep_key](allowed_opts, selected_val)
 
                     version_select.on("update:model-value", _on_version_change)
 
@@ -676,7 +688,9 @@ def vendor_config_page(slug: str):
             label_ref.classes(replace="save-indicator saved")
             update_export_state()
 
-        render_config_form(adapter, config, _autosave, ui_mod=ui, run_mod=run)
+        select_updaters.update(
+            render_config_form(adapter, config, _autosave, ui_mod=ui, run_mod=run) or {}
+        )
 
         with ui.element("div").classes("sticky-export-bar"):
             with ui.row().classes("items-center justify-between w-full gap-3"):
