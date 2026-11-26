@@ -12,6 +12,9 @@ vendor_containers/nxp/cmon/calibration/
 vendor_containers/nxp/cmon/output/
 vendor_containers/onnx/cmon/models/
 vendor_containers/onnx/cmon/output/
+vendor_containers/qaihub/cmon/models/
+vendor_containers/qaihub/cmon/calibration/
+vendor_containers/qaihub/cmon/output/
 __pycache__/
 *.pyc
 *.pyo

@@ -1,0 +1,21 @@
+services:
+  qaihub:
+    build: .
+    platform: ${TARGET_PLATFORM:-linux/amd64}
+    image: ${QAIHUB_IMAGE:-qaihub-local:1.0}
+    container_name: qaihub-dev
+    working_dir: /workspace/cmon
+    environment:
+      - PYTHONUNBUFFERED=1
+      - QAI_HUB_API_TOKEN=${QAI_HUB_API_TOKEN:-}
+    volumes:
+      - ./cmon:/workspace/cmon
+      - qaihub_config:/root/.qai_hub
+    restart: unless-stopped
+    init: true
+    stdin_open: true
+    tty: true
+    command: ["sleep", "infinity"]
+
+volumes:
+  qaihub_config:
