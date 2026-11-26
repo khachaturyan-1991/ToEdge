@@ -19,6 +19,7 @@ from app.core.docker_runner import (
     check_docker_daemon,
     check_vendor_image,
     list_installed_vendor_versions,
+    remove_vendor_images,
 )
 from app.core.history_db import (
     delete_conversions,
@@ -414,6 +415,9 @@ def install_sdks_page():
                         ).props("outline color=positive")
                         open_btn.set_visibility(is_ready)
 
+                        remove_btn = ui.button("Remove", icon="delete").props("outline color=negative")
+                        remove_btn.set_visibility(is_ready)
+
                         install_btn = ui.button(
                             "Install / Build Version" if is_ready else "Install",
                             icon="build",
@@ -426,6 +430,119 @@ def install_sdks_page():
                 with ui.expansion("Build log", icon="terminal").classes("w-full q-mt-sm"):
                     log_widgets[slug] = ui.textarea().props("readonly outlined").classes("w-full")
 
+                with ui.dialog() as remove_dialog, ui.element("div").classes("tactile-card history-confirm-dialog"):
+                    remove_title = ui.label(f"Remove {info['name']} SDK?").style(
+                        "font-size:1.05rem; font-weight:600; color:var(--text-primary); margin-bottom:8px;"
+                    )
+                    remove_desc = ui.label(
+                        "This will delete the selected local Docker image(s) for this vendor to free disk space."
+                    ).classes("config-field-help q-mb-sm")
+                    remove_ver_select = (
+                        ui.select(options={"all": "All installed versions"}, value="all")
+                        .props("outlined dense")
+                        .classes("w-full q-mb-md")
+                    )
+                    with ui.row().classes("items-center justify-end w-full gap-3"):
+                        ui.button("Cancel", on_click=remove_dialog.close).props("outline color=primary")
+                        confirm_remove_btn = ui.button("Remove SDK", icon="delete").props("color=negative")
+
+                async def open_remove_dialog(
+                    vname=info["name"],
+                    repo=image_repo,
+                    default_tag=image_tag,
+                    dlg=remove_dialog,
+                    rtitle=remove_title,
+                    rdesc=remove_desc,
+                    rsel=remove_ver_select,
+                ):
+                    vers = list_installed_vendor_versions(repo)
+                    if len(vers) > 1:
+                        opts = {"all": f"All installed versions ({len(vers)})"}
+                        for v in vers:
+                            opts[v] = f"{repo}:{v}"
+                        rsel.options = opts
+                        rsel.value = "all"
+                        rsel.update()
+                        rsel.set_visibility(True)
+                        rdesc.set_text(
+                            "Choose a specific version or remove all installed Docker images for this vendor."
+                        )
+                    elif len(vers) == 1:
+                        rsel.options = {vers[0]: f"{repo}:{vers[0]}"}
+                        rsel.value = vers[0]
+                        rsel.update()
+                        rsel.set_visibility(False)
+                        rdesc.set_text(f"This will remove Docker image {repo}:{vers[0]} from your machine.")
+                    else:
+                        rsel.options = {"all": default_tag}
+                        rsel.value = "all"
+                        rsel.update()
+                        rsel.set_visibility(False)
+                        rdesc.set_text(f"This will remove Docker image {default_tag} from your machine.")
+                    rtitle.set_text(f"Remove {vname} SDK?")
+                    dlg.open()
+
+                async def execute_remove_sdk(
+                    repo=image_repo,
+                    default_tag=image_tag,
+                    pill=status_pill,
+                    inst_lbl=installed_summary_lbl,
+                    bstatus=build_status,
+                    ibtn=install_btn,
+                    obtn=open_btn,
+                    rbtn=remove_btn,
+                    qsave_btn=qaihub_save_btn,
+                    dlg=remove_dialog,
+                    rsel=remove_ver_select,
+                    crbtn=confirm_remove_btn,
+                ):
+                    chosen_ver = str(rsel.value or "all").strip()
+                    crbtn.disable()
+                    rbtn.disable()
+                    ibtn.disable()
+                    bstatus.set_text("Removing SDK image(s)…")
+                    bstatus.classes(replace="text-sm")
+                    try:
+                        removed = await run.io_bound(
+                            remove_vendor_images,
+                            default_tag if chosen_ver == "all" else repo,
+                            None if chosen_ver == "all" else chosen_ver,
+                        )
+                        dlg.close()
+                        updated_vers = list_installed_vendor_versions(repo)
+                        still_ready = bool(updated_vers) or (check_vendor_image(default_tag) is None)
+                        pill.set_text(_format_ready_pill(repo, updated_vers, default_tag, still_ready))
+                        pill.classes(replace="save-indicator saved" if still_ready else "save-indicator missing")
+                        if updated_vers:
+                            inst_lbl.set_text(
+                                f"Installed versions: {', '.join(f'{repo}:{v}' for v in updated_vers)}"
+                            )
+                        else:
+                            inst_lbl.set_text("Installed versions: none")
+                        obtn.set_visibility(still_ready)
+                        rbtn.set_visibility(still_ready)
+                        ibtn.set_text("Install / Build Version" if still_ready else "Install")
+                        if qsave_btn is not None:
+                            qsave_btn.set_enabled(still_ready)
+                        if removed:
+                            bstatus.set_text(f"Removed {', '.join(removed)}")
+                            bstatus.classes(replace="text-sm text-positive")
+                        else:
+                            bstatus.set_text("No matching SDK images found")
+                            bstatus.classes(replace="text-sm")
+                    except Exception as exc:
+                        dlg.close()
+                        bstatus.set_text(f"Remove failed: {exc}")
+                        bstatus.classes(replace="text-sm text-negative")
+                    finally:
+                        crbtn.enable()
+                        rbtn.enable()
+                        if not ((slug == "qualcomm" and not qualcomm_zip_state["name"]) or (slug == "hailo" and not hailo_whl_state["name"])):
+                            ibtn.enable()
+
+                remove_btn.on_click(open_remove_dialog)
+                confirm_remove_btn.on_click(execute_remove_sdk)
+
                 async def run_sdk_build(
                     s=slug,
                     adp=adapter,
@@ -437,6 +554,7 @@ def install_sdks_page():
                     bstatus=build_status,
                     ibtn=install_btn,
                     obtn=open_btn,
+                    rbtn=remove_btn,
                     qstate=qualcomm_zip_state,
                     hstate=hailo_whl_state,
                     qtok=qaihub_token_input,
@@ -506,6 +624,7 @@ def install_sdks_page():
                                 inst_lbl.set_text(f"Installed versions: {target_tag}")
                             ibtn.set_text("Install / Build Version")
                             obtn.set_visibility(True)
+                            rbtn.set_visibility(True)
                         else:
                             bstatus.set_text(job.error or "Failed")
                             bstatus.classes(replace="text-sm text-negative")

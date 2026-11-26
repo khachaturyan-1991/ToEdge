@@ -285,3 +285,54 @@ def check_vendor_image(image: str, client_factory=docker.from_env) -> str | None
                 client.close()
             except Exception:
                 pass
+
+
+def remove_vendor_images(
+    image_or_repo: str,
+    version: str | None = None,
+    client_factory=docker.from_env,
+) -> list[str]:
+    """
+    Remove locally installed Docker image(s) for a vendor repository.
+
+    If `version` is None or 'all', all `<repo>:<tag>` images for that vendor are removed.
+    Otherwise only `<repo>:<version>` is removed. Returns the list of removed tags.
+    """
+    repo, default_ver = parse_image_repo_and_version(image_or_repo)
+    if not repo:
+        raise ValueError("Invalid vendor image repository.")
+
+    target_ver = str(version or "").strip()
+    remove_all = not target_ver or target_ver.lower() == "all"
+
+    client = None
+    removed: list[str] = []
+    try:
+        client = client_factory()
+        if not remove_all:
+            tags_to_remove = [f"{repo}:{target_ver}"]
+        else:
+            prefix = f"{repo}:"
+            found: list[str] = []
+            for img in client.images.list():
+                for tag in getattr(img, "tags", None) or []:
+                    if isinstance(tag, str) and tag.startswith(prefix) and not tag.endswith(":<none>"):
+                        if tag not in found:
+                            found.append(tag)
+            tags_to_remove = found or [f"{repo}:{default_ver}"]
+
+        for tag in tags_to_remove:
+            try:
+                client.images.remove(image=tag, force=True)
+                removed.append(tag)
+            except docker.errors.ImageNotFound:
+                continue
+        return removed
+    except Exception as exc:
+        raise RuntimeError(format_docker_error(exc)) from exc
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
