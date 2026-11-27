@@ -169,25 +169,38 @@ def configure_qaihub_token(
             client = client_factory()
             client.images.get(image)
             platform = os.environ.get("TARGET_PLATFORM") or "linux/amd64"
-            script = (
-                "python -c 'import configparser, os, pathlib, subprocess, sys; "
-                "tok = os.environ[\"QAI_HUB_API_TOKEN\"].strip(); "
-                "ini = pathlib.Path.home() / \".qai_hub\" / \"client.ini\"; "
-                "ini.parent.mkdir(parents=True, exist_ok=True); "
-                "res = subprocess.run([\"qai-hub\", \"configure\", \"--api_token\", tok], capture_output=True, text=True); "
-                "if res.returncode != 0: "
-                "    err = ((res.stderr or res.stdout or \"qai-hub configure failed\").replace(tok, \"***REDACTED***\")).strip(); "
-                "    sys.stderr.write(err + \"\\n\"); "
-                "    sys.exit(res.returncode); "
-                "cp = configparser.ConfigParser(); "
-                "cp.read(ini, encoding=\"utf-8\") if ini.is_file() else None; "
-                "actual = cp.get(\"api\", \"api_token\", fallback=\"\").strip() if cp.has_section(\"api\") else \"\"; "
-                "if actual != tok: "
-                "    sys.stderr.write(\"qai-hub configure exited 0 but did not update client.ini api_token.\\n\"); "
-                "    sys.exit(2); "
-                "ini.chmod(0o600); "
-                "sys.exit(0)'"
-            )
+            script = """python - <<'PY'
+import configparser
+import os
+import pathlib
+import subprocess
+import sys
+
+tok = os.environ["QAI_HUB_API_TOKEN"].strip()
+ini = pathlib.Path.home() / ".qai_hub" / "client.ini"
+ini.parent.mkdir(parents=True, exist_ok=True)
+res = subprocess.run(
+    ["qai-hub", "configure", "--api_token", tok],
+    capture_output=True,
+    text=True,
+)
+if res.returncode != 0:
+    raw_err = res.stderr or res.stdout or "qai-hub configure failed"
+    safe_err = raw_err.replace(tok, "***REDACTED***").strip()
+    sys.stderr.write(safe_err + "\\n")
+    sys.exit(res.returncode)
+
+cp = configparser.ConfigParser()
+if ini.is_file():
+    cp.read(ini, encoding="utf-8")
+actual = cp.get("api", "api_token", fallback="").strip() if cp.has_section("api") else ""
+if actual != tok:
+    sys.stderr.write("qai-hub configure exited 0 but did not update client.ini api_token.\\n")
+    sys.exit(2)
+
+ini.chmod(0o600)
+sys.exit(0)
+PY"""
             client.containers.run(
                 image,
                 command=["bash", "-lc", script],

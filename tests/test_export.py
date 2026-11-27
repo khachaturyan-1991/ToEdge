@@ -771,13 +771,17 @@ class ExportTests(unittest.TestCase):
         vol_spec = (qai_compose.get('volumes') or {}).get(QAIHUB_TOKEN_VOLUME) or {}
         self.assertEqual(vol_spec.get('name'), QAIHUB_TOKEN_VOLUME)
 
-        # Verify configure_qaihub_token script checks returncode and verifies client.ini api_token update
+        # Verify configure_qaihub_token script checks returncode, verifies client.ini api_token update, and compiles cleanly with ast.parse
+        import ast
         fake_client = Mock()
         configure_qaihub_token('super-secret-token-123', client_factory=lambda: fake_client)
         cmd_script = fake_client.containers.run.call_args.kwargs['command'][-1]
+        self.assertIn("python - <<'PY'", cmd_script)
         self.assertIn('res.returncode != 0', cmd_script)
         self.assertIn('actual != tok', cmd_script)
         self.assertNotIn('if not ini.is_file()', cmd_script)
+        py_body = cmd_script.split("python - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+        ast.parse(py_body)
 
         # Verify any raised exception redacts the raw API token
         failing_client = Mock()
