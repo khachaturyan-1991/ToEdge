@@ -143,7 +143,7 @@ class DockerRunner:
         raise ValueError(f'No host bind mount found for {path}')
 
     def run_container(self, image, command=None, volumes=None, environment=None,
-                      working_dir=None, name=None, mem_limit=None) -> str:
+                      working_dir=None, name=None, mem_limit=None, labels=None) -> str:
         # Require an explicitly installed image; never download during an export.
         try:
             self.client.images.get(image)
@@ -181,6 +181,8 @@ class DockerRunner:
             init=True,
             platform=os.environ.get('TARGET_PLATFORM') or 'linux/amd64',
         )
+        if labels:
+            run_kwargs['labels'] = dict(labels)
         if effective_mem_limit:
             run_kwargs['mem_limit'] = effective_mem_limit
         container = self.client.containers.run(image, command, **run_kwargs)
@@ -189,8 +191,36 @@ class DockerRunner:
     def stream_logs(self, container_id):
         yield from self.client.containers.get(container_id).logs(stream=True, follow=True)
 
-    def wait(self, container_id) -> int:
-        return self.client.containers.get(container_id).wait()['StatusCode']
+    def wait(self, container_id, timeout: float | None = None) -> int:
+        container = self.client.containers.get(container_id)
+        if timeout is not None:
+            try:
+                return container.wait(timeout=timeout)['StatusCode']
+            except TypeError:
+                return container.wait()['StatusCode']
+        return container.wait()['StatusCode']
+
+    def stop(self, container_id, timeout: int = 3):
+        container = self.client.containers.get(container_id)
+        if hasattr(container, "stop"):
+            container.stop(timeout=timeout)
+
+    def container_status(self, container_id) -> tuple[str | None, int | None]:
+        """Return `(status, exit_code)` for `container_id`, or `('not_found', None)` if absent."""
+        try:
+            container = self.client.containers.get(container_id)
+            if hasattr(container, "reload"):
+                try:
+                    container.reload()
+                except Exception:
+                    pass
+            status = getattr(container, "status", None)
+            attrs = getattr(container, "attrs", None) or {}
+            state = attrs.get("State") if isinstance(attrs, dict) else None
+            exit_code = state.get("ExitCode") if isinstance(state, dict) else None
+            return status, exit_code
+        except docker.errors.NotFound:
+            return "not_found", None
 
     def remove(self, container_id):
         self.client.containers.get(container_id).remove()

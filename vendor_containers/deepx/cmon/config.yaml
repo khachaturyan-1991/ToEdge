@@ -1,5 +1,5 @@
 model:
-  path: models/57f5c2217ba8498dacdfb127280edcb1/yolov8n.onnx
+  path: models/af0a6668573349f4bd1a7bac4bef4078/yolov8n.onnx
   inputs:
   - name: images
     shape:
@@ -12,7 +12,7 @@ target:
   npu: DX-M1
 calibration:
   directory: calibration/
-  method: ema
+  method: minmax
   num_samples: 32
   input_shape:
   - 1

@@ -6,6 +6,7 @@ Run with:  python -m app.main
 
 from __future__ import annotations
 
+import atexit
 import base64
 import binascii
 import os
@@ -16,6 +17,7 @@ from fastapi import Request
 from fastapi.responses import PlainTextResponse
 from nicegui import app, ui
 
+from app.core.converter import reconcile_all_active_runs, shutdown_active_jobs
 # Import pages (side-effect: registers routes via @ui.page decorators)
 from app.ui import pages  # noqa: F401
 
@@ -111,6 +113,11 @@ async def enforce_optional_auth(request: Request, call_next):
 
 def main():
     listen_host, port, _ = resolve_runtime_bind_config()
+    atexit.register(shutdown_active_jobs)
+    if hasattr(app, "on_startup"):
+        app.on_startup(reconcile_all_active_runs)
+    if hasattr(app, "on_shutdown"):
+        app.on_shutdown(shutdown_active_jobs)
     ui.run(
         title="ToEdge — Model Converter",
         host=listen_host,

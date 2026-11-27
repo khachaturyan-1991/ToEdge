@@ -14,7 +14,12 @@ from nicegui import app, ui, run
 
 from app.core.calibration_pipeline import ALLOWED_IMAGE_EXTS
 from app.core.config import get_nested, load_config, save_config, set_nested
-from app.core.converter import ConversionJob, get_export_lock
+from app.core.converter import (
+    ConversionJob,
+    cancel_active_workspace_run,
+    get_export_lock,
+    read_active_run_state,
+)
 from app.core.docker_runner import (
     check_docker_daemon,
     check_vendor_image,
@@ -740,13 +745,18 @@ def vendor_config_page(slug: str):
         def _is_export_active() -> bool:
             return (export_job is not None and export_job.status == "running") or get_export_lock(slug).locked()
 
+        def _has_unreconciled_run() -> bool:
+            return read_active_run_state(adapter.cmon_dir) is not None
+
         def update_export_state(preserve_terminal_status: bool = False):
             if _is_export_active():
                 export_button.props("color=negative")
                 export_button.set_enabled(False)
+                cancel_button.set_visibility(True)
                 export_status.set_text("Exporting…")
                 return
 
+            cancel_button.set_visibility(_has_unreconciled_run())
             preflight_err = get_preflight_error()
             ready = preflight_err is None
             export_button.props(f'color={"positive" if ready else "negative"}')
@@ -1037,6 +1047,16 @@ def vendor_config_page(slug: str):
                 uploader.enable()
                 model_pick_btn.enable()
 
+        async def cancel_export():
+            nonlocal terminal_export_message
+            if export_job is not None and export_job.status in ("running", "unknown"):
+                await run.io_bound(export_job.cancel)
+            else:
+                await run.io_bound(cancel_active_workspace_run, adapter.cmon_dir)
+            terminal_export_message = "Export cancelled by user."
+            export_status.set_text(terminal_export_message)
+            update_export_state(preserve_terminal_status=True)
+
         def _autosave(key: str, value, label_ref=save_label):
             if isinstance(value, str) and value.strip().startswith("["):
                 try:
@@ -1065,6 +1085,12 @@ def vendor_config_page(slug: str):
                     icon="terminal",
                     on_click=lambda: log_drawer.set_visibility(not log_drawer.visible),
                 ).props("outline color=primary")
+                cancel_button = ui.button(
+                    "Cancel",
+                    icon="stop",
+                    on_click=cancel_export,
+                ).props("outline color=negative")
+                cancel_button.set_visibility(False)
                 export_button = ui.button("Export", icon="play_arrow", on_click=export_model).props("color=negative")
                 export_button.disable()
             with ui.element("div").classes("export-log-drawer w-full") as log_drawer:

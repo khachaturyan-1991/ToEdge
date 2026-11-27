@@ -452,6 +452,122 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(snap_npy.read_bytes(), orig_npy_bytes)
             self.assertEqual(snap_alls.read_bytes(), orig_alls_bytes)
 
+    def test_f11_worker_deadlines_cancellation_monitoring_loss_and_reconciliation(self):
+        import time
+        from app.core.converter import (
+            cancel_active_workspace_run,
+            read_active_run_state,
+            reconcile_workspace_active_run,
+        )
+        from vendor_containers.qaihub.cmon.app.convert import _save_cloud_job_metadata, _wait_with_timeout
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            write_model(root / 'models' / 'test.onnx')
+
+            class LocalQualcomm(QualcommAdapter):
+                @property
+                def active_config_path(self):
+                    return root / 'config.yaml'
+
+            adapter = LocalQualcomm()
+
+            # 1. Monitoring exception after container launch marks job 'unknown', persists .active_run.json,
+            # and blocks unsafe retries while the orphan container is still running
+            disconnect_runner = Mock()
+            disconnect_runner.supports_labels = True
+            disconnect_runner.run_container.return_value = 'orphan-cid-1'
+            disconnect_runner.stream_logs.side_effect = ConnectionError('Docker socket stream interrupted')
+            disconnect_runner.container_status.return_value = ('running', None)
+
+            job_lost = ConversionJob('qualcomm', {'model': {'path': 'models/test.onnx'}})
+            job_lost.start(adapter, lambda: disconnect_runner)
+            self.assertEqual(job_lost.status, 'unknown')
+            self.assertIn('Worker state is unknown', job_lost.error)
+
+            # Verify labels were passed and active run state persisted on disk
+            passed_labels = disconnect_runner.run_container.call_args.kwargs['labels']
+            self.assertEqual(passed_labels['toedge.managed'], 'true')
+            self.assertEqual(passed_labels['toedge.vendor_slug'], 'qualcomm')
+            persisted = read_active_run_state(root)
+            self.assertIsNotNone(persisted)
+            self.assertEqual(persisted['container_id'], 'orphan-cid-1')
+            self.assertEqual(persisted['status'], 'unknown')
+
+            # Retrying while orphan container is still 'running' is blocked before launching a second container
+            retry_runner = Mock()
+            retry_runner.container_status.return_value = ('running', None)
+            retry_job = ConversionJob('qualcomm', {'model': {'path': 'models/test.onnx'}})
+            retry_job.start(adapter, lambda: retry_runner)
+            self.assertEqual(retry_job.status, 'failed')
+            self.assertIn('still running', retry_job.error)
+            retry_runner.run_container.assert_not_called()
+
+            # Explicit cancellation reaps the orphan container and clears .active_run.json
+            reap_runner = Mock()
+            cancelled_state = cancel_active_workspace_run(root, runner_factory=lambda: reap_runner)
+            self.assertEqual(cancelled_state['status'], 'cancelled')
+            reap_runner.stop.assert_called_once_with('orphan-cid-1')
+            reap_runner.remove.assert_called_once_with('orphan-cid-1')
+            self.assertIsNone(read_active_run_state(root))
+
+            # 2. Startup/pre-run reconciliation automatically cleans up an already-exited container
+            exited_job_runner = Mock()
+            exited_job_runner.run_container.return_value = 'orphan-exited'
+            exited_job_runner.stream_logs.side_effect = ConnectionError('lost stream')
+            job_lost_2 = ConversionJob('qualcomm', {'model': {'path': 'models/test.onnx'}})
+            job_lost_2.start(adapter, lambda: exited_job_runner)
+            self.assertIsNotNone(read_active_run_state(root))
+
+            reconcile_runner = Mock()
+            reconcile_runner.container_status.return_value = ('exited', 0)
+            rec_state = reconcile_workspace_active_run(root, runner=reconcile_runner)
+            self.assertEqual(rec_state['status'], 'completed')
+            reconcile_runner.remove.assert_called_once_with('orphan-exited')
+            self.assertIsNone(read_active_run_state(root))
+
+            # 3. Job deadline / timeout stops and removes the container and clears active run state
+            slow_runner = Mock()
+            slow_runner.container_status.return_value = ('not_found', None)
+            slow_runner.run_container.return_value = 'slow-cid'
+
+            def slow_logs(_cid):
+                time.sleep(0.08)
+                yield b'still working...\n'
+
+            slow_runner.stream_logs.side_effect = slow_logs
+            slow_job = ConversionJob('qualcomm', {'model': {'path': 'models/test.onnx'}}, timeout_seconds=0.02)
+            slow_job.start(adapter, lambda: slow_runner)
+            self.assertEqual(slow_job.status, 'failed')
+            self.assertIn('timed out', slow_job.error)
+            slow_runner.remove.assert_called_with('slow-cid')
+            self.assertIsNone(read_active_run_state(root))
+
+            # 4. In-flight job.cancel() stops and removes the container and marks status 'cancelled'
+            cancel_runner = Mock()
+            cancel_runner.container_status.return_value = ('not_found', None)
+            cancel_runner.run_container.return_value = 'cancel-cid'
+            cancel_job = ConversionJob('qualcomm', {'model': {'path': 'models/test.onnx'}})
+
+            def cancel_during_logs(_cid):
+                yield b'starting...\n'
+                cancel_job.cancel(runner_factory=lambda: cancel_runner)
+                yield b'after cancel\n'
+
+            cancel_runner.stream_logs.side_effect = cancel_during_logs
+            cancel_job.start(adapter, lambda: cancel_runner)
+            self.assertEqual(cancel_job.status, 'cancelled')
+            self.assertEqual(cancel_job.error, 'Export cancelled by user.')
+            self.assertIsNone(read_active_run_state(root))
+
+            # 5. Qualcomm AI Hub cloud wait passes timeout and saves qaihub_jobs.json metadata
+            cloud_job = Mock()
+            _wait_with_timeout(cloud_job, 120)
+            cloud_job.wait.assert_called_once_with(timeout=120)
+            meta_file = _save_cloud_job_metadata(root, {'compile_job_id': 'j_12345', 'device': 'S24'})
+            self.assertTrue(meta_file.is_file())
+            self.assertIn('j_12345', meta_file.read_text())
+
         dx_cfg = build_dxcom_config(
             input_name='images',
             input_shape=[1, 3, 640, 640],

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import json
 import os
 from pathlib import Path
 import yaml
@@ -124,6 +125,24 @@ def _extract_latency_and_fps(profile_data: dict) -> tuple[float | None, float | 
     return latency_ms, fps
 
 
+def _wait_with_timeout(job, timeout_s: int | None) -> None:
+    """Wait for a Qualcomm AI Hub job with an optional timeout (falling back if the SDK signature has no timeout)."""
+    if timeout_s is not None and timeout_s > 0:
+        try:
+            job.wait(timeout=timeout_s)
+            return
+        except TypeError:
+            pass
+    job.wait()
+
+
+def _save_cloud_job_metadata(out_dir: Path, metadata: dict) -> Path:
+    """Persist submitted Qualcomm AI Hub job IDs to `qaihub_jobs.json` for auditability and recovery."""
+    meta_path = out_dir / "qaihub_jobs.json"
+    meta_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    return meta_path
+
+
 def run_qaihub_compile(cfg: dict) -> Path:
     """Submit a compilation job to Qualcomm AI Hub and download the target artifact."""
     ini = ensure_qaihub_token()
@@ -168,16 +187,29 @@ def run_qaihub_compile(cfg: dict) -> Path:
         f"os={device_os or 'default'}, chipset={chipset or 'auto'}, options={options!r}",
         flush=True,
     )
+    raw_timeout = cfg.get("timeout_seconds") or os.environ.get("QAIHUB_TIMEOUT_SECONDS")
+    timeout_s = int(float(raw_timeout)) if raw_timeout is not None and str(raw_timeout).strip() else 1800
+
     compile_job = hub.submit_compile_job(
         model=str(model_path),
         device=device,
         input_specs=input_specs,
         options=options,
     )
-    compile_job.wait()
+    compile_job_id = str(getattr(compile_job, "job_id", None) or getattr(compile_job, "id", "") or "unknown")
+    print(f"Submitted AI Hub compile job: job_id={compile_job_id}", flush=True)
+    job_meta = {
+        "compile_job_id": compile_job_id,
+        "profile_job_id": None,
+        "device": device_name,
+        "runtime": runtime,
+    }
+    _save_cloud_job_metadata(out_dir, job_meta)
+
+    _wait_with_timeout(compile_job, timeout_s)
     status = compile_job.get_status()
     if not status.success:
-        raise RuntimeError(f"Qualcomm AI Hub compile job failed: {status.message}")
+        raise RuntimeError(f"Qualcomm AI Hub compile job ({compile_job_id}) failed: {status.message}")
 
     ext = RUNTIME_EXTENSIONS.get(runtime, ".bin")
     dest_path = out_dir / f"{out_name}{ext}"
@@ -188,7 +220,11 @@ def run_qaihub_compile(cfg: dict) -> Path:
     try:
         target_model = compile_job.get_target_model()
         profile_job = hub.submit_profile_job(model=target_model, device=device)
-        profile_job.wait()
+        profile_job_id = str(getattr(profile_job, "job_id", None) or getattr(profile_job, "id", "") or "unknown")
+        print(f"Submitted AI Hub profile job: job_id={profile_job_id}", flush=True)
+        job_meta["profile_job_id"] = profile_job_id
+        _save_cloud_job_metadata(out_dir, job_meta)
+        _wait_with_timeout(profile_job, timeout_s)
         prof_status = profile_job.get_status()
         if prof_status.success:
             profile_data = profile_job.download_profile()
