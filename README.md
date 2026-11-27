@@ -52,9 +52,11 @@ Multiple inputs are supported for inspection and configuration storage. **Multi-
 ## Requirements
 
 - Docker Engine or Docker Desktop running, with Docker Compose v2.
-- Support for `linux/amd64` containers. ARM hosts (such as Apple Silicon) use Docker's `linux/amd64` emulation (`TARGET_PLATFORM=linux/amd64`).
-- Internet access for initial image builds, Python dependencies, and Qualcomm SDK download.
-- **Hailo SDK Wheel (Private / Not Committed)**: Building the Hailo container requires `hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl`, which can be uploaded directly on the `/install` page or placed in `vendor_containers/hailo/` (excluded from Git via `.gitignore`).
+- Host OS: Linux (`x86_64` or `arm64`) or macOS (Apple Silicon / Intel) with support for `linux/amd64` containers (`TARGET_PLATFORM=linux/amd64`).
+- Host resources: at least **8 GB RAM** (16 GB+ recommended for Hailo DFC and NXP TensorFlow/onnx2tf builds/conversions) and **15–30 GB free disk space** per heavy vendor SDK image (`qualcomm`, `hailo`, `nxp`).
+- Internet access for initial UI/Python package builds and `qaihub` cloud jobs.
+- **Qualcomm QAIRT Archive (Private / Not Committed)**: Building `qairt-local:<version>` requires a local QAIRT SDK `.zip` (default `v2.45.0.260326.zip` via `QAIRT_ZIP` in `.env`), uploaded on `/install` or placed in `vendor_containers/qualcomm/` (excluded from Git via `.gitignore`).
+- **Hailo SDK Wheel (Private / Not Committed)**: Building the Hailo container requires `hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl` (or another version via `HAILO_WHL`), uploaded on `/install` or placed in `vendor_containers/hailo/` (excluded from Git via `.gitignore`).
 
 ## Quick start
 
@@ -65,13 +67,13 @@ bash startapp.sh
 ```
 
 `startapp.sh` automatically:
-1. Runs `./setup.sh` to create `.env` (from `.env.example`), initialize `vendor_containers/<vendor>/cmon/` directories, and copy default `config.yaml` files from `config_templates/`.
-2. Checks local vendor images (`qairt-local:2.45`, `hailo-local:5.3`, `nxp-local:1.0`).
-3. Starts the `ui` container in the background on [http://localhost:8080](http://localhost:8080).
+1. Runs `./setup.sh` to create `.env` (from `.env.example`), initialize `vendor_containers/<vendor>/cmon/` directories, and copy clean default `config.yaml` files from `config_templates/`.
+2. Checks which local vendor images are already built (without forcing heavy SDK builds at startup).
+3. Starts only the `ui` container in the background on [http://127.0.0.1:8080](http://127.0.0.1:8080).
 
-Open [http://localhost:8080](http://localhost:8080) in your browser:
-- Click **Install SDKs** in the top-right header (or click any vendor card marked `▲ Not installed`) to build vendor SDK containers from the browser at [http://localhost:8080/install](http://localhost:8080/install).
-- Or build vendor images from the terminal using `make build-qairt`, `make build-hailo`, `make build-nxp`, or `make build-ui`.
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080) in your browser:
+- Click **Install SDKs** in the top-right header (or click any vendor card marked `▲ Not installed`) to build only the vendor SDK containers you need at [http://127.0.0.1:8080/install](http://127.0.0.1:8080/install).
+- Or build vendor images from the terminal using `make build-qualcomm` (alias `make build-qairt`), `make build-qaihub`, `make build-hailo`, `make build-nxp`, `make build-deepx`, or `make build-ui`.
 
 ## Upload and export a model
 

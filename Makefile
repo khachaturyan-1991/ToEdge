@@ -1,4 +1,4 @@
-.PHONY: setup up down build-ui build-qualcomm build-qaihub build-hailo build-nxp build-deepx test
+.PHONY: setup up down build-ui build-qualcomm build-qairt build-qaihub build-hailo build-nxp build-deepx test
 
 setup:
 	./setup.sh
@@ -15,6 +15,8 @@ build-ui: setup
 build-qualcomm: setup
 	./scripts/setup.sh qualcomm
 	docker compose -f vendor_containers/qualcomm/compose.yaml build qairt
+
+build-qairt: build-qualcomm
 
 build-qaihub: setup
 	docker compose -f vendor_containers/qaihub/compose.yaml build qaihub

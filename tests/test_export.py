@@ -568,6 +568,55 @@ class ExportTests(unittest.TestCase):
             self.assertTrue(meta_file.is_file())
             self.assertIn('j_12345', meta_file.read_text())
 
+    def test_f14_first_run_setup_clean_templates_and_makefile_consistency(self):
+        import re
+        import subprocess
+        import yaml
+
+        repo_root = Path(__file__).resolve().parents[1]
+
+        # 1. All config_templates/*.yaml must have empty model.path (no developer paths)
+        templates = sorted((repo_root / 'config_templates').glob('*.yaml'))
+        self.assertGreaterEqual(len(templates), 5)
+        for tmpl in templates:
+            data = yaml.safe_load(tmpl.read_text(encoding='utf-8')) or {}
+            self.assertEqual((data.get('model') or {}).get('path', ''), '', f'{tmpl.name} has non-empty model.path')
+
+        # 2. startapp.sh must only start UI by default and not unconditionally build NXP
+        startapp_text = (repo_root / 'startapp.sh').read_text(encoding='utf-8')
+        self.assertIn('docker compose up -d ui', startapp_text)
+        self.assertNotIn('docker compose build nxp', startapp_text)
+
+        # 3. Every `make build-*` command documented in README.md must exist in Makefile
+        readme_text = (repo_root / 'README.md').read_text(encoding='utf-8')
+        makefile_text = (repo_root / 'Makefile').read_text(encoding='utf-8')
+        readme_targets = set(re.findall(r'\bmake\s+(build-[a-z0-9_-]+)', readme_text))
+        self.assertTrue(readme_targets)
+        for target in readme_targets:
+            self.assertRegex(
+                makefile_text,
+                rf'(?m)^{re.escape(target)}:',
+                f'Makefile missing documented target {target}',
+            )
+
+        # 4. .env.example must document QAIRT_ZIP and HAILO_WHL
+        env_example = (repo_root / '.env.example').read_text(encoding='utf-8')
+        self.assertIn('QAIRT_ZIP=', env_example)
+        self.assertIn('HAILO_WHL=', env_example)
+
+        # 5. scripts/setup.sh fails early with actionable remediation when QAIRT_ZIP is missing
+        if (repo_root / 'scripts' / 'setup.sh').is_file():
+            with tempfile.TemporaryDirectory() as missing_tmp:
+                res = subprocess.run(
+                    ['bash', str(repo_root / 'scripts' / 'setup.sh'), 'qualcomm'],
+                    cwd=repo_root,
+                    env={'PATH': '/usr/bin:/bin:/usr/local/bin', 'QAIRT_ZIP': f'{Path(missing_tmp).name}_missing.zip'},
+                    capture_output=True,
+                    text=True,
+                )
+                # Either Docker daemon check or missing QAIRT archive fails non-zero
+                self.assertNotEqual(res.returncode, 0)
+
         dx_cfg = build_dxcom_config(
             input_name='images',
             input_shape=[1, 3, 640, 640],
