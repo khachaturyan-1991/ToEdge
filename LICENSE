@@ -1,0 +1,94 @@
+PolyForm Noncommercial License 1.0.0
+
+<https://polyformproject.org/licenses/noncommercial/1.0.0>
+
+Copyright (c) 2026 ToEdge Contributors
+
+Note: This license applies only to ToEdge's own code and documentation.
+Third-party dependencies and vendor SDKs/tools (such as Hailo, DEEPX,
+Qualcomm, and NXP) remain subject to their respective third-party licenses.
+
+## Acceptance
+
+In order to get any license under these terms, you must agree
+to them as both strict obligations and conditions to all
+your licenses.
+
+## Copyright License
+
+The licensor grants you a copyright license for the
+software to do everything you might do with the software
+that would otherwise infringe the licensor's copyright
+in it for any permitted purpose. However, you may
+only distribute the software according to [Distribution
+Limitation](#distribution-limitation) and make changes or
+new works based on the software according to [Changes and
+New Works Limitation](#changes-and-new-works-limitation).
+
+## Distribution Limitation
+
+The license grants you the right to distribute copies of
+the software only if you do not receive payment or other
+value for doing so.
+
+## Changes and New Works Limitation
+
+The license grants you the right to make changes or new
+works based on the software only if you do not receive
+payment or other value for doing so.
+
+## Permitted Purpose
+
+A permitted purpose is any purpose other than a
+commercial purpose. A commercial purpose is any purpose
+intended to obtain commercial advantage or private
+monetary compensation.
+
+## Patent License
+
+The licensor grants you a patent license for the
+software that covers patent claims the licensor can
+license, or becomes able to license, that you would
+infringe by using the software.
+
+## Fair Use
+
+You may have "fair use" rights for the software under the
+law. These terms do not limit them.
+
+## Termination
+
+If you violate these terms, your license ends
+immediately.
+
+## Disclaimer of Warranty
+
+**As far as the law allows, the software comes as is,
+without any warranty or condition, and the licensor
+will not be liable to you for any damages arising out of
+these terms or the use or nature of the software, under
+any kind of legal claim.**
+
+## Definitions
+
+The **licensor** is the individual or entity offering these
+terms, and the **software** is the software the licensor
+makes available under these terms.
+
+**You** refers to the individual or entity agreeing to these
+terms.
+
+**Your company** is any legal entity, sole proprietorship,
+or other kind of organization that you work for, plus
+all organizations that have control over, are under the
+control of, or are under common control with that
+organization. **Control** means ownership of substantially
+all the assets of an entity, or the power to direct its
+management and policies by vote, contract, or otherwise.
+Control can be direct or indirect.
+
+**Your licenses** are all the licenses granted to you for the
+software under these terms.
+
+**Use** means anything you do with the software requiring
+one of your licenses.
