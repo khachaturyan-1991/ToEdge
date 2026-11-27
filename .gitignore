@@ -39,7 +39,11 @@ __pycache__/
 .env
 skills-lock.json
 .agents/
-agent_docs/
 AGENTS.md
 GEMINI.md
-tests/
+.pytest_cache/
+.coverage
+htmlcov/
+tests/.tmp/
+
+agent_docs/

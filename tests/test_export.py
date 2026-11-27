@@ -1,0 +1,418 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from app.core.converter import ConversionJob
+from app.core.docker_runner import (
+    DockerRunner,
+    check_docker_daemon,
+    check_vendor_image,
+    detect_host_uid_gid,
+    format_docker_error,
+    list_installed_vendor_versions,
+    normalize_workspace_ownership,
+    remove_vendor_images,
+)
+from app.core.image_builder import (
+    QUALCOMM_QAIRT_VERSIONS,
+    ImageBuildJob,
+    configure_qaihub_token,
+    extract_hailo_wheel_version,
+    extract_qualcomm_zip_version,
+    find_qualcomm_zips,
+    normalize_qairt_build_version,
+)
+from app.vendors.qualcomm import QualcommAdapter
+from app.vendors.hailo import HailoAdapter, supported_hailo_chips
+from app.vendors.nxp import NxpAdapter
+from app.vendors.qaihub import QAIHUB_TOKEN_VOLUME, QaiHubAdapter
+from app.vendors.deepx import DeepxAdapter
+import onnx
+from onnx import helper, TensorProto
+
+def write_model(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    value = helper.make_tensor_value_info("image", TensorProto.FLOAT, [1, 3])
+    onnx.save(helper.make_model(helper.make_graph([], "test", [value], [value])), str(path))
+
+
+class ExportTests(unittest.TestCase):
+    def test_worker_success_failure_and_snapshot(self):
+        for code in (0, 3):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as folder:
+                adapter = Mock()
+                adapter.active_config_path = Path(folder) / 'config.yaml'
+                adapter.input_error.side_effect = QualcommAdapter().input_error
+                write_model(Path(folder) / 'models/test.onnx')
+                adapter.docker_image.return_value = 'qairt-local:2.45'
+                adapter.docker_volumes.return_value = {folder: {'bind': '/workspace/cmon', 'mode': 'rw'}}
+                adapter.docker_command.side_effect = QualcommAdapter().docker_command
+                runner = Mock()
+                runner.run_container.return_value = 'worker'
+                runner.stream_logs.return_value = [b'conversion log\n']
+                runner.wait.return_value = code
+                cfg = {'model': {'path': 'models/test.onnx'}}
+                job = ConversionJob('qualcomm', cfg)
+                cfg['model']['path'] = 'changed.onnx'
+                job.start(adapter, lambda: runner)
+                self.assertEqual(job.status, 'completed' if code == 0 else 'failed')
+                snapshot = next(Path(folder).rglob('config.yaml')).read_text()
+                self.assertIn('models/test.onnx', snapshot)
+                self.assertNotIn('changed.onnx', snapshot)
+                command = runner.run_container.call_args.kwargs['command']
+                self.assertTrue(command[-1].startswith('/workspace/cmon/output/.jobs/'))
+                runner.remove.assert_called_once_with('worker')
+                runner.close.assert_called_once()
+                self.assertIn('conversion log', ''.join(job.logs))
+
+    def test_qualcomm_layout_and_absolute_entrypoint(self):
+        adapter = QualcommAdapter()
+        root = adapter.active_config_path.parent
+        self.assertEqual(root.parts[-3:], ('vendor_containers', 'qualcomm', 'cmon'))
+        self.assertTrue((root / 'app' / 'convert.py').is_file())
+        self.assertEqual(adapter.docker_volumes(Path('.'))[str(root)]['bind'], '/workspace/cmon')
+        self.assertEqual(adapter.docker_command(Path('/workspace/cmon/config.yaml')),
+                         ['python', '/workspace/cmon/app/convert.py', '--config', '/workspace/cmon/config.yaml'])
+
+    def test_hailo_layout_and_entrypoint(self):
+        adapter = HailoAdapter()
+        root = adapter.active_config_path.parent
+        self.assertEqual(root.parts[-3:], ('vendor_containers', 'hailo', 'cmon'))
+        self.assertTrue((root / 'app' / 'convert.py').is_file())
+        self.assertTrue((root / 'app' / 'main.py').is_file())
+        self.assertTrue((root / 'app' / 'converter.py').is_file())
+        self.assertTrue((root / 'app' / '2npy.py').is_file())
+        self.assertTrue((root / 'config.yaml').is_file())
+        keys = [f['key'] for f in adapter.config_fields]
+        self.assertIn('calibration.directory', keys)
+        self.assertIn('optimize.model_script', keys)
+        self.assertIn('quantization.weights_bitwidth', keys)
+        self.assertIn('output.directory', keys)
+        self.assertEqual(adapter.docker_volumes(Path('.'))[str(root)]['bind'], '/workspace/cmon')
+        self.assertEqual(adapter.docker_command(Path('/workspace/cmon/config.yaml')),
+                         ['python3', '-m', 'app.convert', '--config', '/workspace/cmon/config.yaml'])
+
+    def test_nxp_layout_and_entrypoint(self):
+        adapter = NxpAdapter()
+        root = adapter.active_config_path.parent
+        self.assertEqual(root.parts[-3:], ('vendor_containers', 'nxp', 'cmon'))
+        self.assertTrue((root / 'app' / 'convert.py').is_file())
+        self.assertTrue((root / 'app' / 'converter.py').is_file())
+        self.assertTrue((root / 'app' / 'dataloader.py').is_file())
+        self.assertTrue((root / 'config.yaml').is_file())
+        keys = [f['key'] for f in adapter.config_fields]
+        self.assertIn('calibration.directory', keys)
+        self.assertIn('quantization.weights_bitwidth', keys)
+        self.assertIn('output.directory', keys)
+        self.assertEqual(adapter.docker_volumes(Path('.'))[str(root)]['bind'], '/workspace/cmon')
+        self.assertEqual(adapter.docker_command(Path('/workspace/cmon/config.yaml')),
+                         ['python', '/workspace/cmon/app/convert.py', '--config', '/workspace/cmon/config.yaml'])
+
+    def test_missing_model_does_not_start_worker(self):
+        factory = Mock()
+        job = ConversionJob('qualcomm', {})
+        job.start(Mock(), factory)
+        self.assertEqual(job.status, 'failed')
+        factory.assert_not_called()
+
+    def test_docker_failure_releases_lock(self):
+        for _ in range(2):
+            with tempfile.TemporaryDirectory() as folder:
+                adapter = Mock(active_config_path=Path(folder) / 'config.yaml')
+                adapter.input_error.side_effect = QualcommAdapter().input_error
+                write_model(Path(folder) / 'm.onnx')
+                runner = Mock()
+                runner.run_container.side_effect = RuntimeError('Docker unavailable')
+                job = ConversionJob('qualcomm', {'model': {'path': 'm.onnx'}})
+                job.start(adapter, lambda: runner)
+                self.assertEqual(job.error, 'Docker unavailable')
+                runner.remove.assert_not_called()
+                runner.close.assert_called_once()
+
+    def test_duplicate_export_rejected(self):
+        from app.core.converter import get_export_lock
+        with get_export_lock('qualcomm'):
+            job = ConversionJob('qualcomm', {})
+            job.start(Mock())
+            self.assertIn('Another qualcomm export', job.error)
+            # A different vendor must not be blocked by Qualcomm's lock.
+            other = ConversionJob('hailo', {})
+            other.start(Mock())
+            self.assertEqual(other.error, 'Enter a model path before exporting.')
+
+    def test_host_mount_translation(self):
+        with patch('app.core.docker_runner.docker.from_env') as factory, patch('app.core.docker_runner.Path.exists', return_value=True), patch.dict('os.environ', HOSTNAME='ui'):
+            factory.return_value.containers.get.return_value.attrs = {'Mounts': [
+                {'Type': 'bind', 'Source': '/host/cmon', 'Destination': '/workspace/cmon'}]}
+            runner = DockerRunner()
+            self.assertEqual(runner.host_path('/workspace/cmon/output'), '/host/cmon/output')
+            with self.assertRaises(ValueError):
+                runner.host_path('/unmounted/path')
+
+    def test_stale_stopped_container_is_removed_before_run(self):
+        with patch('app.core.docker_runner.docker.from_env') as factory, patch('app.core.docker_runner.Path.exists', return_value=False):
+            client = factory.return_value
+            stale = Mock(status='exited')
+            client.containers.get.return_value = stale
+            client.containers.run.return_value = Mock(id='new-id')
+            runner = DockerRunner()
+            cid = runner.run_container('hailo-local:5.3', ['python3'], name='toedge-export-hailo')
+            self.assertEqual(cid, 'new-id')
+            stale.remove.assert_called_once_with(force=True)
+
+    def test_image_build_job_streams_logs_and_handles_errors(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ctx = Path(folder)
+            (ctx / 'Dockerfile').write_text('FROM ubuntu:24.04\n')
+            client = Mock()
+            client.api.build.return_value = [
+                {'stream': 'Step 1/1 : FROM ubuntu:24.04\n'},
+                {'stream': 'Successfully built abc123\n'},
+            ]
+            job = ImageBuildJob('qualcomm', ctx, 'qairt-local:2.45', {'QAIRT_VERSION': '2.45.0.260326'})
+            job.start(lambda: client)
+            self.assertEqual(job.status, 'completed')
+            self.assertIn('Step 1/1', ''.join(job.logs))
+            client.api.build.assert_called_once()
+            self.assertEqual(client.api.build.call_args.kwargs['buildargs'], {'QAIRT_VERSION': '2.45.0.260326'})
+
+            # Stream error chunk marks job as failed
+            client.api.build.return_value = [{'error': 'network timeout'}]
+            failed_job = ImageBuildJob('qualcomm', ctx, 'qairt-local:2.45')
+            failed_job.start(lambda: client)
+            self.assertEqual(failed_job.status, 'failed')
+            self.assertIn('network timeout', failed_job.error)
+
+    def test_ownership_normalization_and_docker_socket_diagnostics(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            sub = root / 'output' / 'nested'
+            sub.mkdir(parents=True)
+            artifact = sub / 'model.hef'
+            artifact.write_bytes(b'data')
+            artifact.chmod(0o600)
+
+            with patch.dict('os.environ', {'HOST_UID': '1001', 'HOST_GID': '1002'}):
+                self.assertEqual(detect_host_uid_gid(root), (1001, 1002))
+                normalize_workspace_ownership(root / 'output', reference_path=root)
+            self.assertTrue((artifact.stat().st_mode & 0o644) == 0o644)
+
+        perm_msg = format_docker_error(PermissionError('Permission denied: /var/run/docker.sock'))
+        self.assertIn('Docker socket permission denied', perm_msg)
+        conn_msg = format_docker_error(RuntimeError('Cannot connect to the Docker daemon at unix:///var/run/docker.sock'))
+        self.assertIn('Cannot connect to the Docker daemon', conn_msg)
+
+        self.assertIn(
+            'Docker socket permission denied',
+            check_docker_daemon(lambda: (_ for _ in ()).throw(PermissionError('Permission denied'))),
+        )
+        self.assertIn(
+            'Cannot connect to the Docker daemon',
+            check_vendor_image('hailo-local:5.3', lambda: (_ for _ in ()).throw(RuntimeError('Connection refused'))),
+        )
+
+    def test_multi_version_discovery_derivation_and_export_selection(self):
+        # 1. Hailo wheel version extraction
+        self.assertEqual(
+            extract_hailo_wheel_version('hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl'),
+            '5.3.0',
+        )
+        self.assertEqual(
+            extract_hailo_wheel_version('/tmp/hailo_dataflow_compiler-5.2.1-py3-none-linux_x86_64.whl'),
+            '5.2.1',
+        )
+
+        # 2. Qualcomm zip version extraction & archive discovery
+        self.assertEqual(extract_qualcomm_zip_version('v2.45.0.260326.zip'), '2.45.0.260326')
+        self.assertEqual(extract_qualcomm_zip_version('/tmp/qairt-v2.52.0.zip'), '2.52.0')
+        with tempfile.TemporaryDirectory() as qtmp:
+            qdir = Path(qtmp)
+            (qdir / 'v2.45.0.260326.zip').write_bytes(b'zip')
+            self.assertEqual([p.name for p in find_qualcomm_zips(qdir)], ['v2.45.0.260326.zip'])
+
+        # 3. Installed version discovery sorts newest-first for a vendor repository
+        fake_client = Mock()
+        fake_client.images.list.return_value = [
+            Mock(tags=['qairt-local:v2.44.0', 'other:1.0']),
+            Mock(tags=['qairt-local:v2.52.0']),
+            Mock(tags=['qairt-local:v2.45.0']),
+        ]
+        versions = list_installed_vendor_versions('qairt-local:2.45', client_factory=lambda: fake_client)
+        self.assertEqual(versions, ['v2.52.0', 'v2.45.0', 'v2.44.0'])
+
+        # 4. ConversionJob uses the selected config['docker_version'] tag
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            write_model(root / 'models' / 'test.onnx')
+
+            class VersionedQualcomm(QualcommAdapter):
+                @property
+                def active_config_path(self):
+                    return root / 'config.yaml'
+
+            adapter = VersionedQualcomm()
+            runner = Mock()
+            runner.run_container.return_value = 'worker-v'
+            runner.stream_logs.return_value = [b'ok\n']
+            runner.wait.return_value = 0
+
+            job = ConversionJob(
+                'qualcomm',
+                {'model': {'path': 'models/test.onnx'}, 'docker_version': 'v2.50.0'},
+            )
+            job.start(adapter, lambda: runner)
+            self.assertEqual(job.status, 'completed')
+            self.assertEqual(runner.run_container.call_args.args[0], 'qairt-local:v2.50.0')
+
+    def test_hailo_sdk_version_to_chip_filtering_and_config_sync(self):
+        self.assertEqual(supported_hailo_chips('3.28.0'), ['hailo8', 'hailo8l', 'hailo8r'])
+        self.assertEqual(supported_hailo_chips('hailo-local:3.29.1'), ['hailo8', 'hailo8l', 'hailo8r'])
+        self.assertEqual(supported_hailo_chips('5.3.0'), ['hailo10h', 'hailo15h', 'hailo15l'])
+        self.assertEqual(supported_hailo_chips('5.3'), ['hailo10h', 'hailo15h', 'hailo15l'])
+
+        adapter = HailoAdapter()
+        keys = [f['key'] for f in adapter.config_fields]
+        self.assertIn('hardware.hw_arch', keys)
+
+        cfg = {'hardware': {'hw_arch': 'hailo10h'}}
+        updates_v3 = adapter.on_docker_version_change(cfg, '3.28.0')
+        self.assertEqual(updates_v3['hardware.hw_arch'], (['hailo8', 'hailo8l', 'hailo8r'], 'hailo8'))
+        self.assertEqual(cfg['hardware']['hw_arch'], 'hailo8')
+
+        # Preserves compatible selection within the same DFC major version
+        cfg['hardware']['hw_arch'] = 'hailo8l'
+        updates_v3_keep = adapter.on_docker_version_change(cfg, '3.29.0')
+        self.assertEqual(updates_v3_keep['hardware.hw_arch'][1], 'hailo8l')
+        self.assertEqual(cfg['hardware']['hw_arch'], 'hailo8l')
+
+        # Switching back to DFC 5.x resets incompatible hailo8l to default hailo10h
+        updates_v5 = adapter.on_docker_version_change(cfg, '5.3.0')
+        self.assertEqual(updates_v5['hardware.hw_arch'], (['hailo10h', 'hailo15h', 'hailo15l'], 'hailo10h'))
+        self.assertEqual(cfg['hardware']['hw_arch'], 'hailo10h')
+
+    def test_qaihub_adapter_and_token_persistence(self):
+        from app.ui import pages
+
+        adapter = QaiHubAdapter()
+        root = adapter.active_config_path.parent
+        self.assertEqual(root.parts[-3:], ('vendor_containers', 'qaihub', 'cmon'))
+        self.assertTrue((root / 'app' / 'convert.py').is_file())
+        self.assertTrue((root / 'config.yaml').is_file())
+        volumes = adapter.docker_volumes(Path('.'))
+        self.assertEqual(volumes[str(root)]['bind'], '/workspace/cmon')
+        self.assertEqual(volumes[QAIHUB_TOKEN_VOLUME]['bind'], '/root/.qai_hub')
+        self.assertEqual(
+            adapter.docker_command(Path('/workspace/cmon/config.yaml')),
+            ['python3', '-m', 'app.convert', '--config', '/workspace/cmon/config.yaml'],
+        )
+        self.assertIn('qaihub', pages.VENDORS)
+
+        # Verify QaiHubAdapter fields include curated target device and runtime selectors
+        field_keys = {f['key']: f for f in adapter.config_fields}
+        self.assertIn('target.device', field_keys)
+        self.assertEqual(field_keys['target.device']['type'], 'select')
+        self.assertIn('Samsung Galaxy S24 (Family)', field_keys['target.device']['options'])
+        self.assertIn('target.runtime', field_keys)
+
+        # Verify configure_qaihub_token runs with persistent volume and env token
+        fake_client = Mock()
+        configure_qaihub_token('secret-hub-token', client_factory=lambda: fake_client)
+        fake_client.images.get.assert_called_once_with('qaihub-local:1.0')
+        run_kwargs = fake_client.containers.run.call_args.kwargs
+        self.assertEqual(run_kwargs['volumes'][QAIHUB_TOKEN_VOLUME]['bind'], '/root/.qai_hub')
+        self.assertEqual(run_kwargs['environment']['QAI_HUB_API_TOKEN'], 'secret-hub-token')
+
+    def test_deepx_adapter_and_dxcom_config_builder(self):
+        from app.ui import pages
+        from vendor_containers.deepx.cmon.app.convert import build_dxcom_config
+
+        adapter = DeepxAdapter()
+        root = adapter.active_config_path.parent
+        self.assertEqual(root.parts[-3:], ('vendor_containers', 'deepx', 'cmon'))
+        self.assertTrue((root / 'app' / 'convert.py').is_file())
+        self.assertTrue((root / 'config.yaml').is_file())
+        volumes = adapter.docker_volumes(Path('.'))
+        self.assertEqual(volumes[str(root)]['bind'], '/workspace/cmon')
+        self.assertEqual(
+            adapter.docker_command(Path('/workspace/cmon/config.yaml')),
+            ['python3', '-m', 'app.convert', '--config', '/workspace/cmon/config.yaml'],
+        )
+        self.assertIn('deepx', pages.VENDORS)
+
+        field_keys = {f['key']: f for f in adapter.config_fields}
+        self.assertIn('target.npu', field_keys)
+        self.assertIn('calibration.method', field_keys)
+        self.assertIn('calibration.num_samples', field_keys)
+
+        dx_cfg = build_dxcom_config(
+            input_name='images',
+            input_shape=[1, 3, 640, 640],
+            height=640,
+            width=640,
+            dataset_dir=Path('/workspace/cmon/calibration/images'),
+            calibration_method='ema',
+            calibration_num=32,
+        )
+        self.assertEqual(dx_cfg['inputs']['images'], [1, 3, 640, 640])
+        self.assertEqual(dx_cfg['calibration_method'], 'ema')
+        self.assertEqual(dx_cfg['calibration_num'], 32)
+        self.assertEqual(dx_cfg['default_loader']['dataset_path'], '/workspace/cmon/calibration/images')
+
+    def test_remove_vendor_images_single_and_all(self):
+        # Single version removal
+        fake_client = Mock()
+        removed_one = remove_vendor_images('qairt-local', version='v2.50.0', client_factory=lambda: fake_client)
+        self.assertEqual(removed_one, ['qairt-local:v2.50.0'])
+        fake_client.images.remove.assert_called_once_with(image='qairt-local:v2.50.0', force=True)
+
+        # Remove all versions for a vendor repository
+        fake_client_all = Mock()
+        fake_client_all.images.list.return_value = [
+            Mock(tags=['qairt-local:v2.50.0', 'other:1.0']),
+            Mock(tags=['qairt-local:2.45']),
+        ]
+        removed_all = remove_vendor_images('qairt-local:2.45', version=None, client_factory=lambda: fake_client_all)
+        self.assertEqual(removed_all, ['qairt-local:v2.50.0', 'qairt-local:2.45'])
+        self.assertEqual(fake_client_all.images.remove.call_count, 2)
+
+    def test_f01_loopback_default_and_non_loopback_auth_guard(self):
+        import base64
+        from app.main import (
+            is_loopback_address,
+            is_request_authorized,
+            resolve_runtime_bind_config,
+        )
+
+        # 1. Default native bind is strictly 127.0.0.1:8080
+        host, port, bind_addr = resolve_runtime_bind_config({}, in_docker=False)
+        self.assertEqual((host, port, bind_addr), ('127.0.0.1', 8080, '127.0.0.1'))
+        self.assertTrue(is_loopback_address(bind_addr))
+
+        # 2. Default container bind requires TOEDGE_BIND_ADDRESS to be loopback (127.0.0.1)
+        chost, cport, cbind = resolve_runtime_bind_config({}, in_docker=True)
+        self.assertEqual((chost, cport, cbind), ('0.0.0.0', 8080, '127.0.0.1'))
+
+        # 3. Exposing on 0.0.0.0 without TOEDGE_AUTH_TOKEN is rejected at startup
+        with self.assertRaises(RuntimeError):
+            resolve_runtime_bind_config({'TOEDGE_BIND_ADDRESS': '0.0.0.0'}, in_docker=True)
+        with self.assertRaises(RuntimeError):
+            resolve_runtime_bind_config({'TOEDGE_HOST': '0.0.0.0'}, in_docker=False)
+
+        # 4. Exposing on 0.0.0.0 succeeds when TOEDGE_AUTH_TOKEN is explicitly configured
+        rhost, rport, rbind = resolve_runtime_bind_config(
+            {'TOEDGE_BIND_ADDRESS': '0.0.0.0', 'TOEDGE_AUTH_TOKEN': 's3cr3t-token'},
+            in_docker=True,
+        )
+        self.assertEqual((rhost, rport, rbind), ('0.0.0.0', 8080, '0.0.0.0'))
+
+        # 5. Request authorization checks Bearer and Basic auth headers
+        self.assertFalse(is_request_authorized({}, 's3cr3t-token'))
+        self.assertFalse(is_request_authorized({'Authorization': 'Bearer wrong'}, 's3cr3t-token'))
+        self.assertTrue(is_request_authorized({'Authorization': 'Bearer s3cr3t-token'}, 's3cr3t-token'))
+        basic_creds = base64.b64encode(b'admin:s3cr3t-token').decode('ascii')
+        self.assertTrue(is_request_authorized({'Authorization': f'Basic {basic_creds}'}, 's3cr3t-token'))
+
+
+if __name__ == '__main__':
+    unittest.main()

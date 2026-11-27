@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    name: Unit Tests (Hardware & SDK Independent)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install UI & test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Verify shell script syntax
+        run: |
+          bash -n setup.sh startapp.sh zip.sh scripts/setup.sh
+
+      - name: Enforce non-zero test discovery and run unittest suite
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          python -B -c "
+          import sys, unittest
+          suite = unittest.defaultTestLoader.discover('tests')
+          count = suite.countTestCases()
+          print(f'Discovered {count} test cases.')
+          if count <= 0:
+              sys.exit('ERROR: Zero unit tests discovered in tests/')
+          "
+          python -B -m unittest discover -s tests -v
