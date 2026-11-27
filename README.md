@@ -1,6 +1,6 @@
 # ToEdge
 
-ToEdge is a NiceGUI web application for uploading ONNX models, inspecting their input tensors, managing vendor SDK containers, and exporting quantized edge NPU models through isolated Docker environments.
+ToEdge is a NiceGUI web application for uploading ONNX models, inspecting their input tensors, managing vendor SDK containers, and exporting quantized edge NPU models through dependency-isolated Docker worker containers.
 
 Currently implemented NPU export backends:
 
@@ -20,6 +20,14 @@ Currently implemented NPU export backends:
   - **Hailo**: Accepts an in-browser `.whl` upload (`hailo_dataflow_compiler-*.whl` saved into `vendor_containers/hailo/`) and builds `hailo-local:<version>`.
   - **NXP**: One-click build for `nxp-local:1.0` (`onnx2tf` + TensorFlow / LiteRT).
   - **DEEPX**: One-click build for `deepx-local:1.0` (`dx-com` / `dxcom`).
+  - **Remove SDKs**: One-click removal of installed vendor Docker images (single version or all versions) to reclaim disk space.
+
+## Security, Trust Model & Cloud Behavior
+
+- **Local-Only Default (`127.0.0.1`)**: By default, `compose.yaml` and `app/main.py` bind ToEdge strictly to the host loopback interface (`127.0.0.1:8080`). A default deployment is unreachable from other machines on the network.
+- **Trusted Local-User Threat Model & Docker Privileges**: The `ui` service mounts the host Docker socket (`/var/run/docker.sock`) and writable vendor workspaces so it can build/remove SDK images and launch conversion containers. Worker containers provide **dependency and toolchain isolation, not a security sandbox** for untrusted third-party uploads. Only upload SDK archives (`.zip`, `.whl`), model scripts (`.alls`), and `.onnx` models from trusted sources.
+- **Explicit Protected Configuration for Non-Loopback Access**: Starting ToEdge with a non-loopback `TOEDGE_BIND_ADDRESS` or `TOEDGE_HOST` (such as `0.0.0.0`) is rejected at startup unless a non-empty `TOEDGE_AUTH_TOKEN` is set. When `TOEDGE_AUTH_TOKEN` is configured, all UI pages, SDK install/remove routes, and artifact download endpoints require HTTP Basic (any username, token as password) or `Authorization: Bearer <TOEDGE_AUTH_TOKEN>` authentication.
+- **Qualcomm AI Hub (`qaihub`) Cloud Behavior**: Unlike the local Docker compilers (`qualcomm`, `hailo`, `nxp`, `deepx`), the `qaihub` worker uploads the selected `.onnx` model to Qualcomm AI Hub's cloud service using the API token stored in the `qaihub_config` Docker volume to perform remote compilation and target-device profiling. Do not submit confidential or restricted models to `qaihub` unless authorized for Qualcomm AI Hub cloud processing.
 - **Compact ONNX Upload & Tensor Inspection**:
   - Upload a self-contained `.onnx` model via **Choose ONNX model** / **Replace model** and automatically extract every runtime input's name, shape, and data type.
   - Reject dynamic, undefined, zero, or negative input dimensions without replacing them with `1`.

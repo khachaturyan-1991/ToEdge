@@ -4,7 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile.ui
     ports:
-      - "${TOEDGE_PORT:-8080}:${TOEDGE_PORT:-8080}"
+      - "${TOEDGE_BIND_ADDRESS:-127.0.0.1}:${TOEDGE_PORT:-8080}:${TOEDGE_PORT:-8080}"
     volumes:
       - ./app:/workspace/app:ro
       - ./config_templates:/workspace/config_templates:ro
@@ -13,7 +13,9 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
       - PYTHONUNBUFFERED=1
+      - TOEDGE_BIND_ADDRESS=${TOEDGE_BIND_ADDRESS:-127.0.0.1}
       - TOEDGE_PORT=${TOEDGE_PORT:-8080}
+      - TOEDGE_AUTH_TOKEN=${TOEDGE_AUTH_TOKEN:-}
       - QAIRT_IMAGE=${QAIRT_IMAGE:-qairt-local:2.45}
       - QAIHUB_IMAGE=${QAIHUB_IMAGE:-qaihub-local:1.0}
       - HAILO_IMAGE=${HAILO_IMAGE:-hailo-local:5.3}
@@ -25,7 +27,7 @@ services:
       - HOST_GID=${HOST_GID:-}
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\\\"TOEDGE_PORT\\\", \\\"8080\\\")}/', timeout=3)\""]
+      test: ["CMD-SHELL", "python -c \"import os, urllib.request; tok = os.environ.get('TOEDGE_AUTH_TOKEN', '').strip(); headers = {'Authorization': f'Bearer {tok}'} if tok else {}; req = urllib.request.Request(f'http://127.0.0.1:{os.environ.get(\\\"TOEDGE_PORT\\\", \\\"8080\\\")}/', headers=headers); urllib.request.urlopen(req, timeout=3)\""]
       interval: 30s
       timeout: 5s
       retries: 3

@@ -13,6 +13,7 @@ if [ -f ".env" ]; then
     set +a
 fi
 
+TOEDGE_BIND_ADDRESS="${TOEDGE_BIND_ADDRESS:-127.0.0.1}"
 TOEDGE_PORT="${TOEDGE_PORT:-8080}"
 QAIRT_IMAGE="${QAIRT_IMAGE:-qairt-local:2.45}"
 HAILO_IMAGE="${HAILO_IMAGE:-hailo-local:5.3}"
@@ -40,5 +41,5 @@ done
 
 docker compose up -d ui
 
-echo "ToEdge UI is running at: http://localhost:${TOEDGE_PORT}"
+echo "ToEdge UI is running at: http://${TOEDGE_BIND_ADDRESS}:${TOEDGE_PORT}"
 # Stop with: docker compose down
