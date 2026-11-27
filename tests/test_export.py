@@ -942,6 +942,408 @@ class ExportTests(unittest.TestCase):
                 self.assertTrue(any(p.name == f'net{expected_ext}' for p in primary))
                 self.assertEqual(adapter.format_artifact_name('net', []), f'net{expected_ext}')
 
+    def test_f20_calibration_cache_offloop_and_scoped_io_bounds(self):
+        import ast
+        from app.core.calibration_pipeline import (
+            CALIBRATION_SPEC_FILENAME,
+            _has_cached_calibration_outputs,
+            compute_calibration_spec_hash,
+        )
+
+        # 1. Verify calibration spec hash and cache hit check work deterministically
+        with tempfile.TemporaryDirectory() as tmp:
+            cal_dir = Path(tmp) / 'calibration'
+            images_dir = cal_dir / 'images'
+            images_dir.mkdir(parents=True)
+            img1 = images_dir / '001.png'
+            img1.write_bytes(b'fake-image-bytes')
+
+            spec_hash_1 = compute_calibration_spec_hash(
+                [img1], target_h=640, target_w=640, dtype='float32',
+                fmt='individual_nchw_float', max_samples=100, seed=42, layout='NCHW',
+            )
+            spec_hash_2 = compute_calibration_spec_hash(
+                [img1], target_h=320, target_w=320, dtype='float32',
+                fmt='individual_nchw_float', max_samples=100, seed=42, layout='NCHW',
+            )
+            self.assertNotEqual(spec_hash_1, spec_hash_2)
+            self.assertFalse(_has_cached_calibration_outputs(cal_dir, spec_hash_1, 1, 'individual_nchw_float'))
+
+            (cal_dir / '00000.npy').write_bytes(b'npy-bytes')
+            (cal_dir / CALIBRATION_SPEC_FILENAME).write_text(
+                json.dumps({'spec_hash': spec_hash_1, 'sample_count': 1}),
+                encoding='utf-8',
+            )
+            self.assertTrue(_has_cached_calibration_outputs(cal_dir, spec_hash_1, 1, 'individual_nchw_float'))
+            self.assertFalse(_has_cached_calibration_outputs(cal_dir, spec_hash_2, 1, 'individual_nchw_float'))
+
+        # 2. Verify apply_inspection in pages.py is async and offloads calibration prep via run.io_bound
+        pages_src = (Path(__file__).resolve().parent.parent / 'app' / 'ui' / 'pages.py').read_text(encoding='utf-8')
+        self.assertIn('async def apply_inspection(', pages_src)
+        self.assertIn('await run.io_bound(_prepare_calibration_locked)', pages_src)
+        self.assertIn('SpooledTemporaryFile', pages_src)
+        self.assertIn('StreamingResponse', pages_src)
+
+        # 3. Verify ConversionJob cleanup only normalizes scoped run/job/artifact paths, not models/ or calibration/
+        conv_src = (Path(__file__).resolve().parent.parent / 'app' / 'core' / 'converter.py').read_text(encoding='utf-8')
+        self.assertNotIn("for sub in ('output', 'models', 'calibration')", conv_src)
+
+    def test_f21_onnx_profiler_status_warnings_and_install_path(self):
+        from app.core.onnx_profiler import onnx_context_dir, onnx_docker_image, run_onnx_profiler
+
+        self.assertTrue((onnx_context_dir() / 'Dockerfile').is_file())
+        self.assertEqual(onnx_docker_image(), 'onnx-local:1.0')
+
+        # Makefile exposes build-onnx
+        makefile_text = (Path(__file__).resolve().parent.parent / 'Makefile').read_text(encoding='utf-8')
+        self.assertIn('build-onnx:', makefile_text)
+
+        # pages.py renders the ONNX Utilities install card, profiler warnings, and "Use simplified model" selector
+        pages_src = (Path(__file__).resolve().parent.parent / 'app' / 'ui' / 'pages.py').read_text(encoding='utf-8')
+        self.assertIn('_render_onnx_utility_card', pages_src)
+        self.assertIn('Use simplified model', pages_src)
+        self.assertIn("model_profile.get(\"warning\")", pages_src)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon = Path(tmp)
+            models_dir = cmon / 'models' / 'run1'
+            models_dir.mkdir(parents=True)
+            model_path = models_dir / 'net.onnx'
+            write_model(model_path, [tensor_input('images', [1, 3, 16, 16])])
+
+            class MissingContainerRunner:
+                def run_container(self, *args, **kwargs):
+                    raise RuntimeError("Vendor Docker image 'onnx-local:1.0' is not installed.")
+                def close(self):
+                    pass
+
+            res = run_onnx_profiler(cmon, 'models/run1/net.onnx', simplify=True, runner_factory=MissingContainerRunner)
+            self.assertTrue(res['ok'])
+            self.assertEqual(res['source'], 'local_fallback')
+            self.assertIsNotNone(res['warning'])
+            self.assertTrue(
+                'onnx-local:1.0' in res['warning'] or 'simplification skipped' in res['warning']
+            )
+
+    def test_f22_performance_metric_provenance_and_distinct_latency_fps(self):
+        from app.core.converter import extract_performance_details
+        from app.core.history_db import format_performance_summary, get_conversion, record_conversion
+        from vendor_containers.hailo.cmon.app.converter import extract_hailo_profile_metrics
+
+        # 1. Hailo metric parser honors explicit units and never fabricates missing latency as 1000/fps
+        lat_only, fps_missing = extract_hailo_profile_metrics({'performance': {'latency_us': 2500.0}})
+        self.assertAlmostEqual(lat_only, 2.5)
+        self.assertIsNone(fps_missing)
+
+        lat_missing, fps_only = extract_hailo_profile_metrics({'summary': {'hw_fps': 185.0}})
+        self.assertIsNone(lat_missing)
+        self.assertAlmostEqual(fps_only, 185.0)
+
+        # 2. Worker log parser preserves provenance (estimated vs measured, device, runtime) and missing fields
+        hailo_perf = extract_performance_details([
+            'HAILO_METRICS: latency_ms=na fps=210.5000 source=estimated device=hailo10h runtime=hailo_dfc\n'
+        ])
+        self.assertIsNone(hailo_perf['latency_ms'])
+        self.assertAlmostEqual(hailo_perf['fps'], 210.5)
+        self.assertEqual(hailo_perf['metric_source'], 'estimated')
+        self.assertEqual(hailo_perf['metric_meta']['device'], 'hailo10h')
+
+        qai_perf = extract_performance_details([
+            'QAIHUB_METRICS: latency_ms=4.2000 fps=238.0952 source=measured device=Samsung_Galaxy_S24 runtime=qnn_dlc\n'
+        ])
+        self.assertAlmostEqual(qai_perf['latency_ms'], 4.2)
+        self.assertEqual(qai_perf['metric_source'], 'measured')
+        self.assertEqual(qai_perf['metric_meta']['device'], 'Samsung Galaxy S24')
+
+        # 3. History DB schema persists and formats metric_source and metric_meta
+        with tempfile.TemporaryDirectory() as tmp:
+            db_file = Path(tmp) / 'history.db'
+            rec = record_conversion(
+                run_id='perf_run_1',
+                vendor_slug='hailo',
+                vendor_name='Hailo',
+                original_model_name='yolo.onnx',
+                io_details='in: x [1,3,640,640] float32',
+                settings_summary='hailo10h',
+                status='completed',
+                fps=210.5,
+                latency_ms=None,
+                metric_source='estimated',
+                metric_meta={'device': 'hailo10h', 'runtime': 'hailo_dfc'},
+                db_path=db_file,
+            )
+            fetched = get_conversion('perf_run_1', db_path=db_file)
+            self.assertEqual(fetched['metric_source'], 'estimated')
+            self.assertIsNone(fetched['latency_ms'])
+            self.assertAlmostEqual(fetched['fps'], 210.5)
+            summary_str = format_performance_summary(
+                fetched['fps'], fetched['latency_ms'], fetched['metric_source'], fetched['metric_meta']
+            )
+            self.assertIn('Estimated:', summary_str)
+            self.assertIn('210.5 FPS', summary_str)
+            self.assertIn('hailo10h', summary_str)
+
+    def test_f23_reference_aware_model_and_job_retention(self):
+        import os as _os
+        from app.core.converter import _prune_old_subdirs, collect_protected_workspace_subdirs
+        from app.core.history_db import record_conversion
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            models_dir = root / 'models'
+            jobs_dir = root / 'output' / '.jobs'
+            models_dir.mkdir(parents=True)
+            jobs_dir.mkdir(parents=True)
+            db_path = root / 'history.db'
+
+            # Create 8 model directories and 8 job directories with increasing mtimes
+            model_subdirs = []
+            job_subdirs = []
+            for idx in range(8):
+                mdir = models_dir / f'm_{idx}'
+                mdir.mkdir()
+                mfile = mdir / f'model_{idx}.onnx'
+                mfile.write_bytes(b'onnx')
+                jdir = jobs_dir / f'run_{idx}'
+                jdir.mkdir()
+                (jdir / 'run_manifest.json').write_text(
+                    json.dumps({'inputs': {'model_path': f'models/m_{idx}/model_{idx}.onnx'}}),
+                    encoding='utf-8',
+                )
+                ts = 1_700_000_000 + idx * 10
+                _os.utime(mdir, (ts, ts))
+                _os.utime(jdir, (ts, ts))
+                model_subdirs.append(mdir)
+                job_subdirs.append(jdir)
+
+            # Oldest run_0 is recorded in history DB, and m_1 is referenced in active config.yaml
+            record_conversion(
+                run_id='run_0',
+                vendor_slug='qualcomm',
+                vendor_name='Qualcomm',
+                original_model_name='model_0.onnx',
+                io_details='in: x [1,3,64,64] float32',
+                settings_summary='W8/A8',
+                status='completed',
+                db_path=db_path,
+            )
+            save_config({'model': {'path': 'models/m_1/model_1.onnx'}}, str(root / 'config.yaml'))
+
+            prot_jobs, prot_models, _ = collect_protected_workspace_subdirs(
+                root,
+                current_job_dir=job_subdirs[-1],
+                current_model_dir=model_subdirs[-1],
+                db_path=db_path,
+            )
+            self.assertIn(job_subdirs[0].resolve(), prot_jobs)
+            self.assertIn(model_subdirs[0].resolve(), prot_models)
+            self.assertIn(model_subdirs[1].resolve(), prot_models)
+
+            # Prune keeping only 2 unreferenced subdirs
+            _prune_old_subdirs(jobs_dir, keep=2, protected=prot_jobs)
+            _prune_old_subdirs(models_dir, keep=2, protected=prot_models)
+
+            # History-referenced run_0 / m_0 and active-config m_1 must survive alongside newest subdirs
+            self.assertTrue(job_subdirs[0].is_dir())
+            self.assertTrue(model_subdirs[0].is_dir())
+            self.assertTrue(model_subdirs[1].is_dir())
+            self.assertTrue(model_subdirs[-1].is_dir())
+            # Unreferenced older directory m_2 was pruned
+            self.assertFalse(model_subdirs[2].exists())
+
+    def test_f24_upload_limits_safe_staging_and_archive_validation(self):
+        import zipfile
+        from app.core.upload_limits import (
+            validate_saved_file_size,
+            validate_zip_or_wheel_archive,
+        )
+
+        # 1. Root compose.yaml defines a UI memory limit
+        compose_src = (Path(__file__).resolve().parent.parent / 'compose.yaml').read_text(encoding='utf-8')
+        self.assertIn('mem_limit: ${UI_MEM_LIMIT:-4g}', compose_src)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 2. File size enforcement rejects empty or oversized files
+            empty_file = root / 'empty.onnx'
+            empty_file.write_bytes(b'')
+            with self.assertRaises(ValueError):
+                validate_saved_file_size(empty_file, max_bytes=1024, label='ONNX')
+
+            oversized = root / 'big.onnx'
+            oversized.write_bytes(b'x' * 2048)
+            with self.assertRaises(ValueError):
+                validate_saved_file_size(oversized, max_bytes=1024, label='ONNX')
+
+            # 3. Corrupt archive or path-traversal zip entries are rejected
+            corrupt_zip = root / 'bad.zip'
+            corrupt_zip.write_bytes(b'not-a-zip')
+            with self.assertRaises(ValueError):
+                validate_zip_or_wheel_archive(corrupt_zip, kind='zip')
+
+            traversal_zip = root / 'traversal.zip'
+            with zipfile.ZipFile(traversal_zip, 'w') as zf:
+                zf.writestr('../escape.txt', 'evil')
+            with self.assertRaises(ValueError):
+                validate_zip_or_wheel_archive(traversal_zip, kind='zip')
+
+            # 4. Wheel validation requires *.dist-info/WHEEL or METADATA
+            bad_whl = root / 'fake.whl'
+            with zipfile.ZipFile(bad_whl, 'w') as zf:
+                zf.writestr('hailo/module.py', 'x = 1')
+            with self.assertRaises(ValueError):
+                validate_zip_or_wheel_archive(bad_whl, kind='whl')
+
+            good_whl = root / 'hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl'
+            with zipfile.ZipFile(good_whl, 'w') as zf:
+                zf.writestr('hailo_dataflow_compiler-5.3.0.dist-info/WHEEL', 'Wheel-Version: 1.0\n')
+                zf.writestr('hailo_dataflow_compiler-5.3.0.dist-info/METADATA', 'Name: hailo_dataflow_compiler\n')
+            validate_zip_or_wheel_archive(good_whl, kind='whl')
+
+    def test_f25_docker_image_reference_parsing_exact_tag_and_lock_coordination(self):
+        import docker as _docker
+        from app.core.converter import get_export_lock
+        from app.core.docker_runner import (
+            check_vendor_image,
+            format_image_reference,
+            parse_image_reference,
+            parse_image_repo_and_version,
+            remove_vendor_images,
+        )
+        from app.core.image_builder import get_build_lock
+
+        # 1. Registry host:port, tag, and digest parsing
+        self.assertEqual(
+            parse_image_repo_and_version('localhost:5000/qairt-local:2.45'),
+            ('localhost:5000/qairt-local', '2.45'),
+        )
+        self.assertEqual(
+            parse_image_repo_and_version('localhost:5000/qairt-local'),
+            ('localhost:5000/qairt-local', 'latest'),
+        )
+        parsed_digest = parse_image_reference('registry.local:5000/nxp-local@sha256:abcdef123456')
+        self.assertEqual(parsed_digest['repo'], 'registry.local:5000/nxp-local')
+        self.assertIsNone(parsed_digest['tag'])
+        self.assertEqual(parsed_digest['digest'], 'sha256:abcdef123456')
+        self.assertEqual(
+            format_image_reference('localhost:5000/qairt-local', 'v2.50.0'),
+            'localhost:5000/qairt-local:v2.50.0',
+        )
+
+        # 2. Exact-tag check vs allow_any_repo_tag
+        fake_client = Mock()
+        fake_client.images.get.side_effect = _docker.errors.ImageNotFound('missing exact tag')
+        fake_client.images.list.return_value = [Mock(tags=['qairt-local:v2.50.0'])]
+
+        # Exact tag check for 2.45 fails when only v2.50.0 is installed
+        self.assertIsNotNone(
+            check_vendor_image('qairt-local:2.45', client_factory=lambda: fake_client)
+        )
+        # Landing grid allow_any_repo_tag=True succeeds when another version exists
+        self.assertIsNone(
+            check_vendor_image('qairt-local:2.45', client_factory=lambda: fake_client, allow_any_repo_tag=True)
+        )
+
+        # 3. Image removal coordinates with active export and build locks
+        exp_lock = get_export_lock('qualcomm')
+        self.assertTrue(exp_lock.acquire(blocking=False))
+        try:
+            with self.assertRaises(RuntimeError):
+                remove_vendor_images('qairt-local:2.45', vendor_slug='qualcomm', client_factory=lambda: fake_client)
+        finally:
+            exp_lock.release()
+
+        bld_lock = get_build_lock('qualcomm')
+        self.assertTrue(bld_lock.acquire(blocking=False))
+        try:
+            with self.assertRaises(RuntimeError):
+                remove_vendor_images('qairt-local:2.45', vendor_slug='qualcomm', client_factory=lambda: fake_client)
+        finally:
+            bld_lock.release()
+
+    def test_f26_release_versioning_and_support_documentation(self):
+        import app as toedge_app
+
+        repo_root = Path(__file__).resolve().parent.parent
+        version_file = repo_root / 'VERSION'
+        self.assertTrue(version_file.is_file())
+        ver_str = version_file.read_text(encoding='utf-8').strip()
+        self.assertRegex(ver_str, r'^\d+\.\d+\.\d+$')
+        self.assertEqual(toedge_app.__version__, ver_str)
+
+        for doc_name, required_phrases in (
+            ('SECURITY.md', ('127.0.0.1', 'TOEDGE_AUTH_TOKEN', 'Reporting a Vulnerability')),
+            ('CONTRIBUTING.md', ('Safe Issue & Bug Reporting Guidelines', 'Maintainer Release Checklist', 'generate_reference_example.py')),
+            ('CHANGELOG.md', (f'[{ver_str}]', 'Semantic Versioning')),
+        ):
+            doc_path = repo_root / doc_name
+            self.assertTrue(doc_path.is_file(), f'Missing {doc_name}')
+            content = doc_path.read_text(encoding='utf-8')
+            for phrase in required_phrases:
+                self.assertIn(phrase, content, f'Missing {phrase!r} in {doc_name}')
+
+    def test_f27_publication_hygiene_scanner_and_history_review_guidance(self):
+        from scripts.publication_audit import (
+            REPO_ROOT,
+            is_forbidden_tracked_path,
+            list_git_tracked_files,
+            scan_directory_tree,
+        )
+
+        # 1. Current tracked working tree passes publication hygiene scan
+        tracked = list_git_tracked_files(REPO_ROOT)
+        self.assertEqual(scan_directory_tree(REPO_ROOT, tracked), [])
+
+        # 2. Synthetic fixture catches personal host paths, tracked archives, active configs, and tokens
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_repo = Path(tmp)
+            synthetic_user_path = '/' + 'Users' + '/alice_smith/private_project/model.onnx'
+            (fake_repo / 'README.md').write_text(
+                f'Example path: {synthetic_user_path}\n',
+                encoding='utf-8',
+            )
+            synthetic_tok = 'qaihub_live_' + 'secret_1234567890'
+            (fake_repo / 'config.py').write_text(
+                f'API_TOKEN = "{synthetic_tok}"\n',
+                encoding='utf-8',
+            )
+            (fake_repo / 'sdk.zip').write_bytes(b'PK\x03\x04')
+
+            violations = scan_directory_tree(
+                fake_repo,
+                ['README.md', 'config.py', 'sdk.zip', 'vendor_containers/hailo/cmon/config.yaml'],
+            )
+            self.assertEqual(len(violations), 4)
+            self.assertIsNotNone(is_forbidden_tracked_path('vendor_containers/qualcomm/cmon/config.yaml'))
+            self.assertIsNotNone(is_forbidden_tracked_path('hailo_dfc.whl'))
+            self.assertIsNone(is_forbidden_tracked_path('config_templates/qualcomm.yaml'))
+
+    def test_f28_preserve_restrictive_permissions_during_ownership_repair(self):
+        from app.core.docker_runner import normalize_workspace_ownership
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            private_dir = root / 'private_run'
+            private_dir.mkdir(mode=0o700)
+            private_dir.chmod(0o700)
+
+            private_file = private_dir / 'secret_model.onnx'
+            private_file.write_bytes(b'private-weights')
+            private_file.chmod(0o600)
+
+            readonly_owner_file = private_dir / 'container_out.bin'
+            readonly_owner_file.write_bytes(b'artifact')
+            readonly_owner_file.chmod(0o400)
+
+            normalize_workspace_ownership(private_dir, reference_path=root)
+
+            # 0600 file and 0700 directory must not be widened to group/other readable
+            self.assertEqual(private_file.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(private_dir.stat().st_mode & 0o777, 0o700)
+            # Owner read/write bits are ensured (0400 -> 0600) without granting group/other read
+            self.assertEqual(readonly_owner_file.stat().st_mode & 0o777, 0o600)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -36,23 +36,56 @@ def _coerce_positive_float(val: object) -> float | None:
     return None
 
 
-def _search_metric_keys(obj: object, candidate_keys: tuple[str, ...]) -> float | None:
-    """Recursively search a nested dict/list for the first positive numeric value matching candidate_keys."""
+def _coerce_latency_ms(val: object, key_name: str = "") -> float | None:
+    """Coerce a Hailo latency field to milliseconds, honoring explicit `_us` / `_sec` / `_s` unit suffixes."""
+    k_lower = str(key_name or "").lower()
+    if isinstance(val, str):
+        s_lower = val.strip().lower()
+        if s_lower.endswith("us"):
+            raw = _coerce_positive_float(s_lower[:-2].strip())
+            return (raw / 1000.0) if raw is not None else None
+        if s_lower.endswith("ms"):
+            return _coerce_positive_float(s_lower[:-2].strip())
+        if s_lower.endswith("s") and not s_lower.endswith("fps"):
+            raw = _coerce_positive_float(s_lower[:-1].strip())
+            return (raw * 1000.0) if raw is not None else None
+    num = _coerce_positive_float(val)
+    if num is None:
+        return None
+    if k_lower.endswith("_us") or "microsecond" in k_lower:
+        return num / 1000.0
+    if k_lower.endswith("_sec") or k_lower.endswith("_s"):
+        return num * 1000.0
+    return num
+
+
+def _search_metric_keys(obj: object, candidate_keys: tuple[str, ...], *, is_latency: bool = False) -> float | None:
+    """Search known Hailo DFC profiler summary dictionaries for an explicit metric key."""
     if isinstance(obj, dict):
-        lower_map = {str(k).lower(): v for k, v in obj.items()}
+        lower_map = {str(k).lower(): (str(k), v) for k, v in obj.items()}
         for key in candidate_keys:
             if key in lower_map:
-                coerced = _coerce_positive_float(lower_map[key])
+                orig_k, raw_v = lower_map[key]
+                coerced = (
+                    _coerce_latency_ms(raw_v, orig_k)
+                    if is_latency
+                    else _coerce_positive_float(raw_v)
+                )
                 if coerced is not None:
                     return coerced
-        for v in obj.values():
-            if isinstance(v, (dict, list)):
-                found = _search_metric_keys(v, candidate_keys)
+        for sec_name in ("performance", "summary", "hw_summary", "latency", "throughput", "metrics"):
+            if sec_name in lower_map and isinstance(lower_map[sec_name][1], (dict, list)):
+                found = _search_metric_keys(lower_map[sec_name][1], candidate_keys, is_latency=is_latency)
+                if found is not None:
+                    return found
+        for _, raw_v in lower_map.values():
+            if isinstance(raw_v, (dict, list)):
+                found = _search_metric_keys(raw_v, candidate_keys, is_latency=is_latency)
                 if found is not None:
                     return found
     elif isinstance(obj, list):
         for item in obj:
-            found = _search_metric_keys(item, candidate_keys)
+            found = _search_metric_keys(item, candidate_keys, is_latency=is_latency)
             if found is not None:
                 return found
     return None
@@ -60,11 +93,11 @@ def _search_metric_keys(obj: object, candidate_keys: tuple[str, ...]) -> float |
 
 def extract_hailo_profile_metrics(profile_export: object) -> tuple[float | None, float | None]:
     """
-    Extract `(latency_ms, fps)` from `ClientRunner.profile()` output.
+    Extract `(latency_ms, fps)` from `ClientRunner.profile()` output without inventing missing values.
 
     `ClientRunner.profile()` returns `(summary_json, csv_table, latency_data, accuracy_data)`.
-    Single-context models report FPS/latency directly in `summary_json` / `latency_data`;
-    multi-context models without `runtime_data` may omit FPS/latency (returning `(None, None)`).
+    Note: Hailo pipelined / multi-context throughput (`fps`) is NOT the reciprocal of single-frame
+    `latency_ms`, so missing latency is never fabricated as `1000.0 / fps` (nor vice versa).
     """
     summary_obj: object = None
     latency_obj: object = None
@@ -99,26 +132,29 @@ def extract_hailo_profile_metrics(profile_export: object) -> tuple[float | None,
 
     fps = _search_metric_keys(
         summary_obj,
-        ("fps", "hw_fps", "max_fps", "throughput", "frames_per_second", "stream_fps"),
+        ("fps", "hw_fps", "max_fps", "frames_per_second", "stream_fps"),
+        is_latency=False,
     )
-    latency_ms = _search_metric_keys(
-        summary_obj,
-        ("latency_ms", "hw_latency_ms", "total_latency_ms", "batch_latency_ms", "latency", "hw_latency", "total_latency"),
+    latency_keys = (
+        "latency_ms",
+        "hw_latency_ms",
+        "total_latency_ms",
+        "batch_latency_ms",
+        "latency_us",
+        "hw_latency_us",
+        "latency_sec",
+        "latency_s",
+        "hw_latency",
+        "total_latency",
+        "latency",
     )
+    latency_ms = _search_metric_keys(summary_obj, latency_keys, is_latency=True)
     if latency_ms is None and latency_obj is not None:
-        direct_lat = _coerce_positive_float(latency_obj)
+        direct_lat = _coerce_latency_ms(latency_obj)
         if direct_lat is not None:
             latency_ms = direct_lat
         else:
-            latency_ms = _search_metric_keys(
-                latency_obj,
-                ("latency_ms", "hw_latency_ms", "total_latency_ms", "latency", "hw_latency", "total_latency"),
-            )
-
-    if fps is not None and latency_ms is None and fps > 0:
-        latency_ms = 1000.0 / fps
-    elif latency_ms is not None and fps is None and latency_ms > 0:
-        fps = 1000.0 / latency_ms
+            latency_ms = _search_metric_keys(latency_obj, latency_keys, is_latency=True)
 
     return latency_ms, fps
 
@@ -509,13 +545,14 @@ class Converter:
                 profile_export = fresh_runner.profile()
 
             latency_ms, fps = extract_hailo_profile_metrics(profile_export)
-            if latency_ms is not None and fps is not None:
+            hw_arch = str((self.cfg.get("hardware") or {}).get("hw_arch") or "hailo").strip()
+            metric_source = "measured" if runtime_data_arg else "estimated"
+            if latency_ms is not None or fps is not None:
+                lat_token = f"{latency_ms:.4f}" if latency_ms is not None else "na"
+                fps_token = f"{fps:.4f}" if fps is not None else "na"
                 print(
-                    f"Estimated latency: {latency_ms:.2f} ms | Throughput: {fps:.2f} FPS",
-                    flush=True,
-                )
-                print(
-                    f"HAILO_METRICS: latency_ms={latency_ms:.4f} fps={fps:.4f}",
+                    f"HAILO_METRICS: latency_ms={lat_token} fps={fps_token} "
+                    f"source={metric_source} device={hw_arch} runtime=hailo_dfc",
                     flush=True,
                 )
             else:

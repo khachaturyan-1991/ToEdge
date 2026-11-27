@@ -296,7 +296,6 @@ class ImageBuildJob:
             self.logs.append(f"\nBuild failed: {self.error}\n")
             self.status = "failed"
         finally:
-            normalize_workspace_ownership(self.context_dir)
             if client is not None:
                 try:
                     client.close()

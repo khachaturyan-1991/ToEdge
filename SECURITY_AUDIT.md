@@ -53,3 +53,29 @@ done
 | 2026-11-27 | `Dockerfile.ui` (`python:3.12.16-slim-bookworm`) + 6 worker Dockerfiles | `pip==25.0.1` (`CVE-2025-8869`, `CVE-2026-1703`, `CVE-2026-3219`, `CVE-2026-6357`, `CVE-2026-8643`, `CVE-2026-13346`) | **Remediated in source**: All 7 Dockerfiles now upgrade to `pip>=26.2` and execute `python -m pip check` during image build. Note: `CVE-2025-8869` tar extraction fallback is also mitigated at runtime by Python 3.12.16's native PEP 706 `tarfile` extraction filter, and `pip` is not invoked by the running NiceGUI web request path. |
 | 2026-11-27 | `requirements.txt` (`nicegui==4.0.0`, `PyYAML==6.0.4`, `docker==7.2.0`, `onnx==1.23.2`, `Pillow==13.0.0`, `numpy==2.5.5`) | PyPI exact-version advisory check | **0 advisories reported** across all 6 direct pinned packages and 54 transitive packages in `toedge-ui:latest`. |
 | 2026-11-27 | Container OS & Vendor SDK Images | Debian Bookworm / Ubuntu 22.04 & 24.04 base images | **Scope boundary**: The PyPI JSON check covers Python packages only, not Debian/Ubuntu OS packages or proprietary vendor SDK binaries. Run `trivy image` per Section 2.3 whenever rebuilding `toedge-ui:latest` or vendor images. |
+
+---
+
+## 4. Pre-Publication Working Tree & Git History Review (`F27`)
+
+Before publishing the repository or pushing a public release branch:
+
+1. **Automated Tracked-File Hygiene Scan**:
+   ```bash
+   python3 scripts/publication_audit.py --include-git-history
+   ```
+   Verifies that no personal host paths (`/Users/<username>/...`), hardcoded tokens, active `vendor_containers/*/cmon/config.yaml` files, or binary/archive artifacts (`.zip`, `.whl`, `.onnx`, `.hef`, `.dlc`, `.dxnn`) exist in the tracked working tree, and lists reachable Git history authors and deleted historical archives for owner review.
+
+2. **Owner Decision & Optional History Sanitization Workflow**:
+   - If the repository owner wishes to publish a clean public commit history without historical deleted archive blobs or early development paths/identities (never run automatically by tooling):
+     - **Option A (Clean Squash / Orphan Release Branch)**:
+       ```bash
+       git checkout --orphan public-release
+       git add -A
+       git commit -m "Initial public release of ToEdge v0.1.0"
+       ```
+     - **Option B (Selective History Filtering with `git-filter-repo`)**:
+       ```bash
+       git filter-repo --path-glob '*.zip' --path-glob '*.whl' --invert-paths
+       ```
+     - Coordinate any history rewrite with all collaborators, as rewriting commits invalidates existing clones and open pull requests.

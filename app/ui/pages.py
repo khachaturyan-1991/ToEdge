@@ -10,8 +10,9 @@ from uuid import uuid4
 import zipfile
 
 from fastapi import HTTPException
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from nicegui import app, ui, run
+import tempfile
 
 from app.core.calibration_pipeline import ALLOWED_IMAGE_EXTS
 from app.core.config import get_nested, load_config, save_config, set_nested
@@ -29,6 +30,7 @@ from app.core.docker_runner import (
 )
 from app.core.history_db import (
     delete_conversions,
+    format_performance_summary,
     get_conversion,
     list_conversions,
     resolve_db_path,
@@ -45,7 +47,21 @@ from app.core.image_builder import (
     is_supported_sdk_version,
 )
 from app.core.model_inputs import inspect_inputs, local_model_path
-from app.core.onnx_profiler import format_param_bytes, run_onnx_profiler
+from app.core.upload_limits import (
+    ensure_free_disk_space,
+    get_upload_item_size,
+    max_onnx_upload_bytes,
+    max_sdk_archive_bytes,
+    validate_saved_file_size,
+    validate_zip_or_wheel_archive,
+)
+from app.core.onnx_profiler import (
+    format_param_bytes,
+    is_local_onnxsim_available,
+    onnx_context_dir,
+    onnx_docker_image,
+    run_onnx_profiler,
+)
 from app.ui.components import (
     inject_theme,
     render_breadcrumb,
@@ -92,7 +108,8 @@ def install_sdks_page():
             ui.label(daemon_err).classes("text-negative text-sm q-mb-md").props("role=alert")
 
         build_jobs: dict[str, ImageBuildJob | None] = {
-            slug: None for slug in VENDORS
+            **{slug: None for slug in VENDORS},
+            "onnx": None,
         }
         log_widgets: dict[str, ui.textarea] = {}
 
@@ -160,17 +177,24 @@ def install_sdks_page():
                             async def upload_qualcomm_zip(event):
                                 zip_uploader.disable()
                                 zip_btn.disable()
+                                tmp_dest: Path | None = None
                                 try:
                                     fname = Path(event.file.name.replace("\\", "/")).name
                                     if Path(fname).suffix.lower() != ".zip":
                                         raise ValueError("Please upload a .zip file.")
+                                    pre_sz = get_upload_item_size(event.file)
+                                    if pre_sz is not None and pre_sz > max_sdk_archive_bytes():
+                                        raise ValueError("Uploaded .zip archive exceeds maximum allowed size.")
+                                    ensure_free_disk_space(vendor_dir, required_bytes=pre_sz or 0)
                                     vendor_dir.mkdir(parents=True, exist_ok=True)
                                     dest = vendor_dir / fname
-                                    tmp_dest = vendor_dir / f".{fname}.part"
+                                    tmp_dest = vendor_dir / f".{fname}.{uuid4().hex}.part"
                                     await event.file.save(tmp_dest)
-                                    with zipfile.ZipFile(tmp_dest, "r") as zf:
-                                        if not zf.namelist():
-                                            raise ValueError("Uploaded .zip archive is empty.")
+                                    await run.io_bound(
+                                        validate_zip_or_wheel_archive,
+                                        tmp_dest,
+                                        kind="zip",
+                                    )
                                     tmp_dest.replace(dest)
                                     qualcomm_zip_state["name"] = fname
                                     zip_ver = extract_qualcomm_zip_version(fname)
@@ -183,6 +207,11 @@ def install_sdks_page():
                                     zip_status.set_text(f"Archive upload failed: {exc}")
                                     zip_status.classes(replace="text-sm text-negative")
                                 finally:
+                                    if tmp_dest is not None and tmp_dest.exists():
+                                        try:
+                                            tmp_dest.unlink()
+                                        except OSError:
+                                            pass
                                     zip_uploader.reset()
                                     zip_uploader.enable()
                                     zip_btn.enable()
@@ -240,17 +269,24 @@ def install_sdks_page():
                             async def upload_hailo_whl(event):
                                 whl_uploader.disable()
                                 whl_btn.disable()
+                                tmp_dest: Path | None = None
                                 try:
                                     fname = Path(event.file.name.replace("\\", "/")).name
                                     if Path(fname).suffix.lower() != ".whl":
                                         raise ValueError("Please upload a .whl file.")
+                                    pre_sz = get_upload_item_size(event.file)
+                                    if pre_sz is not None and pre_sz > max_sdk_archive_bytes():
+                                        raise ValueError("Uploaded .whl file exceeds maximum allowed size.")
+                                    ensure_free_disk_space(vendor_dir, required_bytes=pre_sz or 0)
                                     vendor_dir.mkdir(parents=True, exist_ok=True)
                                     dest = vendor_dir / fname
-                                    tmp_dest = vendor_dir / f".{fname}.part"
+                                    tmp_dest = vendor_dir / f".{fname}.{uuid4().hex}.part"
                                     await event.file.save(tmp_dest)
-                                    with zipfile.ZipFile(tmp_dest, "r") as zf:
-                                        if not zf.namelist():
-                                            raise ValueError("Uploaded .whl archive is empty.")
+                                    await run.io_bound(
+                                        validate_zip_or_wheel_archive,
+                                        tmp_dest,
+                                        kind="whl",
+                                    )
                                     tmp_dest.replace(dest)
                                     hailo_whl_state["name"] = fname
                                     whl_ver = extract_hailo_wheel_version(fname)
@@ -263,6 +299,11 @@ def install_sdks_page():
                                     whl_status.set_text(f"Wheel upload failed: {exc}")
                                     whl_status.classes(replace="text-sm text-negative")
                                 finally:
+                                    if tmp_dest is not None and tmp_dest.exists():
+                                        try:
+                                            tmp_dest.unlink()
+                                        except OSError:
+                                            pass
                                     whl_uploader.reset()
                                     whl_uploader.enable()
                                     whl_btn.enable()
@@ -441,9 +482,11 @@ def install_sdks_page():
                     build_status.classes(replace="text-sm")
                     try:
                         removed = await run.io_bound(
-                            remove_vendor_images,
-                            image_tag if chosen_ver == "all" else image_repo,
-                            None if chosen_ver == "all" else chosen_ver,
+                            lambda: remove_vendor_images(
+                                image_tag if chosen_ver == "all" else image_repo,
+                                None if chosen_ver == "all" else chosen_ver,
+                                vendor_slug=slug,
+                            )
                         )
                         remove_dialog.close()
                         updated_vers = list_installed_vendor_versions(image_repo)
@@ -563,6 +606,101 @@ def install_sdks_page():
             if not info["enabled"] or info["adapter"] is None:
                 continue
             _render_vendor_install_card(slug, info)
+
+        def _render_onnx_utility_card() -> None:
+            onnx_tag = onnx_docker_image()
+            onnx_repo = onnx_tag.split(":", 1)[0].strip()
+            installed_vers = list_installed_vendor_versions(onnx_repo)
+            is_ready = bool(installed_vers) or (check_vendor_image(onnx_tag) is None)
+            local_onnxsim = is_local_onnxsim_available()
+
+            with ui.element("div").classes("tactile-card"):
+                with ui.row().classes("items-center justify-between w-full q-mb-md"):
+                    with ui.row().classes("items-center gap-2"):
+                        ui.icon("analytics").style("font-size:1.5rem; color:var(--accent);")
+                        ui.label("ONNX Utilities (Profiler & onnxsim Simplifier)").style(
+                            "font-size:1.1rem; font-weight:600; color:var(--text-primary);"
+                        )
+                    onnx_status_pill = ui.label(
+                        _format_ready_pill(onnx_repo, installed_vers, onnx_tag, is_ready)
+                    ).classes(
+                        "save-indicator saved" if is_ready else "save-indicator missing"
+                    ).style("margin-bottom:0;")
+
+                ui.label(
+                    "Optional helper container (onnx-local:1.0) providing isolated ONNX graph profiling and onnxsim simplification. "
+                    + (
+                        "Local fallback: onnx inspection + local onnxsim available."
+                        if local_onnxsim
+                        else "Local fallback: in-process ONNX inspection is always available; install this container to enable onnxsim (.simplified.onnx)."
+                    )
+                ).classes("config-field-help q-mb-md")
+
+                with ui.row().classes("items-center justify-between w-full q-mt-md"):
+                    onnx_build_status = ui.label("Installed" if is_ready else "").classes("text-sm")
+                    with ui.row().classes("items-center gap-3"):
+                        onnx_remove_btn = ui.button("Remove", icon="delete").props("outline color=negative")
+                        onnx_remove_btn.set_visibility(is_ready)
+                        onnx_install_btn = ui.button(
+                            "Rebuild Utility Container" if is_ready else "Install Utility Container",
+                            icon="build",
+                        ).props("color=primary")
+
+                with ui.expansion("Build log", icon="terminal").classes("w-full q-mt-sm"):
+                    log_widgets["onnx"] = ui.textarea().props("readonly outlined").classes("w-full")
+
+                async def run_onnx_build():
+                    onnx_install_btn.disable()
+                    onnx_build_status.set_text(f"Installing {onnx_tag}…")
+                    onnx_build_status.classes(replace="text-sm")
+                    job = ImageBuildJob("onnx", onnx_context_dir(), onnx_tag)
+                    build_jobs["onnx"] = job
+                    log_widgets["onnx"].set_value("")
+                    try:
+                        await run.io_bound(job.start)
+                        refresh_build_logs()
+                        if job.status == "completed":
+                            updated_vers = list_installed_vendor_versions(onnx_repo)
+                            onnx_build_status.set_text(f"Installed {onnx_tag}")
+                            onnx_build_status.classes(replace="text-sm text-positive")
+                            onnx_status_pill.set_text(_format_ready_pill(onnx_repo, updated_vers, onnx_tag, True))
+                            onnx_status_pill.classes(replace="save-indicator saved")
+                            onnx_install_btn.set_text("Rebuild Utility Container")
+                            onnx_remove_btn.set_visibility(True)
+                        else:
+                            onnx_build_status.set_text(job.error or "Failed")
+                            onnx_build_status.classes(replace="text-sm text-negative")
+                    except Exception as exc:
+                        onnx_build_status.set_text(f"Failed: {exc}")
+                        onnx_build_status.classes(replace="text-sm text-negative")
+                    finally:
+                        onnx_install_btn.enable()
+
+                async def remove_onnx_image():
+                    onnx_remove_btn.disable()
+                    onnx_install_btn.disable()
+                    try:
+                        removed = await run.io_bound(
+                            lambda: remove_vendor_images(onnx_tag, None, vendor_slug="onnx")
+                        )
+                        updated_vers = list_installed_vendor_versions(onnx_repo)
+                        still_ready = bool(updated_vers) or (check_vendor_image(onnx_tag) is None)
+                        onnx_status_pill.set_text(_format_ready_pill(onnx_repo, updated_vers, onnx_tag, still_ready))
+                        onnx_status_pill.classes(replace="save-indicator saved" if still_ready else "save-indicator missing")
+                        onnx_remove_btn.set_visibility(still_ready)
+                        onnx_install_btn.set_text("Rebuild Utility Container" if still_ready else "Install Utility Container")
+                        onnx_build_status.set_text(f"Removed {', '.join(removed)}" if removed else "No image found")
+                    except Exception as exc:
+                        onnx_build_status.set_text(f"Remove failed: {exc}")
+                        onnx_build_status.classes(replace="text-sm text-negative")
+                    finally:
+                        onnx_remove_btn.enable()
+                        onnx_install_btn.enable()
+
+                onnx_install_btn.on_click(run_onnx_build)
+                onnx_remove_btn.on_click(remove_onnx_image)
+
+        _render_onnx_utility_card()
 
         ui.timer(0.5, refresh_build_logs)
 
@@ -793,9 +931,35 @@ def vendor_config_page(slug: str):
                         ).classes("model-profile-pill")
                         ui.label(f"Opset: {opset_ver}").classes("model-profile-pill")
                     if model_profile.get("simplified_rel_path"):
-                        ui.label(
-                            f"● Simplified model saved: {model_profile['simplified_rel_path']}"
-                        ).classes("text-sm text-positive q-mt-xs")
+                        simplified_rel = str(model_profile["simplified_rel_path"])
+                        with ui.row().classes("items-center gap-3 q-mt-xs"):
+                            ui.label(
+                                f"● Simplified model saved: {simplified_rel} (original preserved at {current_path})"
+                            ).classes("text-sm text-positive")
+                            if simplified_rel != current_path:
+                                async def _use_simplified_model(target_rel=simplified_rel):
+                                    if _is_export_active():
+                                        return
+                                    try:
+                                        simp_inputs = await run.io_bound(
+                                            inspect_inputs,
+                                            local_model_path(adapter.cmon_dir, target_rel),
+                                        )
+                                        await apply_inspection(target_rel, simp_inputs)
+                                    except Exception as exc:
+                                        nonlocal model_error
+                                        model_error = f"Failed to select simplified model: {exc}"
+                                        model_details.refresh()
+
+                                ui.button(
+                                    "Use simplified model",
+                                    icon="check_circle",
+                                    on_click=_use_simplified_model,
+                                ).props("outline dense color=positive")
+                    if model_profile.get("warning"):
+                        ui.label(f"▲ {model_profile['warning']}").classes("text-warning text-sm q-mt-xs").props(
+                            "role=status"
+                        )
             if model_error:
                 ui.label(model_error).classes("text-negative").props("role=alert")
 
@@ -807,7 +971,24 @@ def vendor_config_page(slug: str):
                 replace="model-picker-path" + ("" if current_path else " empty")
             )
 
-        def apply_inspection(model_path: str, inputs: list[dict]):
+        def _prepare_calibration_locked():
+            export_lock = get_export_lock(slug)
+            if not export_lock.acquire(blocking=False):
+                return
+            try:
+                cal_dir = adapter.cmon_dir / "calibration"
+                images_dir = cal_dir / "images"
+                if images_dir.is_dir() and any(
+                    p.is_file() and p.suffix.lower() in ALLOWED_IMAGE_EXTS for p in images_dir.iterdir()
+                ):
+                    try:
+                        adapter.prepare_calibration(config, dest_dir=cal_dir)
+                    except Exception:
+                        pass
+            finally:
+                export_lock.release()
+
+        async def apply_inspection(model_path: str, inputs: list[dict]):
             nonlocal model_error, last_known_mtime_ns
             updated = adapter.sync_config_with_inputs(config, model_path, inputs)
             try:
@@ -821,20 +1002,7 @@ def vendor_config_page(slug: str):
             config.update(updated)
             model_error = adapter.input_error(inputs)
             if model_error is None:
-                export_lock = get_export_lock(slug)
-                if export_lock.acquire(blocking=False):
-                    try:
-                        cal_dir = adapter.cmon_dir / "calibration"
-                        images_dir = cal_dir / "images"
-                        if images_dir.is_dir() and any(
-                            p.is_file() and p.suffix.lower() in ALLOWED_IMAGE_EXTS for p in images_dir.iterdir()
-                        ):
-                            try:
-                                adapter.prepare_calibration(config, dest_dir=cal_dir)
-                            except Exception:
-                                pass
-                    finally:
-                        export_lock.release()
+                await run.io_bound(_prepare_calibration_locked)
             save_label.set_text("● All changes saved")
             update_model_picker_ui()
             model_details.refresh()
@@ -855,14 +1023,35 @@ def vendor_config_page(slug: str):
             model_profile = None
             update_export_state()
             model_details.refresh()
+            staging_dir: Path | None = None
+            destination: Path | None = None
+            promoted = False
             try:
                 if Path(event.file.name).suffix.lower() != ".onnx":
                     raise ValueError("Please upload an .onnx model.")
-                relative = Path("models") / uuid4().hex / Path(event.file.name.replace("\\", "/")).name
+                pre_sz = get_upload_item_size(event.file)
+                max_onnx = max_onnx_upload_bytes()
+                if pre_sz is not None and pre_sz > max_onnx:
+                    raise ValueError(
+                        f"ONNX model exceeds maximum allowed upload size ({max_onnx // (1024 * 1024)} MiB)."
+                    )
+                ensure_free_disk_space(adapter.cmon_dir, required_bytes=pre_sz or 0)
+                model_uuid = uuid4().hex
+                clean_name = Path(event.file.name.replace("\\", "/")).name
+                staging_dir = adapter.cmon_dir / "models" / f".staging_{model_uuid}"
+                staging_dir.mkdir(parents=True, exist_ok=True)
+                staged_model = staging_dir / clean_name
+                await event.file.save(staged_model)
+                validate_saved_file_size(
+                    staged_model,
+                    max_bytes=max_onnx,
+                    label="Uploaded ONNX model",
+                )
+                inputs = await run.io_bound(inspect_inputs, staged_model)
+                relative = Path("models") / model_uuid / clean_name
                 destination = adapter.cmon_dir / relative
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                await event.file.save(destination)
-                inputs = await run.io_bound(inspect_inputs, destination)
+                staging_dir.rename(destination.parent)
+                promoted = True
                 prof_result = await run.io_bound(
                     run_onnx_profiler,
                     adapter.cmon_dir,
@@ -871,12 +1060,18 @@ def vendor_config_page(slug: str):
                 )
                 if revision == model_revision:
                     model_profile = prof_result if prof_result.get("ok") else None
-                    apply_inspection(relative.as_posix(), inputs)
+                    await apply_inspection(relative.as_posix(), inputs)
             except Exception as exc:
+                if promoted and destination is not None and destination.parent.is_dir():
+                    import shutil as _shutil
+                    _shutil.rmtree(destination.parent, ignore_errors=True)
                 model_error = f"Model upload failed: {exc}"
                 model_details.refresh()
                 update_export_state()
             finally:
+                if staging_dir is not None and staging_dir.is_dir():
+                    import shutil as _shutil
+                    _shutil.rmtree(staging_dir, ignore_errors=True)
                 uploader.reset()
                 uploader.enable()
                 model_pick_btn.enable()
@@ -970,7 +1165,7 @@ def vendor_config_page(slug: str):
                 prof_result = await run.io_bound(run_onnx_profiler, adapter.cmon_dir, value, False)
                 if revision == model_revision:
                     model_profile = prof_result if prof_result.get("ok") else None
-                    apply_inspection(value, inputs)
+                    await apply_inspection(value, inputs)
             except Exception as exc:
                 if revision == model_revision:
                     config.setdefault("model", {})["inputs"] = []
@@ -1011,9 +1206,15 @@ def vendor_config_page(slug: str):
                 await run.io_bound(current_job.start, adapter)
                 refresh_export()
                 if current_job.status == "completed":
-                    if current_job.fps is not None and current_job.latency_ms is not None:
+                    if current_job.fps is not None or current_job.latency_ms is not None:
+                        perf_summary = format_performance_summary(
+                            current_job.fps,
+                            current_job.latency_ms,
+                            getattr(current_job, "metric_source", None),
+                            getattr(current_job, "metric_meta", None),
+                        )
                         terminal_export_message = (
-                            f"Export completed ({current_job.latency_ms:.2f} ms · {current_job.fps:.2f} FPS). "
+                            f"Export completed ({perf_summary}). "
                             "Files are in the configured output directory."
                         )
                     else:
@@ -1124,16 +1325,32 @@ def build_history_download_response(run_id: str, db_path: Path | str | None = No
             media_type="application/octet-stream",
         )
 
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+    spooled = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b")
+    with zipfile.ZipFile(spooled, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         for fpath in existing_files:
             zf.write(fpath, arcname=fpath.name)
+    total_size = spooled.tell()
+    spooled.seek(0)
     stem = existing_files[0].stem or "model"
     zip_filename = f"{stem}_{vendor_slug}_artifacts.zip"
-    return Response(
-        content=buf.getvalue(),
+
+    def _stream_zip():
+        try:
+            while True:
+                chunk = spooled.read(64 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            spooled.close()
+
+    return StreamingResponse(
+        _stream_zip(),
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{zip_filename}"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="{zip_filename}"',
+            "Content-Length": str(total_size),
+        },
     )
 
 
@@ -1162,7 +1379,7 @@ def history_page():
                 with ui.row().classes("items-center gap-3 flex-1"):
                     search_input = (
                         ui.input(placeholder="Search model, I/O, vendor, or artifact…")
-                        .props("outlined dense clearable")
+                        .props("outlined dense clearable debounce=250")
                         .classes("history-search-input")
                     )
                     vendor_select = (
@@ -1288,10 +1505,13 @@ def history_page():
             "body-cell-performance_display",
             """
             <q-td :props="props">
-                <div v-if="props.row.fps !== null && props.row.fps !== undefined" class="history-io-cell">
-                    <span style="font-weight:600; color:var(--status-positive);">{{ Number(props.row.fps).toFixed(1) }} FPS</span>
+                <div v-if="(props.row.fps !== null && props.row.fps !== undefined) || (props.row.latency_ms !== null && props.row.latency_ms !== undefined)" class="history-io-cell">
+                    <span v-if="props.row.fps !== null && props.row.fps !== undefined" style="font-weight:600; color:var(--status-positive);">{{ Number(props.row.fps).toFixed(1) }} FPS</span>
                     <span v-if="props.row.latency_ms !== null && props.row.latency_ms !== undefined" class="history-settings-sub">
                         {{ Number(props.row.latency_ms).toFixed(2) }} ms
+                    </span>
+                    <span v-if="props.row.metric_provenance_label" class="history-settings-sub">
+                        {{ props.row.metric_provenance_label }}
                     </span>
                 </div>
                 <span v-else style="color:var(--text-muted);">—</span>
@@ -1337,12 +1557,18 @@ def history_page():
                     for part in line.split(" | ")
                     if part.strip()
                 ] or ["—"]
+                src = str(r.get("metric_source") or "").strip().lower()
+                meta = r.get("metric_meta") if isinstance(r.get("metric_meta"), dict) else {}
+                prov_tag = "Measured" if src == "measured" else "Estimated" if src == "estimated" else ""
+                if meta.get("device"):
+                    prov_tag = f"{prov_tag} · {meta['device']}".strip(" ·")
                 rows.append(
                     {
                         **r,
                         "created_at_display": format_timestamp(r.get("created_at", "")),
                         "io_lines": io_lines,
                         "can_download": r.get("status") == "completed" and has_files,
+                        "metric_provenance_label": prov_tag,
                     }
                 )
             history_table.rows = rows

@@ -12,7 +12,7 @@ from threading import Lock, Timer
 import time
 from uuid import uuid4
 
-from app.core.config import save_config
+from app.core.config import load_config, save_config
 from app.core.docker_runner import (
     DockerRunner,
     format_docker_error,
@@ -23,6 +23,7 @@ from app.core.history_db import (
     PROJECT_ROOT,
     discover_artifacts,
     format_io_details,
+    list_conversions,
     record_conversion,
     stage_run_artifacts,
     summarize_settings,
@@ -129,23 +130,162 @@ def snapshot_job_inputs(config: dict, root: Path, job_dir: Path) -> dict:
     return updated
 
 
-def _prune_old_subdirs(parent: Path, keep: int, protected: set[Path] | None = None) -> None:
-    """Keep the `keep` newest subdirectories (plus any protected paths) and remove older ones."""
+def collect_protected_workspace_subdirs(
+    root: Path,
+    *,
+    current_job_dir: Path | None = None,
+    current_model_dir: Path | None = None,
+    db_path: Path | str | None = None,
+) -> tuple[set[Path], set[Path], set[str]]:
+    """
+    Collect `(protected_job_dirs, protected_model_dirs, protected_model_names)` for `root`
+    by inspecting active `config.yaml`, persisted `.active_run.json`, in-flight `_ACTIVE_JOBS`,
+    SQLite conversion history records, and `run_manifest.json` files of retained jobs.
+    """
+    protected_jobs: set[Path] = set()
+    protected_models: set[Path] = set()
+    protected_model_names: set[str] = set()
+
+    if current_job_dir is not None:
+        protected_jobs.add(current_job_dir.resolve())
+    if current_model_dir is not None:
+        protected_models.add(current_model_dir.resolve())
+
+    def _protect_model_rel(raw_rel: str | None) -> None:
+        rel_str = str(raw_rel or "").strip()
+        if not rel_str:
+            return
+        try:
+            m_path = resolve_cmon_path(root, rel_str)
+            models_root = (root / "models").resolve()
+            m_resolved = m_path.resolve()
+            rel_to_models = m_resolved.relative_to(models_root)
+            if rel_to_models.parts:
+                protected_models.add((models_root / rel_to_models.parts[0]).resolve())
+            else:
+                protected_models.add(m_resolved.parent)
+        except Exception:
+            pass
+        base_name = Path(rel_str.replace("\\", "/")).name
+        if base_name:
+            protected_model_names.add(base_name)
+
+    # 1. Active config.yaml on disk
+    active_cfg_path = root / "config.yaml"
+    if active_cfg_path.is_file():
+        try:
+            active_cfg = load_config(active_cfg_path)
+            _protect_model_rel((active_cfg.get("model") or {}).get("path"))
+            _protect_model_rel((active_cfg.get("inputs") or {}).get("onnx"))
+        except Exception:
+            pass
+
+    # 2. Persisted .active_run.json
+    active_state = read_active_run_state(root)
+    if isinstance(active_state, dict):
+        jdir = active_state.get("job_dir")
+        if jdir:
+            protected_jobs.add(Path(jdir).resolve())
+        rid = str(active_state.get("run_id") or "").strip()
+        if rid:
+            protected_jobs.add((root / "output" / ".jobs" / rid).resolve())
+
+    # 3. In-memory active jobs
+    with _VENDOR_LOCKS_GUARD:
+        active_jobs_list = list(_ACTIVE_JOBS.values())
+    for job in active_jobs_list:
+        if job._job_dir is not None:
+            protected_jobs.add(job._job_dir.resolve())
+        if job.run_id:
+            protected_jobs.add((root / "output" / ".jobs" / job.run_id).resolve())
+        _protect_model_rel((job.config.get("model") or {}).get("path"))
+
+    # 4. SQLite history records
+    eff_db = db_path
+    if eff_db is None:
+        try:
+            root.resolve().relative_to(PROJECT_ROOT.resolve())
+            eff_db = None
+        except ValueError:
+            eff_db = None if os.environ.get("TOEDGE_HISTORY_DB") else (root / "history.db")
+
+    jobs_root = root / "output" / ".jobs"
+    try:
+        if eff_db is None or Path(eff_db).is_file():
+            records = list_conversions(db_path=eff_db)
+            for rec in records:
+                rid = str(rec.get("id") or "").strip()
+                if rid:
+                    j_candidate = (jobs_root / rid).resolve()
+                    protected_jobs.add(j_candidate)
+                orig_name = str(rec.get("original_model_name") or "").strip()
+                if orig_name and orig_name != "—":
+                    protected_model_names.add(orig_name)
+    except Exception:
+        pass
+
+    # 5. Any protected job directory's config.yaml or run_manifest.json model path
+    for jpath in list(protected_jobs):
+        manifest_file = jpath / "run_manifest.json"
+        if manifest_file.is_file():
+            try:
+                mdata = json.loads(manifest_file.read_text(encoding="utf-8"))
+                if isinstance(mdata, dict):
+                    _protect_model_rel((mdata.get("inputs") or {}).get("model_path"))
+            except Exception:
+                pass
+        jcfg_file = jpath / "config.yaml"
+        if jcfg_file.is_file():
+            try:
+                jcfg = load_config(jcfg_file)
+                _protect_model_rel((jcfg.get("model") or {}).get("path"))
+            except Exception:
+                pass
+
+    # 6. Any model subdir containing a file whose basename is referenced by history or active config
+    models_root = root / "models"
+    if models_root.is_dir() and protected_model_names:
+        for sub in models_root.iterdir():
+            if not sub.is_dir():
+                continue
+            try:
+                if any((sub / name).is_file() for name in protected_model_names):
+                    protected_models.add(sub.resolve())
+            except OSError:
+                pass
+
+    return protected_jobs, protected_models, protected_model_names
+
+
+def _prune_old_subdirs(
+    parent: Path,
+    keep: int,
+    protected: set[Path] | None = None,
+) -> list[str]:
+    """
+    Keep the `keep` newest unreferenced subdirectories (plus all `protected` paths)
+    and remove older unreferenced subdirectories, returning a list of any cleanup warnings.
+    """
+    warnings: list[str] = []
     if not parent.is_dir():
-        return
+        return warnings
     protected_resolved = {p.resolve() for p in (protected or set())}
     subdirs = sorted(
         (d for d in parent.iterdir() if d.is_dir()),
         key=lambda d: d.stat().st_mtime,
         reverse=True,
     )
-    retained = 0
+    retained_unprotected = 0
     for d in subdirs:
         if d.resolve() in protected_resolved:
             continue
-        retained += 1
-        if retained > keep:
-            shutil.rmtree(d, ignore_errors=True)
+        retained_unprotected += 1
+        if retained_unprotected > keep:
+            try:
+                shutil.rmtree(d)
+            except OSError as exc:
+                warnings.append(f"Could not prune old directory '{d}': {exc}")
+    return warnings
 
 
 def _compute_file_sha256(path: Path | None) -> str | None:
@@ -209,6 +349,8 @@ def build_run_manifest(
     artifact_paths: list[str],
     latency_ms: float | None,
     fps: float | None,
+    metric_source: str | None = None,
+    metric_meta: dict | None = None,
 ) -> dict:
     """Construct a per-run provenance manifest capturing toolchain, input hashes, and effective config."""
     cal_sha = None
@@ -246,23 +388,78 @@ def build_run_manifest(
             "artifact_paths": list(artifact_paths),
             "latency_ms": latency_ms,
             "fps": fps,
+            "metric_source": metric_source,
+            "metric_meta": dict(metric_meta) if isinstance(metric_meta, dict) else {},
         },
+    }
+
+
+def extract_performance_details(logs) -> dict:
+    """
+    Parse structured performance metrics and provenance from worker stdout logs.
+
+    Recognizes `QAIHUB_METRICS:`, `HAILO_METRICS:`, and `TOEDGE_METRICS:` lines with
+    `latency_ms=<num|na> fps=<num|na>` and optional key=value tokens (`source=estimated|measured`,
+    `device=...`, `runtime=...`). Keeps missing latency or FPS as `None` rather than inventing values.
+    """
+    text = "".join(logs) if not isinstance(logs, str) else logs
+    matches = list(
+        re.finditer(
+            r"(TOEDGE_METRICS|QAIHUB_METRICS|HAILO_METRICS):\s*([^\r\n]+)",
+            text,
+        )
+    )
+    if not matches:
+        return {
+            "latency_ms": None,
+            "fps": None,
+            "metric_source": None,
+            "metric_meta": {},
+        }
+    prefix, payload = matches[-1].group(1), matches[-1].group(2)
+    tokens: dict[str, str] = {}
+    for kv in re.finditer(r"([a-zA-Z0-9_]+)=([^\s]+)", payload):
+        tokens[kv.group(1).lower()] = kv.group(2).strip()
+
+    def _parse_num(raw: str | None) -> float | None:
+        if not raw or raw.lower() in ("na", "none", "null", "-"):
+            return None
+        try:
+            val = float(raw)
+            return val if val > 0 else None
+        except ValueError:
+            return None
+
+    latency_ms = _parse_num(tokens.get("latency_ms"))
+    fps = _parse_num(tokens.get("fps"))
+    default_source = (
+        "measured"
+        if prefix == "QAIHUB_METRICS"
+        else "estimated"
+        if prefix == "HAILO_METRICS"
+        else "estimated"
+    )
+    source = tokens.get("source") or (default_source if (latency_ms is not None or fps is not None) else None)
+    meta: dict[str, object] = {}
+    if source:
+        meta["source"] = source
+        meta["units"] = {"latency": "ms", "throughput": "fps"}
+    for extra_key in ("device", "runtime", "batch", "context_count"):
+        if extra_key in tokens:
+            meta[extra_key] = tokens[extra_key].replace("_", " ") if extra_key == "device" else tokens[extra_key]
+
+    return {
+        "latency_ms": latency_ms,
+        "fps": fps,
+        "metric_source": source,
+        "metric_meta": meta,
     }
 
 
 def extract_performance_metrics(logs) -> tuple[float | None, float | None]:
     """Parse `(latency_ms, fps)` from worker stdout logs (`QAIHUB_METRICS:`, `HAILO_METRICS:`, or `TOEDGE_METRICS:`)."""
-    text = "".join(logs) if not isinstance(logs, str) else logs
-    matches = list(
-        re.finditer(
-            r"(?:TOEDGE_METRICS|QAIHUB_METRICS|HAILO_METRICS):\s*latency_ms=([0-9]+(?:\.[0-9]+)?)\s+fps=([0-9]+(?:\.[0-9]+)?)",
-            text,
-        )
-    )
-    if not matches:
-        return None, None
-    last = matches[-1]
-    return float(last.group(1)), float(last.group(2))
+    details = extract_performance_details(logs)
+    return details["latency_ms"], details["fps"]
 
 
 def active_run_file_path(root: Path) -> Path:
@@ -484,6 +681,8 @@ class ConversionJob:
         self.run_id: str | None = None
         self.latency_ms: float | None = None
         self.fps: float | None = None
+        self.metric_source: str | None = None
+        self.metric_meta: dict = {}
         self.cancel_requested: bool = False
         self._timed_out: bool = False
         self._active_runner = None
@@ -588,8 +787,23 @@ class ConversionJob:
             self.config = snapshot_job_inputs(self.config, root, job_dir)
             snapshot = job_dir / 'config.yaml'
             save_config(self.config, str(snapshot))
-            _prune_old_subdirs(root / 'output' / '.jobs', keep=MAX_RETAINED_JOBS, protected={job_dir})
-            _prune_old_subdirs(root / 'models', keep=MAX_RETAINED_MODELS, protected={model_file.parent})
+            protected_jobs, protected_models, _ = collect_protected_workspace_subdirs(
+                root,
+                current_job_dir=job_dir,
+                current_model_dir=model_file.parent,
+            )
+            for warn in _prune_old_subdirs(
+                root / 'output' / '.jobs',
+                keep=MAX_RETAINED_JOBS,
+                protected=protected_jobs,
+            ):
+                self.logs.append(f'Warning: {warn}\n')
+            for warn in _prune_old_subdirs(
+                root / 'models',
+                keep=MAX_RETAINED_MODELS,
+                protected=protected_models,
+            ):
+                self.logs.append(f'Warning: {warn}\n')
 
             selected_ver = str(self.config.get('docker_version') or '').strip()
             if selected_ver and hasattr(adapter, 'image_for_version') and callable(adapter.image_for_version):
@@ -759,8 +973,22 @@ class ConversionJob:
                     _ACTIVE_JOBS.pop(self.vendor_slug, None)
             self._active_runner = None
             if root is not None and isinstance(root, Path):
-                for sub in ('output', 'models', 'calibration'):
-                    normalize_workspace_ownership(root / sub, reference_path=root)
+                scoped_paths: list[Path] = []
+                if self._job_dir is not None and self._job_dir.exists():
+                    scoped_paths.append(self._job_dir)
+                run_out_raw = str((self.config.get('output') or {}).get('directory') or '').strip()
+                if run_out_raw:
+                    try:
+                        scoped_paths.append(resolve_cmon_path(root, run_out_raw))
+                    except Exception:
+                        pass
+                for art_p in self._staged_artifact_paths:
+                    try:
+                        scoped_paths.append(Path(art_p))
+                    except Exception:
+                        pass
+                for target_p in scoped_paths:
+                    normalize_workspace_ownership(target_p, reference_path=root)
             self._record_history(adapter, root, model_file, inputs, job_id)
             if runner:
                 try:
@@ -796,9 +1024,15 @@ class ConversionJob:
             except ValueError:
                 import os
                 db_path = None if os.environ.get('TOEDGE_HISTORY_DB') else (root / 'history.db')
-            latency_ms, fps = extract_performance_metrics(self.logs)
+            perf = extract_performance_details(self.logs)
+            latency_ms = perf["latency_ms"]
+            fps = perf["fps"]
+            metric_source = perf["metric_source"]
+            metric_meta = perf["metric_meta"]
             self.latency_ms = latency_ms
             self.fps = fps
+            self.metric_source = metric_source
+            self.metric_meta = metric_meta
             if self._job_dir is not None and self._job_dir.is_dir():
                 manifest = build_run_manifest(
                     run_id=job_id,
@@ -812,6 +1046,8 @@ class ConversionJob:
                     artifact_paths=artifact_paths,
                     latency_ms=latency_ms,
                     fps=fps,
+                    metric_source=metric_source,
+                    metric_meta=metric_meta,
                 )
                 (self._job_dir / 'run_manifest.json').write_text(
                     json.dumps(manifest, indent=2),
@@ -829,6 +1065,8 @@ class ConversionJob:
                 artifact_paths=artifact_paths,
                 fps=fps,
                 latency_ms=latency_ms,
+                metric_source=metric_source,
+                metric_meta=metric_meta,
                 db_path=db_path,
             )
         except Exception:

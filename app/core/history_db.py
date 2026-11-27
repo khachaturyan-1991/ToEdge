@@ -54,7 +54,9 @@ def init_db(db_path: Path | str | None = None) -> Path:
                 artifact_name TEXT NOT NULL,
                 artifact_paths TEXT NOT NULL,
                 fps REAL,
-                latency_ms REAL
+                latency_ms REAL,
+                metric_source TEXT,
+                metric_meta TEXT
             )
             """
         )
@@ -65,8 +67,38 @@ def init_db(db_path: Path | str | None = None) -> Path:
             conn.execute("ALTER TABLE conversions ADD COLUMN fps REAL")
         if "latency_ms" not in existing_cols:
             conn.execute("ALTER TABLE conversions ADD COLUMN latency_ms REAL")
+        if "metric_source" not in existing_cols:
+            conn.execute("ALTER TABLE conversions ADD COLUMN metric_source TEXT")
+        if "metric_meta" not in existing_cols:
+            conn.execute("ALTER TABLE conversions ADD COLUMN metric_meta TEXT")
         conn.commit()
     return target
+
+
+def format_performance_summary(
+    fps: float | None,
+    latency_ms: float | None,
+    metric_source: str | None = None,
+    metric_meta: dict | None = None,
+) -> str:
+    """Format performance metrics with explicit provenance (`Estimated` vs `Measured`, units, and device/runtime)."""
+    if fps is None and latency_ms is None:
+        return "—"
+    src = str(metric_source or (metric_meta or {}).get("source") or "").strip().lower()
+    prefix = "Measured" if src == "measured" else "Estimated" if src == "estimated" else "Profiled"
+    parts: list[str] = []
+    if latency_ms is not None:
+        parts.append(f"{float(latency_ms):.2f} ms")
+    if fps is not None:
+        parts.append(f"{float(fps):.1f} FPS")
+    meta = metric_meta if isinstance(metric_meta, dict) else {}
+    ctx_parts: list[str] = []
+    if meta.get("device"):
+        ctx_parts.append(str(meta["device"]).replace("_", " "))
+    if meta.get("runtime"):
+        ctx_parts.append(str(meta["runtime"]))
+    ctx_suffix = f" ({' · '.join(ctx_parts)})" if ctx_parts else ""
+    return f"{prefix}: {' · '.join(parts)}{ctx_suffix}"
 
 
 def record_conversion(
@@ -81,6 +113,8 @@ def record_conversion(
     artifact_paths: list[str] | None = None,
     fps: float | None = None,
     latency_ms: float | None = None,
+    metric_source: str | None = None,
+    metric_meta: dict | None = None,
     run_id: str | None = None,
     created_at: str | None = None,
     db_path: Path | str | None = None,
@@ -92,14 +126,20 @@ def record_conversion(
     paths_list = [str(p) for p in (artifact_paths or [])]
     fps_val = float(fps) if fps is not None else None
     lat_val = float(latency_ms) if latency_ms is not None else None
+    meta_dict = dict(metric_meta) if isinstance(metric_meta, dict) else {}
+    src_val = str(metric_source or meta_dict.get("source") or "").strip().lower() or None
+    if src_val and (fps_val is not None or lat_val is not None):
+        meta_dict.setdefault("source", src_val)
+        meta_dict.setdefault("units", {"latency": "ms", "throughput": "fps"})
+    meta_json = json.dumps(meta_dict) if meta_dict else ""
     with sqlite3.connect(str(target)) as conn:
         conn.execute(
             """
             INSERT OR REPLACE INTO conversions (
                 id, created_at, vendor_slug, vendor_name, original_model_name,
                 io_details, settings_summary, status, artifact_name, artifact_paths,
-                fps, latency_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                fps, latency_ms, metric_source, metric_meta
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 rec_id,
@@ -114,6 +154,8 @@ def record_conversion(
                 json.dumps(paths_list),
                 fps_val,
                 lat_val,
+                src_val,
+                meta_json,
             ),
         )
         conn.commit()
@@ -130,6 +172,8 @@ def record_conversion(
         "artifact_paths": paths_list,
         "fps": fps_val,
         "latency_ms": lat_val,
+        "metric_source": src_val,
+        "metric_meta": meta_dict,
     }
 
 
@@ -142,6 +186,12 @@ def _row_to_dict(row: sqlite3.Row) -> dict:
         data["artifact_paths"] = []
     data["fps"] = float(data["fps"]) if data.get("fps") is not None else None
     data["latency_ms"] = float(data["latency_ms"]) if data.get("latency_ms") is not None else None
+    data["metric_source"] = str(data["metric_source"]).strip() if data.get("metric_source") else None
+    try:
+        raw_meta = json.loads(data.get("metric_meta") or "{}")
+        data["metric_meta"] = raw_meta if isinstance(raw_meta, dict) else {}
+    except (json.JSONDecodeError, TypeError):
+        data["metric_meta"] = {}
     return data
 
 

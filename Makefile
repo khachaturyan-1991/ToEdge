@@ -1,4 +1,4 @@
-.PHONY: setup up down build-ui build-qualcomm build-qairt build-qaihub build-hailo build-nxp build-deepx test audit-deps reference-example
+.PHONY: setup up down build-ui build-qualcomm build-qairt build-qaihub build-hailo build-nxp build-deepx build-onnx test audit-deps reference-example
 
 setup:
 	./setup.sh
@@ -30,6 +30,9 @@ build-nxp: setup
 
 build-deepx: setup
 	docker compose -f vendor_containers/deepx/compose.yaml build deepx
+
+build-onnx: setup
+	docker compose -f vendor_containers/onnx/compose.yaml build onnx
 
 test:
 	docker compose run --rm --no-deps -v "$(PWD)/tests:/workspace/tests:ro" ui python -m unittest discover -s tests -v

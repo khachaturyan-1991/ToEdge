@@ -13,6 +13,7 @@ from app.core.calibration_pipeline import (
     resolve_target_hw_dtype_and_layout,
 )
 from app.core.config import get_nested, set_nested
+from app.core.docker_runner import format_image_reference, parse_image_repo_and_version
 from app.core.model_inputs import config_with_inputs
 from app.core.workspace_paths import resolve_cmon_path, validate_output_name
 
@@ -246,25 +247,21 @@ class VendorAdapter(ABC):
         """Return the default Docker image name used for conversion."""
 
     def image_repo(self) -> str:
-        """Return the Docker image repository prefix (e.g. 'qairt-local', 'hailo-local')."""
-        raw = self.docker_image()
-        return raw.split(":", 1)[0].strip()
+        """Return the Docker image repository prefix (e.g. 'qairt-local', 'localhost:5000/qairt-local')."""
+        repo, _ = parse_image_repo_and_version(self.docker_image())
+        return repo
 
     def default_image_version(self) -> str:
-        """Return the default tag version portion of docker_image()."""
-        raw = self.docker_image()
-        if ":" in raw:
-            return raw.split(":", 1)[1].strip() or "latest"
-        return "latest"
+        """Return the default tag/digest version portion of docker_image()."""
+        _, ver = parse_image_repo_and_version(self.docker_image())
+        return ver or "latest"
 
     def image_for_version(self, version: str | None = None) -> str:
-        """Build `<image_repo>:<version>` for a selected version tag."""
+        """Build `<image_repo>:<version>` (or `@sha256:...`) for a selected version tag."""
         ver = str(version or "").strip()
         if not ver:
             return self.docker_image()
-        if ":" in ver:
-            return ver
-        return f"{self.image_repo()}:{ver}"
+        return format_image_reference(self.image_repo(), ver)
 
     def resolve_docker_image(self, config: dict | None = None) -> str:
         """Resolve the active Docker image tag from config['docker_version'] or default docker_image()."""

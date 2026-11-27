@@ -229,13 +229,17 @@ def run_qaihub_compile(cfg: dict) -> Path:
         if prof_status.success:
             profile_data = profile_job.download_profile()
             latency_ms, fps = _extract_latency_and_fps(profile_data)
-            if latency_ms is not None and fps is not None:
+            if latency_ms is not None or fps is not None:
+                lat_token = f"{latency_ms:.4f}" if latency_ms is not None else "na"
+                fps_token = f"{fps:.4f}" if fps is not None else "na"
+                safe_dev = device_name.replace(" ", "_")
                 print(
-                    f"Estimated latency: {latency_ms:.2f} ms | Throughput: {fps:.2f} FPS",
+                    f"Measured latency: {lat_token} ms | Throughput: {fps_token} FPS",
                     flush=True,
                 )
                 print(
-                    f"QAIHUB_METRICS: latency_ms={latency_ms:.4f} fps={fps:.4f}",
+                    f"QAIHUB_METRICS: latency_ms={lat_token} fps={fps_token} "
+                    f"source=measured device={safe_dev} runtime={runtime}",
                     flush=True,
                 )
             else:

@@ -15,6 +15,15 @@ from app.core.config import get_nested, set_nested
 from app.core.converter import get_export_lock
 from app.core.docker_runner import check_vendor_image
 from app.core.model_inputs import local_model_path
+from app.core.upload_limits import (
+    ensure_free_disk_space,
+    get_upload_item_size,
+    max_calibration_file_count,
+    max_calibration_image_bytes,
+    max_calibration_total_bytes,
+    max_script_upload_bytes,
+    validate_saved_file_size,
+)
 
 TOKENS_PATH = Path(__file__).parent / "tokens.css"
 CSS_PATH = Path(__file__).parent / "style.css"
@@ -62,7 +71,7 @@ def render_vendor_grid(vendors: dict[str, dict]) -> None:
             image_ready = (
                 enabled
                 and adapter is not None
-                and check_vendor_image(adapter.docker_image()) is None
+                and check_vendor_image(adapter.docker_image(), allow_any_repo_tag=True) is None
             )
             target_route = f"/vendor/{slug}" if image_ready else "/install"
             with ui.element("div").classes(
@@ -289,15 +298,49 @@ def _render_folder_field(adapter, config: dict, key: str, help_text: str, autosa
                 cal_status.set_text("No .png, .jpg, or .jpeg images found in the selected folder.")
                 cal_status.classes(replace="text-sm text-negative")
                 return
+            max_files = max_calibration_file_count()
+            if len(image_files) > max_files:
+                raise ValueError(
+                    f"Calibration folder contains {len(image_files)} images (maximum allowed is {max_files})."
+                )
+            max_img_bytes = max_calibration_image_bytes()
+            max_tot_bytes = max_calibration_total_bytes()
+            known_total = 0
+            for f in image_files:
+                sz = get_upload_item_size(f)
+                if sz is not None:
+                    if sz <= 0:
+                        raise ValueError(f"Calibration image '{f.name}' is empty.")
+                    if sz > max_img_bytes:
+                        raise ValueError(
+                            f"Calibration image '{f.name}' exceeds per-image limit ({max_img_bytes // (1024 * 1024)} MiB)."
+                        )
+                    known_total += sz
+                    if known_total > max_tot_bytes:
+                        raise ValueError(
+                            f"Calibration folder exceeds aggregate size limit ({max_tot_bytes // (1024 * 1024)} MiB)."
+                        )
+            ensure_free_disk_space(dest_dir.parent, required_bytes=known_total)
             staging_images = staging_dir / "images"
             staging_images.mkdir(parents=True, exist_ok=True)
             seen_names: set[str] = set()
             renamed_duplicates = 0
+            saved_total = 0
             for f in image_files:
                 unique_name, was_renamed = deduplicate_image_filename(f.name, seen_names)
                 if was_renamed:
                     renamed_duplicates += 1
-                await f.save(staging_images / unique_name)
+                img_dest = staging_images / unique_name
+                await f.save(img_dest)
+                saved_total += validate_saved_file_size(
+                    img_dest,
+                    max_bytes=max_img_bytes,
+                    label=f"Calibration image '{unique_name}'",
+                )
+                if saved_total > max_tot_bytes:
+                    raise ValueError(
+                        f"Calibration folder exceeds aggregate size limit ({max_tot_bytes // (1024 * 1024)} MiB)."
+                    )
             cal_status.set_text("Converting calibration images to .npy…")
             processed = await run_mod.io_bound(adapter.prepare_calibration, config, staging_dir)
 
@@ -396,11 +439,15 @@ def _render_file_field(
             if Path(event.file.name).suffix.lower() != ext.lower():
                 raise ValueError(f"Please upload a {ext} file.")
             dest_path = adapter.cmon_dir / target_rel
+            ensure_free_disk_space(dest_path.parent)
             dest_path.parent.mkdir(parents=True, exist_ok=True)
             tmp_path = dest_path.parent / f".{dest_path.name}.{uuid4().hex}.part"
             await event.file.save(tmp_path)
-            if not tmp_path.is_file() or tmp_path.stat().st_size == 0:
-                raise ValueError(f"Uploaded {ext} file is empty.")
+            validate_saved_file_size(
+                tmp_path,
+                max_bytes=max_script_upload_bytes(),
+                label=f"Uploaded {ext} file",
+            )
             tmp_path.replace(dest_path)
             autosave_fn(k, target_rel)
             if callable(hook):

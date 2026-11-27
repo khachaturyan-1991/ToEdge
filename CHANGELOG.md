@@ -1,0 +1,17 @@
+# Changelog
+
+All notable changes to ToEdge are documented in this file.
+This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-11-27
+
+### Added
+- **Unified Multi-Vendor Conversion Platform**:
+  - Local Docker-isolated conversion pipelines for **Qualcomm QAIRT** (`.cpp` + `.bin`), **Qualcomm AI Hub** (`.dlc`, `.onnx`, `.tflite`), **Hailo DFC** (`.hef` + `.har`), **NXP eIQ / LiteRT** (`.tflite`), and **DEEPX DX-COM** (`.dxnn`).
+  - Optional **ONNX Utilities** (`onnx-local:1.0`, `make build-onnx`) container and local fallback for ONNX graph profiling and `onnxsim` simplification.
+- **Reproducibility & Provenance**:
+  - Per-run output directory isolation (`output/runs/<run_id>/`), `artifact_manifest.json` with SHA-256 digests, and `run_manifest.json` capturing Docker image digests, input hashes, effective YAML config, and performance metric provenance (`estimated` vs `measured`).
+  - Synthetic reference model and calibration generator (`scripts/generate_reference_example.py`) and automated dependency/build audit (`scripts/security_audit.py`).
+- **Security & Operational Hardening**:
+  - Default loopback-only UI binding (`127.0.0.1:8080`) with mandatory `TOEDGE_AUTH_TOKEN` enforcement for non-loopback binds.
+  - Canonical workspace path containment (`app/core/workspace_paths.py`), upload size/count/archive validation (`app/core/upload_limits.py`), worker container deadlines/cancellation/restart reconciliation, and restrictive file-mode preservation during ownership repair.

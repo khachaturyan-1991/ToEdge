@@ -85,7 +85,7 @@ bash startapp.sh
 
 Open [http://127.0.0.1:8080](http://127.0.0.1:8080) in your browser:
 - Click **Install SDKs** in the top-right header (or click any vendor card marked `▲ Not installed`) to build only the vendor SDK containers you need at [http://127.0.0.1:8080/install](http://127.0.0.1:8080/install).
-- Or build vendor images from the terminal using `make build-qualcomm` (alias `make build-qairt`), `make build-qaihub`, `make build-hailo`, `make build-nxp`, `make build-deepx`, or `make build-ui`.
+- Or build vendor images from the terminal using `make build-qualcomm` (alias `make build-qairt`), `make build-qaihub`, `make build-hailo`, `make build-nxp`, `make build-deepx`, `make build-onnx` (optional `onnx-local:1.0` utility container with `onnxsim` graph simplification; falls back to in-process ONNX inspection when not built), or `make build-ui`.
 
 ## Reproducible Reference Example Workflow
 

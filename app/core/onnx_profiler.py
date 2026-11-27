@@ -20,6 +20,20 @@ def onnx_docker_image() -> str:
     return (os.environ.get("ONNX_IMAGE") or "").strip() or "onnx-local:1.0"
 
 
+def onnx_context_dir() -> Path:
+    """Return the build context directory for the optional ONNX profiler/simplifier utility container."""
+    return PROJECT_ROOT / "vendor_containers" / "onnx"
+
+
+def is_local_onnxsim_available() -> bool:
+    """Return True if the `onnxsim` package is importable in the local UI Python process."""
+    try:
+        import onnxsim  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
 def _extract_json_payload(raw_output: str) -> dict:
     """Parse JSON output produced by `python -m app.profiler --json`, ignoring leading log lines."""
     text = (raw_output or "").strip()
@@ -149,14 +163,20 @@ def run_onnx_profiler(
         profiler = Profiler(host_model)
         report = profiler.profile()
         actual_simplified_rel: str | None = None
-        warning_msg = f"Container profiler unavailable ({container_error}); used local ONNX inspection."
+        warning_msg = (
+            f"ONNX utility container '{onnx_docker_image()}' unavailable ({container_error}); "
+            "used local ONNX inspection."
+        )
         if simplified_rel:
             try:
                 host_simplified = local_model_path(cmon_dir, simplified_rel)
                 profiler.simplify(host_simplified)
                 actual_simplified_rel = simplified_rel
             except Exception as simp_exc:
-                warning_msg = f"Model profiled locally; simplification skipped ({simp_exc})."
+                warning_msg = (
+                    f"Model profiled locally; simplification skipped ({simp_exc}). "
+                    "Build the ONNX Utilities container on /install (or run 'make build-onnx') to enable onnxsim."
+                )
         return {
             "ok": True,
             "source": "local_fallback",

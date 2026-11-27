@@ -3,6 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.ui
+    mem_limit: ${UI_MEM_LIMIT:-4g}
     ports:
       - "${TOEDGE_BIND_ADDRESS:-127.0.0.1}:${TOEDGE_PORT:-8080}:${TOEDGE_PORT:-8080}"
     volumes:

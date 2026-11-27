@@ -40,12 +40,17 @@ def detect_host_uid_gid(reference_path: Path | str | None = None) -> tuple[int, 
 def normalize_workspace_ownership(
     target_path: Path | str,
     reference_path: Path | str | None = None,
+    *,
+    widen_world_read: bool = False,
 ) -> None:
     """
-    Normalize permissions and UID/GID ownership under a bind-mounted directory.
+    Repair host UID/GID ownership and owner read/write bits under a bind-mounted path
+    without widening restrictive (`0600` / `0700`) group/other permissions unless
+    `widen_world_read=True` is explicitly requested.
 
-    Ensures directories are 0755 and files are at least 0644, and chowns root-created
-    artifacts back to the host user's UID/GID so host users never need `sudo`.
+    Ensures the owner has read/write access (and execute on directories) so the host user
+    can always read/delete container-produced files, and chowns root-created artifacts back
+    to the host user's UID/GID when running as root.
     """
     root = Path(target_path)
     if not root.exists():
@@ -59,9 +64,13 @@ def normalize_workspace_ownership(
                 return
             st = p.stat()
             if p.is_dir():
-                desired_mode = st.st_mode | stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
+                desired_mode = st.st_mode | stat.S_IRWXU
+                if widen_world_read:
+                    desired_mode |= stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
             else:
-                desired_mode = st.st_mode | stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH
+                desired_mode = st.st_mode | stat.S_IRUSR | stat.S_IWUSR
+                if widen_world_read:
+                    desired_mode |= stat.S_IRGRP | stat.S_IROTH
             if (st.st_mode & 0o777) != (desired_mode & 0o777):
                 p.chmod(desired_mode & 0o777)
             if is_root_proc and (uid != 0 or gid != 0) and (st.st_uid == 0 or st.st_gid == 0):
@@ -229,13 +238,62 @@ class DockerRunner:
         self.client.close()
 
 
-def parse_image_repo_and_version(image: str) -> tuple[str, str]:
-    """Split a Docker image reference `<repo>:<version>` into `(repo, version)`."""
+def parse_image_reference(image: str) -> dict[str, str | None]:
+    """
+    Parse a Docker image reference (`[host[:port]/]repo[:tag][@sha256:digest]`) into
+    `{'repo': str, 'tag': str | None, 'digest': str | None, 'version': str}`.
+
+    Correctly handles registry ports (`localhost:5000/qairt-local:2.45`) and digest
+    references (`qairt-local@sha256:...` or `localhost:5000/qairt-local:2.45@sha256:...`).
+    """
     raw = str(image or "").strip()
-    if ":" in raw:
-        repo, ver = raw.split(":", 1)
-        return repo.strip(), ver.strip() or "latest"
-    return raw, "latest"
+    if not raw:
+        return {"repo": "", "tag": None, "digest": None, "version": "latest"}
+
+    digest: str | None = None
+    ref_part = raw
+    if "@" in raw:
+        ref_part, digest_part = raw.split("@", 1)
+        digest = digest_part.strip() or None
+
+    last_slash = ref_part.rfind("/")
+    last_colon = ref_part.rfind(":")
+    if last_colon > last_slash:
+        repo = ref_part[:last_colon].strip()
+        tag = ref_part[last_colon + 1 :].strip() or None
+    else:
+        repo = ref_part.strip()
+        tag = None
+
+    version = tag or (digest if digest else "latest")
+    return {
+        "repo": repo,
+        "tag": tag,
+        "digest": digest,
+        "version": version,
+    }
+
+
+def parse_image_repo_and_version(image: str) -> tuple[str, str]:
+    """Split a Docker image reference into `(repo, version)` handling registry ports and digests."""
+    parsed = parse_image_reference(image)
+    return str(parsed["repo"] or ""), str(parsed["version"] or "latest")
+
+
+def format_image_reference(repo: str, version: str | None = None) -> str:
+    """Format a Docker image reference from `repo` and `version` (tag, digest, or full reference)."""
+    clean_repo = str(repo or "").strip()
+    ver = str(version or "").strip()
+    if not ver:
+        return f"{clean_repo}:latest" if clean_repo else ""
+    if ver.startswith("sha256:"):
+        return f"{clean_repo}@{ver}"
+    if "@" in ver:
+        return ver if "/" in ver or ver.startswith(clean_repo) else f"{clean_repo}@{ver.split('@', 1)[1]}"
+    parsed_ver = parse_image_reference(ver)
+    if parsed_ver["tag"] is not None and parsed_ver["repo"]:
+        return ver
+    return f"{clean_repo}:{ver}"
 
 
 def _version_sort_key(version: str) -> tuple:
@@ -283,8 +341,19 @@ def list_installed_vendor_versions(
     return sorted(versions, key=_version_sort_key, reverse=True)
 
 
-def check_vendor_image(image: str, client_factory=docker.from_env) -> str | None:
-    """Return None if Docker is reachable and the image (or any version of its repo) exists locally, else a warning string."""
+def check_vendor_image(
+    image: str,
+    client_factory=docker.from_env,
+    *,
+    allow_any_repo_tag: bool = False,
+) -> str | None:
+    """
+    Return None if Docker is reachable and `image` exists locally, else a warning string.
+
+    By default (`allow_any_repo_tag=False`), verifies the exact requested image tag or digest.
+    When `allow_any_repo_tag=True` (e.g. landing page vendor readiness summary), accepts any
+    installed version tag for the same repository.
+    """
     client = None
     try:
         client = client_factory()
@@ -294,15 +363,16 @@ def check_vendor_image(image: str, client_factory=docker.from_env) -> str | None
         client.images.get(image)
         return None
     except docker.errors.ImageNotFound:
-        repo, _ = parse_image_repo_and_version(image)
-        prefix = f"{repo}:"
-        try:
-            for img in client.images.list():
-                for tag in getattr(img, "tags", None) or []:
-                    if isinstance(tag, str) and tag.startswith(prefix):
-                        return None
-        except Exception:
-            pass
+        if allow_any_repo_tag:
+            repo, _ = parse_image_repo_and_version(image)
+            prefix = f"{repo}:"
+            try:
+                for img in client.images.list():
+                    for tag in getattr(img, "tags", None) or []:
+                        if isinstance(tag, str) and tag.startswith(prefix):
+                            return None
+            except Exception:
+                pass
         return f"Vendor Docker image '{image}' is not built yet. Build it before clicking Export."
     except Exception as exc:
         msg = format_docker_error(exc)
@@ -321,16 +391,39 @@ def remove_vendor_images(
     image_or_repo: str,
     version: str | None = None,
     client_factory=docker.from_env,
+    *,
+    vendor_slug: str | None = None,
+    force: bool = True,
 ) -> list[str]:
     """
     Remove locally installed Docker image(s) for a vendor repository.
 
+    Coordinates with active export and build locks when `vendor_slug` is provided so
+    in-flight conversions or SDK builds cannot be invalidated mid-run.
     If `version` is None or 'all', all `<repo>:<tag>` images for that vendor are removed.
     Otherwise only `<repo>:<version>` is removed. Returns the list of removed tags.
     """
     repo, default_ver = parse_image_repo_and_version(image_or_repo)
     if not repo:
         raise ValueError("Invalid vendor image repository.")
+
+    export_lock = None
+    build_lock = None
+    if vendor_slug:
+        from app.core.converter import get_export_lock
+        from app.core.image_builder import get_build_lock
+
+        export_lock = get_export_lock(vendor_slug)
+        if not export_lock.acquire(blocking=False):
+            raise RuntimeError(
+                f"Cannot remove {vendor_slug} SDK image while an export job is running."
+            )
+        build_lock = get_build_lock(vendor_slug)
+        if not build_lock.acquire(blocking=False):
+            export_lock.release()
+            raise RuntimeError(
+                f"Cannot remove {vendor_slug} SDK image while an SDK build is running."
+            )
 
     target_ver = str(version or "").strip()
     remove_all = not target_ver or target_ver.lower() == "all"
@@ -340,7 +433,7 @@ def remove_vendor_images(
     try:
         client = client_factory()
         if not remove_all:
-            tags_to_remove = [f"{repo}:{target_ver}"]
+            tags_to_remove = [format_image_reference(repo, target_ver)]
         else:
             prefix = f"{repo}:"
             found: list[str] = []
@@ -349,11 +442,11 @@ def remove_vendor_images(
                     if isinstance(tag, str) and tag.startswith(prefix) and not tag.endswith(":<none>"):
                         if tag not in found:
                             found.append(tag)
-            tags_to_remove = found or [f"{repo}:{default_ver}"]
+            tags_to_remove = found or [format_image_reference(repo, default_ver)]
 
         for tag in tags_to_remove:
             try:
-                client.images.remove(image=tag, force=True)
+                client.images.remove(image=tag, force=force)
                 removed.append(tag)
             except docker.errors.ImageNotFound:
                 continue
@@ -366,6 +459,10 @@ def remove_vendor_images(
                 client.close()
             except Exception:
                 pass
+        if build_lock is not None:
+            build_lock.release()
+        if export_lock is not None:
+            export_lock.release()
 
 
 def inspect_image_provenance(
