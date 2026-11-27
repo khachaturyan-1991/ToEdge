@@ -79,45 +79,58 @@ def _extract_input_spec(cfg: dict, model_path: Path) -> tuple[str, list[int], in
         raise ValueError(
             "DEEPX dx-com requires a single 4D static-shape input tensor (e.g. [1, 3, H, W])."
         )
-
-    # dx-com requires batch size 1 during compilation
-    shape[0] = 1
-    if shape[1] in (1, 3):
+    if shape[0] != 1:
+        raise ValueError(
+            f"DEEPX dx-com requires batch size 1 during compilation; got shape {shape}."
+        )
+    if shape[1] == 3 and shape[3] != 3:
         height, width = int(shape[2]), int(shape[3])
-    elif shape[3] in (1, 3):
+    elif shape[3] == 3 and shape[1] != 3:
         height, width = int(shape[1]), int(shape[2])
-    else:
+    elif shape[1] == 3 and shape[3] == 3:
         height, width = int(shape[2]), int(shape[3])
+    else:
+        raise ValueError(
+            f"DEEPX dx-com image calibration requires a 3-channel RGB input ([1, 3, H, W] or [1, H, W, 3]); got {shape}."
+        )
 
     return name, shape, height, width
 
 
+def _letterbox_rgb(
+    image: Image.Image,
+    size: tuple[int, int],
+    fill_value: int = 114,
+) -> Image.Image:
+    """Letterbox-resize a PIL image to `(target_width, target_height)` RGB with constant padding (114)."""
+    target_width, target_height = size
+    rgb_image = image.convert("RGB")
+    width, height = rgb_image.size
+    if (width, height) == (target_width, target_height):
+        return rgb_image
+
+    scale = min(target_width / width, target_height / height)
+    resized_width = min(max(1, round(width * scale)), target_width)
+    resized_height = min(max(1, round(height * scale)), target_height)
+    resized = rgb_image.resize((resized_width, resized_height), Image.Resampling.BILINEAR)
+    canvas = Image.new("RGB", (target_width, target_height), color=(fill_value, fill_value, fill_value))
+    dx = (target_width - resized_width) / 2
+    dy = (target_height - resized_height) / 2
+    canvas.paste(resized, (round(dx - 0.1), round(dy - 0.1)))
+    return canvas
+
+
 def _prepare_calibration_images(cal_dir: Path, out_dir: Path, height: int, width: int) -> tuple[Path, int]:
     """
-    Return `(dataset_dir, image_count)` containing `.jpg`/`.png` files for dx-com's default_loader.
-    Uses `calibration/images/` if present, otherwise reconstructs `.png` files from `calibration/*.npy`.
+    Return `(dataset_dir, image_count)` containing letterboxed `(width, height)` `.png` files for dx-com.
+    Prefers prepared `calibration/*.npy` tensors when present, otherwise letterboxes raw images from `calibration/images/`.
     """
-    images_dir = cal_dir / "images"
-    if images_dir.is_dir():
-        img_files = sorted(
-            p for p in images_dir.iterdir()
-            if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
-        )
-        if img_files:
-            return images_dir, len(img_files)
+    synth_dir = out_dir / ".dx_calib_images"
+    if synth_dir.is_dir():
+        shutil.rmtree(synth_dir)
 
-    if cal_dir.is_dir():
-        direct_imgs = sorted(
-            p for p in cal_dir.iterdir()
-            if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
-        )
-        if direct_imgs:
-            return cal_dir, len(direct_imgs)
-
-    # Fallback: materialize PNGs from calibration/*.npy tensors if present
     npy_files = sorted(cal_dir.glob("*.npy")) if cal_dir.is_dir() else []
     if npy_files:
-        synth_dir = out_dir / ".dx_calib_images"
         synth_dir.mkdir(parents=True, exist_ok=True)
         written = 0
         for npy_path in npy_files:
@@ -130,23 +143,39 @@ def _prepare_calibration_images(cal_dir: Path, out_dir: Path, height: int, width
                 continue
             for sample in samples:
                 # Convert NCHW (3, H, W) -> HWC (H, W, 3)
-                if sample.ndim == 3 and sample.shape[0] in (1, 3) and sample.shape[2] not in (1, 3):
+                if sample.ndim == 3 and sample.shape[0] == 3 and sample.shape[2] != 3:
                     sample = np.transpose(sample, (1, 2, 0))
                 if sample.dtype != np.uint8:
                     max_val = float(np.max(sample)) if sample.size else 1.0
                     scaled = sample * 255.0 if max_val <= 1.5 else sample
-                    uint8_img = np.clip(scaled, 0, 255).astype(np.uint8)
+                    uint8_img = np.clip(np.round(scaled), 0, 255).astype(np.uint8)
                 else:
                     uint8_img = sample
-                if uint8_img.ndim == 3 and uint8_img.shape[2] == 1:
-                    uint8_img = np.repeat(uint8_img, 3, axis=2)
-                img = Image.fromarray(uint8_img)
-                if img.size != (width, height):
-                    img = img.resize((width, height), Image.Resampling.BILINEAR)
+                img = _letterbox_rgb(Image.fromarray(uint8_img), size=(width, height))
                 img.save(synth_dir / f"{written:05d}.png")
                 written += 1
         if written > 0:
             return synth_dir, written
+
+    images_dir = cal_dir / "images"
+    source_imgs: list[Path] = []
+    if images_dir.is_dir():
+        source_imgs = sorted(
+            p for p in images_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+        )
+    if not source_imgs and cal_dir.is_dir():
+        source_imgs = sorted(
+            p for p in cal_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
+        )
+    if source_imgs:
+        synth_dir.mkdir(parents=True, exist_ok=True)
+        for idx, img_path in enumerate(source_imgs):
+            with Image.open(img_path) as im:
+                letterboxed = _letterbox_rgb(im, size=(width, height))
+                letterboxed.save(synth_dir / f"{idx:05d}.png")
+        return synth_dir, len(source_imgs)
 
     raise FileNotFoundError(
         f"No calibration images found in {images_dir} (or .npy tensors in {cal_dir}). "

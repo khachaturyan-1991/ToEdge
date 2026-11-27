@@ -245,14 +245,18 @@ def main() -> None:
         not isinstance(shape, list)
         or len(shape) != 4
         or shape[0] != 1
-        or shape[1] != 3
+        or (shape[1] != 3 and shape[3] != 3)
         or not all(type(x) is int and x > 0 for x in shape)
     ):
-        parser.error(f"Expected static NCHW [1, 3, H, W] input; got {shape}")
+        parser.error(f"Expected static 4D RGB [1, 3, H, W] or [1, H, W, 3] input; got {shape}")
     if dtype not in ("float32", "float16"):
         parser.error(f"Expected float32 or float16 dtype; got {dtype}")
 
-    _, _, target_h, target_w = shape
+    is_nhwc = (shape[3] == 3 and shape[1] != 3)
+    if is_nhwc:
+        _, target_h, target_w, _ = shape
+    else:
+        _, _, target_h, target_w = shape
     np_dtype = np.float16 if dtype == "float16" else np.float32
 
     images = sorted(
@@ -274,9 +278,11 @@ def main() -> None:
 
     for index, path in enumerate(selected):
         rgb = _load_and_letterbox(path, target_w, target_h)
-        tensor = np.ascontiguousarray(
-            (rgb.astype(np.float32) / 255.0).transpose(2, 0, 1)[None]
-        ).astype(np_dtype)
+        norm = rgb.astype(np.float32) / 255.0
+        if is_nhwc:
+            tensor = np.ascontiguousarray(norm[None]).astype(np_dtype)
+        else:
+            tensor = np.ascontiguousarray(norm.transpose(2, 0, 1)[None]).astype(np_dtype)
         if tensor.shape != tuple(shape):
             raise ValueError(f"Unexpected tensor shape for {path}: {tensor.shape}")
         np.save(output_dir / f"{index:05d}.npy", tensor)

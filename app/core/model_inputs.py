@@ -69,8 +69,8 @@ def local_model_path(root: Path, value: str) -> Path:
     return resolve_cmon_path(root, value)
 
 
-def extract_shape_hw(shape: list | tuple | None) -> tuple[int, int]:
-    """Extract (target_height, target_width) from 4D NCHW [1, 3, H, W] or NHWC [1, H, W, 3]."""
+def extract_shape_hw_and_layout(shape: list | tuple | None) -> tuple[int, int, str]:
+    """Extract `(target_height, target_width, layout)` ('NCHW' or 'NHWC') from a 4D batch-1 RGB shape."""
     if (
         not isinstance(shape, (list, tuple))
         or len(shape) != 4
@@ -78,11 +78,19 @@ def extract_shape_hw(shape: list | tuple | None) -> tuple[int, int]:
         or not all(type(x) is int and x > 0 for x in shape)
     ):
         raise ValueError(f"Expected static 4D input shape [1, 3, H, W] or [1, H, W, 3]; got {shape}")
-    if shape[1] == 3:
-        return int(shape[2]), int(shape[3])
-    if shape[3] == 3:
-        return int(shape[1]), int(shape[2])
-    raise ValueError(f"Expected 3-channel RGB input shape; got {shape}")
+    if shape[1] == 3 and shape[3] != 3:
+        return int(shape[2]), int(shape[3]), "NCHW"
+    if shape[3] == 3 and shape[1] != 3:
+        return int(shape[1]), int(shape[2]), "NHWC"
+    if shape[1] == 3 and shape[3] == 3:
+        return int(shape[2]), int(shape[3]), "NCHW"
+    raise ValueError(f"Expected 3-channel RGB input shape [1, 3, H, W] or [1, H, W, 3]; got {shape}")
+
+
+def extract_shape_hw(shape: list | tuple | None) -> tuple[int, int]:
+    """Extract (target_height, target_width) from 4D NCHW [1, 3, H, W] or NHWC [1, H, W, 3]."""
+    target_h, target_w, _ = extract_shape_hw_and_layout(shape)
+    return target_h, target_w
 
 
 def validate_single_input(

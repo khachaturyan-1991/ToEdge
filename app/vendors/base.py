@@ -10,6 +10,7 @@ from app.core.calibration_pipeline import (
     CalibrationFormat,
     generate_calibration_dataset,
     resolve_target_hw_and_dtype,
+    resolve_target_hw_dtype_and_layout,
 )
 from app.core.config import get_nested, set_nested
 from app.core.model_inputs import config_with_inputs
@@ -101,7 +102,7 @@ class VendorAdapter(ABC):
         """Convert staged calibration/images/* into vendor .npy tensor(s) in dest_dir."""
         cal_dir = dest_dir or (self.cmon_dir / "calibration")
         images_dir = cal_dir / "images"
-        target_h, target_w, dtype = resolve_target_hw_and_dtype(config, self.cmon_dir)
+        target_h, target_w, dtype, layout = resolve_target_hw_dtype_and_layout(config, self.cmon_dir)
         return generate_calibration_dataset(
             images_dir=images_dir,
             output_dir=cal_dir,
@@ -111,6 +112,7 @@ class VendorAdapter(ABC):
             fmt=self.calibration_format,
             max_samples=self.max_calibration_samples,
             overwrite=True,
+            layout=layout,
         )
 
     @staticmethod

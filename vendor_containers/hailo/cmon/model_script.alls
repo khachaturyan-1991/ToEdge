@@ -1,30 +1,6 @@
+# Default model-agnostic Hailo Dataflow Compiler (.alls) script.
+# Applies standard RGB [0, 255] -> [0.0, 1.0] normalization on-chip.
+# Upload a custom .alls script if your model requires layer-specific directives
+# (such as change_output_activation or quantization_param on named nodes).
 normalization1 = normalization([0.0, 0.0, 0.0], [255.0, 255.0, 255.0])
-
-change_output_activation(conv71, sigmoid)
-change_output_activation(conv58, sigmoid)
-change_output_activation(conv44, sigmoid)
-
-quantization_param(output_layer3, precision_mode=a16_w16)
-quantization_param(output_layer6, precision_mode=a16_w16)
-quantization_param(output_layer9, precision_mode=a16_w16)
-
-post_quantization_optimization(
-    finetune,
-    policy=enabled,
-    epochs=10,
-    learning_rate=0.00015,
-    loss_layer_names=[
-        output_layer1,
-        output_layer2,
-        output_layer3,
-        output_layer4,
-        output_layer5,
-        output_layer6,
-        output_layer7,
-        output_layer8,
-        output_layer9
-    ],
-    loss_factors=[1, 1, 2, 1, 1, 2, 1, 1, 2]
-)
-
-allocator_param(spatial_defuse_legacy=True)
+model_optimization_flavor(optimization_level=2, compression_level=1)

@@ -9,11 +9,12 @@ from typing import Literal
 import numpy as np
 from PIL import Image
 
-from app.core.model_inputs import extract_shape_hw, inspect_inputs
+from app.core.model_inputs import extract_shape_hw_and_layout, inspect_inputs
 from app.core.workspace_paths import resolve_cmon_path
 
 ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg"}
-CalibrationFormat = Literal["individual_nchw_float", "stacked_nhwc_uint8"]
+CalibrationFormat = Literal["individual_nchw_float", "individual_nhwc_float", "stacked_nhwc_uint8"]
+InputLayout = Literal["NCHW", "NHWC"]
 
 
 def letterbox_rgb(
@@ -45,12 +46,12 @@ def letterbox_rgb(
     return np.asarray(canvas, dtype=np.uint8)
 
 
-def resolve_target_hw_and_dtype(
+def resolve_target_hw_dtype_and_layout(
     config: dict,
     cmon_root: Path,
     model_override: Path | None = None,
-) -> tuple[int, int, str]:
-    """Determine (target_height, target_width, dtype) from the ONNX model or config dict."""
+) -> tuple[int, int, str, InputLayout]:
+    """Determine `(target_height, target_width, dtype, layout)` from the ONNX model or config dict."""
     cal_cfg = config.get("calibration", {}) or {}
     model_cfg = config.get("model", {}) or {}
     inputs_cfg = config.get("inputs", {}) or {}
@@ -85,7 +86,19 @@ def resolve_target_hw_and_dtype(
     if dtype not in ("float32", "float16"):
         raise ValueError(f"Expected float32 or float16 input dtype; got {dtype}")
 
-    target_h, target_w = extract_shape_hw(shape)
+    target_h, target_w, layout = extract_shape_hw_and_layout(shape)
+    return target_h, target_w, dtype, layout  # type: ignore[return-value]
+
+
+def resolve_target_hw_and_dtype(
+    config: dict,
+    cmon_root: Path,
+    model_override: Path | None = None,
+) -> tuple[int, int, str]:
+    """Determine (target_height, target_width, dtype) from the ONNX model or config dict."""
+    target_h, target_w, dtype, _ = resolve_target_hw_dtype_and_layout(
+        config, cmon_root, model_override=model_override
+    )
     return target_h, target_w, dtype
 
 
@@ -99,6 +112,7 @@ def generate_calibration_dataset(
     max_samples: int = 100,
     seed: int = 42,
     overwrite: bool = True,
+    layout: InputLayout = "NCHW",
 ) -> int:
     """Convert calibration images in images_dir into .npy files in output_dir.
 
@@ -135,13 +149,16 @@ def generate_calibration_dataset(
         return sample_count
 
     np_dtype = np.float16 if dtype == "float16" else np.float32
-    expected_shape = (1, 3, target_h, target_w)
+    use_nhwc = (layout == "NHWC") or (fmt == "individual_nhwc_float")
+    expected_shape = (1, target_h, target_w, 3) if use_nhwc else (1, 3, target_h, target_w)
     for index, path in enumerate(selected):
         with Image.open(path) as im:
             rgb = letterbox_rgb(im, size=(target_w, target_h))
-        tensor = np.ascontiguousarray(
-            (rgb.astype(np.float32) / 255.0).transpose(2, 0, 1)[None]
-        ).astype(np_dtype)
+        norm = rgb.astype(np.float32) / 255.0
+        if use_nhwc:
+            tensor = np.ascontiguousarray(norm[None]).astype(np_dtype)
+        else:
+            tensor = np.ascontiguousarray(norm.transpose(2, 0, 1)[None]).astype(np_dtype)
         if tensor.shape != expected_shape:
             raise ValueError(f"Unexpected tensor shape for {path}: {tensor.shape}")
         np.save(output_dir / f"{index:05d}.npy", tensor)

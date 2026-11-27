@@ -139,7 +139,7 @@ class HailoAdapter(VendorAdapter):
                 "accept": ".alls",
                 "dest": "model_script.alls",
                 "on_upload": self.apply_alls_flavor,
-                "help": "Upload a Hailo model script (.alls) for optimization and quantization.",
+                "help": "Upload a Hailo model script (.alls) for optimization and quantization (default script applies standard [0, 255] RGB normalization).",
                 "section": "Calibration",
                 "icon": "description",
             },
