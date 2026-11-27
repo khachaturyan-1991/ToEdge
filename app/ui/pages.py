@@ -14,7 +14,7 @@ from nicegui import app, ui, run
 
 from app.core.calibration_pipeline import ALLOWED_IMAGE_EXTS
 from app.core.config import get_nested, load_config, save_config, set_nested
-from app.core.converter import ConversionJob
+from app.core.converter import ConversionJob, get_export_lock
 from app.core.docker_runner import (
     check_docker_daemon,
     check_vendor_image,
@@ -757,15 +757,20 @@ def vendor_config_page(slug: str):
             config.update(updated)
             model_error = adapter.input_error(inputs)
             if model_error is None:
-                cal_dir = adapter.cmon_dir / "calibration"
-                images_dir = cal_dir / "images"
-                if images_dir.is_dir() and any(
-                    p.is_file() and p.suffix.lower() in ALLOWED_IMAGE_EXTS for p in images_dir.iterdir()
-                ):
+                export_lock = get_export_lock(slug)
+                if export_lock.acquire(blocking=False):
                     try:
-                        adapter.prepare_calibration(config, dest_dir=cal_dir)
-                    except Exception:
-                        pass
+                        cal_dir = adapter.cmon_dir / "calibration"
+                        images_dir = cal_dir / "images"
+                        if images_dir.is_dir() and any(
+                            p.is_file() and p.suffix.lower() in ALLOWED_IMAGE_EXTS for p in images_dir.iterdir()
+                        ):
+                            try:
+                                adapter.prepare_calibration(config, dest_dir=cal_dir)
+                            except Exception:
+                                pass
+                    finally:
+                        export_lock.release()
             save_label.set_text("● All changes saved")
             update_model_picker_ui()
             model_details.refresh()

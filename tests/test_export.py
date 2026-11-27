@@ -399,6 +399,59 @@ class ExportTests(unittest.TestCase):
             self.assertIn('Select W8/A8 (full INT8) or W16/A16 (FP16)', bad_job.error)
             runner_factory.assert_not_called()
 
+    def test_f07_job_input_snapshot_isolation_and_duplicate_basenames(self):
+        import hashlib
+        from app.core.calibration_pipeline import deduplicate_image_filename
+        from app.core.converter import snapshot_job_inputs
+
+        # 1. Duplicate basename disambiguation across nested subdirectories
+        seen: set[str] = set()
+        n1, r1 = deduplicate_image_filename('train/0001.png', seen)
+        n2, r2 = deduplicate_image_filename('val/0001.png', seen)
+        n3, r3 = deduplicate_image_filename('val/0001.png', seen)
+        self.assertEqual((n1, r1), ('0001.png', False))
+        self.assertEqual((n2, r2), ('val_0001.png', True))
+        self.assertEqual((n3, r3), ('0001_2.png', True))
+
+        # 2. Per-job calibration & model_script snapshot remains immutable when shared workspace mutates
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            cal_dir = root / 'calibration'
+            (cal_dir / 'images').mkdir(parents=True)
+            orig_npy_bytes = b'ORIGINAL_CALIB_DATA_NPY_V1'
+            orig_alls_bytes = b'normalization1 = normalization([0,0,0], [255,255,255])\n'
+            (cal_dir / 'data.npy').write_bytes(orig_npy_bytes)
+            (cal_dir / 'images' / 'img1.png').write_bytes(b'PNG1')
+            (root / 'model_script.alls').write_bytes(orig_alls_bytes)
+
+            job_dir = root / 'output' / '.jobs' / 'job123'
+            job_dir.mkdir(parents=True)
+            cfg = {
+                'calibration': {'directory': 'calibration/'},
+                'inputs': {'calibration': {'mode': 'npy', 'path': 'calibration/data.npy'}},
+                'optimize': {'model_script': 'model_script.alls'},
+            }
+            snap_cfg = snapshot_job_inputs(cfg, root, job_dir)
+            self.assertEqual(snap_cfg['calibration']['directory'], 'output/.jobs/job123/calibration')
+            self.assertEqual(snap_cfg['inputs']['calibration']['path'], 'output/.jobs/job123/calibration/data.npy')
+            self.assertEqual(snap_cfg['optimize']['model_script'], 'output/.jobs/job123/optimize_model_script.alls')
+
+            snap_npy = root / snap_cfg['inputs']['calibration']['path']
+            snap_alls = root / snap_cfg['optimize']['model_script']
+            hash_npy_before = hashlib.sha256(snap_npy.read_bytes()).hexdigest()
+            hash_alls_before = hashlib.sha256(snap_alls.read_bytes()).hexdigest()
+
+            # Simulate another session overwriting/replacing shared calibration and model_script.alls
+            (cal_dir / 'data.npy').unlink()
+            (cal_dir / 'data.npy').write_bytes(b'MUTATED_BY_OTHER_SESSION')
+            (root / 'model_script.alls').unlink()
+            (root / 'model_script.alls').write_bytes(b'MUTATED_SCRIPT\n')
+
+            self.assertEqual(hashlib.sha256(snap_npy.read_bytes()).hexdigest(), hash_npy_before)
+            self.assertEqual(hashlib.sha256(snap_alls.read_bytes()).hexdigest(), hash_alls_before)
+            self.assertEqual(snap_npy.read_bytes(), orig_npy_bytes)
+            self.assertEqual(snap_alls.read_bytes(), orig_alls_bytes)
+
         dx_cfg = build_dxcom_config(
             input_name='images',
             input_shape=[1, 3, 640, 640],

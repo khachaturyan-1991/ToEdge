@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-
+import shutil
 from typing import Callable
+from uuid import uuid4
 
 from nicegui import ui, run as ng_run
 
-from app.core.calibration_pipeline import ALLOWED_IMAGE_EXTS
+from app.core.calibration_pipeline import ALLOWED_IMAGE_EXTS, deduplicate_image_filename
 from app.core.config import get_nested, set_nested
+from app.core.converter import get_export_lock
 from app.core.docker_runner import check_vendor_image
 from app.core.model_inputs import local_model_path
 
@@ -266,7 +268,18 @@ def _render_folder_field(adapter, config: dict, key: str, help_text: str, autosa
         cal_status_text = "No calibration files uploaded yet."
 
     async def upload_calibration_folder(event, k=key, dest_dir=cal_dir):
+        export_lock = get_export_lock(adapter.slug)
+        if not export_lock.acquire(blocking=False):
+            cal_status.set_text(
+                f"Cannot modify calibration while a {adapter.name} export is running."
+            )
+            cal_status.classes(replace="text-sm text-negative")
+            cal_uploader.reset()
+            return
+
         folder_btn.disable()
+        staging_dir = dest_dir.parent / f".calibration_staging_{uuid4().hex}"
+        backup_dir = dest_dir.parent / f".calibration_backup_{uuid4().hex}"
         try:
             image_files = [
                 f for f in event.files
@@ -276,26 +289,48 @@ def _render_folder_field(adapter, config: dict, key: str, help_text: str, autosa
                 cal_status.set_text("No .png, .jpg, or .jpeg images found in the selected folder.")
                 cal_status.classes(replace="text-sm text-negative")
                 return
-            images_dir = dest_dir / "images"
-            images_dir.mkdir(parents=True, exist_ok=True)
-            for old in images_dir.iterdir():
-                if old.is_file() and old.suffix.lower() in ALLOWED_IMAGE_EXTS:
-                    old.unlink()
-            for old in dest_dir.glob("*.npy"):
-                old.unlink()
+            staging_images = staging_dir / "images"
+            staging_images.mkdir(parents=True, exist_ok=True)
+            seen_names: set[str] = set()
+            renamed_duplicates = 0
             for f in image_files:
-                await f.save(images_dir / Path(f.name.replace("\\", "/")).name)
+                unique_name, was_renamed = deduplicate_image_filename(f.name, seen_names)
+                if was_renamed:
+                    renamed_duplicates += 1
+                await f.save(staging_images / unique_name)
             cal_status.set_text("Converting calibration images to .npy…")
-            processed = await run_mod.io_bound(adapter.prepare_calibration, config, dest_dir)
+            processed = await run_mod.io_bound(adapter.prepare_calibration, config, staging_dir)
+
+            # Atomically publish the validated staging directory
+            if dest_dir.exists():
+                dest_dir.rename(backup_dir)
+            try:
+                staging_dir.rename(dest_dir)
+            except Exception:
+                if backup_dir.exists() and not dest_dir.exists():
+                    backup_dir.rename(dest_dir)
+                raise
+            finally:
+                if backup_dir.exists():
+                    shutil.rmtree(backup_dir, ignore_errors=True)
+
             autosave_fn(k, "calibration/")
-            cal_status.set_text(f"Converted {processed} image(s) to .npy in calibration/")
+            dup_note = (
+                f" ({renamed_duplicates} duplicate filename(s) renamed)"
+                if renamed_duplicates
+                else ""
+            )
+            cal_status.set_text(f"Converted {processed} image(s) to .npy in calibration/{dup_note}")
             cal_status.classes(replace="text-sm text-positive")
         except Exception as exc:
             cal_status.set_text(f"Calibration upload failed: {exc}")
             cal_status.classes(replace="text-sm text-negative")
         finally:
+            if staging_dir.exists():
+                shutil.rmtree(staging_dir, ignore_errors=True)
             cal_uploader.reset()
             folder_btn.enable()
+            export_lock.release()
 
     cal_uploader = ui_mod.upload(
         multiple=True,
@@ -345,14 +380,28 @@ def _render_file_field(
     )
 
     async def upload_single_file(event, k=key, ext=accept_ext, target_rel=dest_rel, hook=on_upload_hook):
+        export_lock = get_export_lock(adapter.slug)
+        if not export_lock.acquire(blocking=False):
+            file_status.set_text(
+                f"Cannot replace {label} while a {adapter.name} export is running."
+            )
+            file_status.classes(replace="text-sm text-negative")
+            file_uploader.reset()
+            return
+
         file_uploader.disable()
         file_btn.disable()
+        tmp_path: Path | None = None
         try:
             if Path(event.file.name).suffix.lower() != ext.lower():
                 raise ValueError(f"Please upload a {ext} file.")
             dest_path = adapter.cmon_dir / target_rel
             dest_path.parent.mkdir(parents=True, exist_ok=True)
-            await event.file.save(dest_path)
+            tmp_path = dest_path.parent / f".{dest_path.name}.{uuid4().hex}.part"
+            await event.file.save(tmp_path)
+            if not tmp_path.is_file() or tmp_path.stat().st_size == 0:
+                raise ValueError(f"Uploaded {ext} file is empty.")
+            tmp_path.replace(dest_path)
             autosave_fn(k, target_rel)
             if callable(hook):
                 extra_updates = hook(dest_path) or {}
@@ -368,9 +417,15 @@ def _render_file_field(
             file_status.set_text(f"Upload failed: {exc}")
             file_status.classes(replace="text-sm text-negative")
         finally:
+            if tmp_path is not None and tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
             file_uploader.reset()
             file_uploader.enable()
             file_btn.enable()
+            export_lock.release()
 
     file_uploader = ui_mod.upload(
         label=f"Upload {label}", auto_upload=True, on_upload=upload_single_file

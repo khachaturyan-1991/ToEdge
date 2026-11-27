@@ -107,18 +107,32 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                         SimpleNamespace(name='my_folder/img_a.png', save=save_a),
                         SimpleNamespace(name='my_folder/img_b.jpg', save=save_b),
                         SimpleNamespace(name='my_folder/img_c.jpeg', save=save_b),
+                        SimpleNamespace(name='other_sub/img_a.png', save=save_a),
                         SimpleNamespace(name='my_folder/notes.txt', save=save_txt),
                     ]))
                 self.assertFalse((stale_dir / 'stale.npy').exists())
                 self.assertTrue((stale_dir / 'images' / 'img_a.png').is_file())
+                self.assertTrue((stale_dir / 'images' / 'other_sub_img_a.png').is_file())
                 self.assertTrue((stale_dir / 'images' / 'img_b.jpg').is_file())
                 self.assertTrue((stale_dir / 'images' / 'img_c.jpeg').is_file())
                 self.assertTrue((stale_dir / '00000.npy').is_file())
                 self.assertTrue((stale_dir / '00001.npy').is_file())
                 self.assertTrue((stale_dir / '00002.npy').is_file())
+                self.assertTrue((stale_dir / '00003.npy').is_file())
                 arr = np.load(stale_dir / '00000.npy')
                 self.assertEqual(arr.shape, (1, 3, 8, 8))
                 self.assertEqual(arr.dtype, np.float32)
+
+                # Failed replacement (corrupt image) preserves the previous valid dataset
+                async def save_corrupt(path):
+                    path.write_bytes(b'NOT_AN_IMAGE')
+
+                await multi_handlers[0](SimpleNamespace(files=[
+                    SimpleNamespace(name='bad/corrupt.png', save=save_corrupt),
+                ]))
+                self.assertTrue((stale_dir / 'images' / 'img_a.png').is_file())
+                self.assertTrue((stale_dir / '00000.npy').is_file())
+                self.assertFalse((stale_dir / 'images' / 'corrupt.png').exists())
                 cfg = load_config(str(root / 'config.yaml'))
                 self.assertEqual(cfg['calibration']['directory'], 'calibration/')
                 container.delete()

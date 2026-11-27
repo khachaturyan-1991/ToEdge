@@ -1,6 +1,7 @@
 """Run a snapshot of the vendor configuration in a dedicated worker container."""
 from collections import deque
 from copy import deepcopy
+import os
 from pathlib import Path
 import re
 import shutil
@@ -17,6 +18,7 @@ from app.core.history_db import (
     summarize_settings,
 )
 from app.core.model_inputs import inspect_inputs, config_with_inputs, local_model_path
+from app.core.workspace_paths import resolve_cmon_path
 
 _VENDOR_LOCKS_GUARD = Lock()
 _VENDOR_LOCKS: dict[str, Lock] = {}
@@ -32,6 +34,63 @@ def get_export_lock(vendor_slug: str) -> Lock:
             lock = Lock()
             _VENDOR_LOCKS[vendor_slug] = lock
         return lock
+
+
+def _hardlink_or_copy(src: str | Path, dst: str | Path) -> None:
+    """Create a hardlink from `src` to `dst` when on the same filesystem, falling back to `shutil.copy2`."""
+    src_path = Path(src)
+    dst_path = Path(dst)
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    if dst_path.exists():
+        dst_path.unlink()
+    try:
+        os.link(src_path, dst_path)
+    except OSError:
+        shutil.copy2(src_path, dst_path)
+
+
+def snapshot_job_inputs(config: dict, root: Path, job_dir: Path) -> dict:
+    """
+    Create an immutable per-job snapshot of calibration tensors/images and model scripts inside `job_dir`
+    and return an updated config dict pointing to the job-scoped paths.
+    """
+    updated = deepcopy(config)
+
+    # 1. Snapshot calibration directory (if present on disk)
+    cal_cfg = updated.get("calibration")
+    if isinstance(cal_cfg, dict) and cal_cfg.get("directory"):
+        src_cal = resolve_cmon_path(root, str(cal_cfg["directory"]))
+        if src_cal.is_dir():
+            dst_cal = job_dir / "calibration"
+            shutil.copytree(src_cal, dst_cal, copy_function=_hardlink_or_copy, dirs_exist_ok=True)
+            rel_cal = dst_cal.relative_to(root).as_posix()
+            cal_cfg["directory"] = rel_cal
+            inputs_cfg = updated.get("inputs")
+            if isinstance(inputs_cfg, dict) and isinstance(inputs_cfg.get("calibration"), dict):
+                if (dst_cal / "data.npy").is_file():
+                    inputs_cfg["calibration"]["path"] = (dst_cal / "data.npy").relative_to(root).as_posix()
+    elif isinstance(updated.get("inputs"), dict) and isinstance(updated["inputs"].get("calibration"), dict):
+        raw_cal_path = str(updated["inputs"]["calibration"].get("path") or "").strip()
+        if raw_cal_path:
+            src_cal_file = resolve_cmon_path(root, raw_cal_path)
+            if src_cal_file.is_file():
+                dst_cal_file = job_dir / "calibration" / src_cal_file.name
+                _hardlink_or_copy(src_cal_file, dst_cal_file)
+                updated["inputs"]["calibration"]["path"] = dst_cal_file.relative_to(root).as_posix()
+
+    # 2. Snapshot Hailo optimize.model_script and compile.model_script (if present on disk)
+    for section_key in ("optimize", "compile"):
+        sec = updated.get(section_key)
+        if isinstance(sec, dict) and sec.get("model_script"):
+            raw_script = str(sec["model_script"]).strip()
+            if raw_script:
+                src_script = resolve_cmon_path(root, raw_script)
+                if src_script.is_file():
+                    dst_script = job_dir / f"{section_key}_{src_script.name}"
+                    _hardlink_or_copy(src_script, dst_script)
+                    sec["model_script"] = dst_script.relative_to(root).as_posix()
+
+    return updated
 
 
 def _prune_old_subdirs(parent: Path, keep: int, protected: set[Path] | None = None) -> None:
@@ -108,6 +167,7 @@ class ConversionJob:
             self.config = config_with_inputs(self.config, self.config['model']['path'], inputs)
             job_dir = root / 'output' / '.jobs' / job_id
             job_dir.mkdir(parents=True)
+            self.config = snapshot_job_inputs(self.config, root, job_dir)
             snapshot = job_dir / 'config.yaml'
             save_config(self.config, str(snapshot))
             _prune_old_subdirs(root / 'output' / '.jobs', keep=MAX_RETAINED_JOBS, protected={job_dir})

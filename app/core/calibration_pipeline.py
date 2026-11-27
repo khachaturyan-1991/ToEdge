@@ -17,6 +17,39 @@ CalibrationFormat = Literal["individual_nchw_float", "individual_nhwc_float", "s
 InputLayout = Literal["NCHW", "NHWC"]
 
 
+def deduplicate_image_filename(raw_name: str, seen_lower: set[str]) -> tuple[str, bool]:
+    """
+    Return `(unique_basename, was_renamed)` for an uploaded calibration image path.
+
+    Prevents silent overwrites when nested folders contain files with identical basenames
+    (e.g. `train/0001.png` and `val/0001.png`).
+    """
+    normalized = str(raw_name or "").replace("\\", "/").strip("/")
+    parts = [p for p in Path(normalized).parts if p not in ("", ".", "..")]
+    base = parts[-1] if parts else "image.png"
+    stem = Path(base).stem or "image"
+    suffix = Path(base).suffix
+
+    if base.lower() not in seen_lower:
+        seen_lower.add(base.lower())
+        return base, False
+
+    if len(parts) >= 2:
+        parent_prefix = "_".join(parts[:-1])
+        prefixed = f"{parent_prefix}_{base}"
+        if prefixed.lower() not in seen_lower:
+            seen_lower.add(prefixed.lower())
+            return prefixed, True
+
+    counter = 2
+    while True:
+        candidate = f"{stem}_{counter}{suffix}"
+        if candidate.lower() not in seen_lower:
+            seen_lower.add(candidate.lower())
+            return candidate, True
+        counter += 1
+
+
 def letterbox_rgb(
     image: Image.Image,
     size: tuple[int, int] = (640, 640),
