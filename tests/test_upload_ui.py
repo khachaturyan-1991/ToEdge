@@ -201,26 +201,98 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(hexport.enabled)
                 hcontainer.delete()
 
-                # Verify /install renders qaihub card and masked password=True token input
-                with patch.object(pages, 'check_docker_daemon', return_value=None), \
-                     patch.object(pages, 'list_installed_vendor_versions', return_value=[]), \
-                     patch.object(pages, 'check_vendor_image', return_value='missing'):
-                    with ui.column() as icontainer:
-                        pages.install_sdks_page()
-                    iclient = icontainer.client
-                    pw_inputs = [
-                        e for e in iclient.elements.values()
-                        if isinstance(e, ui.input) and e._props.get('type') == 'password'
-                    ]
-                    self.assertTrue(pw_inputs)
-                    labels = [e.text for e in iclient.elements.values() if isinstance(e, ui.label)]
-                    self.assertTrue(any('Qualcomm AI Hub' in t for t in labels))
-                    remove_btns = [
-                        e for e in iclient.elements.values()
-                        if isinstance(e, ui.button) and e.text == 'Remove'
-                    ]
-                    self.assertTrue(remove_btns)
-                    icontainer.delete()
+                # Verify /install renders qaihub card, masked password=True token input, and per-card callback isolation (F04)
+                with tempfile.TemporaryDirectory() as inst_tmp:
+                    inst_root = Path(inst_tmp)
+
+                    class IsoQualcomm(QualcommAdapter):
+                        @property
+                        def active_config_path(self):
+                            return inst_root / 'qualcomm' / 'cmon' / 'config.yaml'
+
+                    class IsoHailo(HailoAdapter):
+                        @property
+                        def active_config_path(self):
+                            return inst_root / 'hailo' / 'cmon' / 'config.yaml'
+
+                    install_upload_handlers = {}
+
+                    def capture_install_upload(**kwargs):
+                        lbl = kwargs.get('label', '')
+                        if 'on_upload' in kwargs:
+                            install_upload_handlers[lbl] = kwargs['on_upload']
+                        return real_upload(**kwargs)
+
+                    q_iso_info = dict(pages.VENDORS['qualcomm'], adapter=IsoQualcomm())
+                    h_iso_info = dict(pages.VENDORS['hailo'], adapter=IsoHailo())
+
+                    with patch.dict(pages.VENDORS, qualcomm=q_iso_info, hailo=h_iso_info), \
+                         patch.object(pages, 'check_docker_daemon', return_value=None), \
+                         patch.object(pages, 'list_installed_vendor_versions', return_value=[]), \
+                         patch.object(pages, 'check_vendor_image', return_value='missing'), \
+                         patch.object(pages, 'find_qualcomm_zips', return_value=[]), \
+                         patch.object(pages, 'find_hailo_wheels', return_value=[]), \
+                         patch.object(pages.ui, 'upload', capture_install_upload):
+                        with ui.column() as icontainer:
+                            pages.install_sdks_page()
+                        iclient = icontainer.client
+                        pw_inputs = [
+                            e for e in iclient.elements.values()
+                            if isinstance(e, ui.input) and e._props.get('type') == 'password'
+                        ]
+                        self.assertTrue(pw_inputs)
+                        labels = [e.text for e in iclient.elements.values() if isinstance(e, ui.label)]
+                        self.assertTrue(any('Qualcomm AI Hub' in t for t in labels))
+                        remove_btns = [
+                            e for e in iclient.elements.values()
+                            if isinstance(e, ui.button) and e.text == 'Remove'
+                        ]
+                        self.assertTrue(remove_btns)
+
+                        install_btns = [
+                            e for e in iclient.elements.values()
+                            if isinstance(e, ui.button) and e.text in ('Install', 'Install / Build Version')
+                        ]
+                        # Registry order: qualcomm (0), qaihub (1), hailo (2), nxp (3), deepx (4)
+                        self.assertEqual(len(install_btns), 5)
+                        q_install_btn, qai_install_btn, h_install_btn, nxp_install_btn, dx_install_btn = install_btns
+                        self.assertFalse(q_install_btn.enabled)
+                        self.assertTrue(qai_install_btn.enabled)
+                        self.assertFalse(h_install_btn.enabled)
+                        self.assertTrue(nxp_install_btn.enabled)
+                        self.assertTrue(dx_install_btn.enabled)
+
+                        # Uploading Qualcomm .zip enables ONLY Qualcomm's Install button (Hailo stays disabled)
+                        import io as _io
+                        import zipfile as _zipfile
+                        buf = _io.BytesIO()
+                        with _zipfile.ZipFile(buf, 'w') as zf:
+                            zf.writestr('dummy.txt', 'sdk')
+                        valid_zip_bytes = buf.getvalue()
+
+                        async def save_qzip(path):
+                            path.write_bytes(valid_zip_bytes)
+
+                        await install_upload_handlers['Upload QAIRT SDK .zip'](
+                            SimpleNamespace(file=SimpleNamespace(name='v2.50.0.zip', save=save_qzip))
+                        )
+                        self.assertTrue(q_install_btn.enabled)
+                        self.assertFalse(h_install_btn.enabled)
+
+                        # Uploading Hailo .whl enables Hailo's Install button
+                        async def save_hwhl(path):
+                            path.write_bytes(valid_zip_bytes)
+
+                        await install_upload_handlers['Upload Hailo SDK .whl'](
+                            SimpleNamespace(
+                                file=SimpleNamespace(
+                                    name='hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl',
+                                    save=save_hwhl,
+                                )
+                            )
+                        )
+                        self.assertTrue(h_install_btn.enabled)
+                        icontainer.delete()
 
 
 if __name__ == '__main__':

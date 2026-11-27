@@ -131,9 +131,14 @@ def install_sdks_page():
                 if job is not None and s in log_widgets:
                     log_widgets[s].set_value("".join(list(job.logs)))
 
-        for slug, info in VENDORS.items():
-            if not info["enabled"] or info["adapter"] is None:
-                continue
+        def _format_ready_pill(repo: str, versions: list[str], fallback_tag: str, ready: bool) -> str:
+            if versions:
+                return f"● Ready ({repo}: {', '.join(versions)})"
+            if ready:
+                return f"● Ready ({fallback_tag})"
+            return "▲ Not installed"
+
+        def _render_vendor_install_card(slug: str, info: dict) -> None:
             adapter = info["adapter"]
             vendor_dir = adapter.cmon_dir.parent
             image_repo = adapter.image_repo()
@@ -141,12 +146,18 @@ def install_sdks_page():
             installed_versions = list_installed_vendor_versions(image_repo)
             is_ready = bool(installed_versions) or (check_vendor_image(image_tag) is None)
 
-            def _format_ready_pill(repo: str, versions: list[str], fallback_tag: str, ready: bool) -> str:
-                if versions:
-                    return f"● Ready ({repo}: {', '.join(versions)})"
-                if ready:
-                    return f"● Ready ({fallback_tag})"
-                return "▲ Not installed"
+            qualcomm_zip_state = {"name": ""}
+            hailo_whl_state = {"name": ""}
+            qaihub_token_input = None
+            qaihub_token_status = None
+            qaihub_save_btn = None
+
+            def _can_enable_install() -> bool:
+                if slug == "qualcomm":
+                    return bool(qualcomm_zip_state["name"])
+                if slug == "hailo":
+                    return bool(hailo_whl_state["name"])
+                return True
 
             with ui.element("div").classes("tactile-card"):
                 with ui.row().classes("items-center justify-between w-full q-mb-md"):
@@ -167,12 +178,6 @@ def install_sdks_page():
                     else "Installed versions: none"
                 ).classes("config-field-help q-mb-sm")
 
-                qualcomm_zip_state = {"name": ""}
-                hailo_whl_state = {"name": ""}
-                qaihub_token_input = None
-                qaihub_token_status = None
-                qaihub_save_btn = None
-
                 if slug == "qualcomm":
                     existing_zips = find_qualcomm_zips(vendor_dir)
                     if existing_zips:
@@ -182,30 +187,25 @@ def install_sdks_page():
                         with ui.element("label").classes("config-field-label"):
                             ui.label("Qualcomm QAIRT SDK (.zip)")
                         with ui.element("div").classes("config-field-control"):
-                            async def upload_qualcomm_zip(
-                                event,
-                                vdir=vendor_dir,
-                                state=qualcomm_zip_state,
-                                adp=adapter,
-                            ):
+                            async def upload_qualcomm_zip(event):
                                 zip_uploader.disable()
                                 zip_btn.disable()
                                 try:
                                     fname = Path(event.file.name.replace("\\", "/")).name
                                     if Path(fname).suffix.lower() != ".zip":
                                         raise ValueError("Please upload a .zip file.")
-                                    vdir.mkdir(parents=True, exist_ok=True)
-                                    dest = vdir / fname
-                                    tmp_dest = vdir / f".{fname}.part"
+                                    vendor_dir.mkdir(parents=True, exist_ok=True)
+                                    dest = vendor_dir / fname
+                                    tmp_dest = vendor_dir / f".{fname}.part"
                                     await event.file.save(tmp_dest)
                                     with zipfile.ZipFile(tmp_dest, "r") as zf:
                                         if not zf.namelist():
                                             raise ValueError("Uploaded .zip archive is empty.")
                                     tmp_dest.replace(dest)
-                                    state["name"] = fname
+                                    qualcomm_zip_state["name"] = fname
                                     zip_ver = extract_qualcomm_zip_version(fname)
                                     zip_status.set_text(
-                                        f"Uploaded archive: {fname} → image tag {adp.image_for_version(zip_ver)}"
+                                        f"Uploaded archive: {fname} → image tag {adapter.image_for_version(zip_ver)}"
                                     )
                                     zip_status.classes(replace="text-sm text-positive")
                                     install_btn.enable()
@@ -267,30 +267,25 @@ def install_sdks_page():
                         with ui.element("label").classes("config-field-label"):
                             ui.label("Hailo DFC Wheel (.whl)")
                         with ui.element("div").classes("config-field-control"):
-                            async def upload_hailo_whl(
-                                event,
-                                vdir=vendor_dir,
-                                state=hailo_whl_state,
-                                adp=adapter,
-                            ):
+                            async def upload_hailo_whl(event):
                                 whl_uploader.disable()
                                 whl_btn.disable()
                                 try:
                                     fname = Path(event.file.name.replace("\\", "/")).name
                                     if Path(fname).suffix.lower() != ".whl":
                                         raise ValueError("Please upload a .whl file.")
-                                    vdir.mkdir(parents=True, exist_ok=True)
-                                    dest = vdir / fname
-                                    tmp_dest = vdir / f".{fname}.part"
+                                    vendor_dir.mkdir(parents=True, exist_ok=True)
+                                    dest = vendor_dir / fname
+                                    tmp_dest = vendor_dir / f".{fname}.part"
                                     await event.file.save(tmp_dest)
                                     with zipfile.ZipFile(tmp_dest, "r") as zf:
                                         if not zf.namelist():
                                             raise ValueError("Uploaded .whl archive is empty.")
                                     tmp_dest.replace(dest)
-                                    state["name"] = fname
+                                    hailo_whl_state["name"] = fname
                                     whl_ver = extract_hailo_wheel_version(fname)
                                     whl_status.set_text(
-                                        f"Uploaded wheel: {fname} → image tag {adp.image_for_version(whl_ver)}"
+                                        f"Uploaded wheel: {fname} → image tag {adapter.image_for_version(whl_ver)}"
                                     )
                                     whl_status.classes(replace="text-sm text-positive")
                                     install_btn.enable()
@@ -367,34 +362,30 @@ def install_sdks_page():
                                 "Token is stored inside the persistent ~/.qai_hub Docker volume (never saved in .env or config.yaml)."
                             ).classes("config-field-help")
 
-                            async def save_qaihub_token_only(
-                                t_inp=qaihub_token_input,
-                                t_lbl=qaihub_token_status,
-                                img_tag=image_tag,
-                            ):
-                                tok = str(t_inp.value or "").strip()
+                            async def save_qaihub_token_only():
+                                tok = str(qaihub_token_input.value or "").strip()
                                 if not tok:
-                                    t_lbl.set_text("Enter an API token first.")
-                                    t_lbl.classes(replace="text-sm text-negative")
+                                    qaihub_token_status.set_text("Enter an API token first.")
+                                    qaihub_token_status.classes(replace="text-sm text-negative")
                                     return
-                                save_tok_btn.disable()
-                                t_lbl.set_text("Configuring qai-hub token in persistent volume…")
-                                t_lbl.classes(replace="text-sm")
+                                qaihub_save_btn.disable()
+                                qaihub_token_status.set_text("Configuring qai-hub token in persistent volume…")
+                                qaihub_token_status.classes(replace="text-sm")
                                 try:
                                     await run.io_bound(
                                         configure_qaihub_token,
                                         tok,
-                                        img_tag,
+                                        image_tag,
                                         QAIHUB_TOKEN_VOLUME,
                                     )
-                                    t_inp.set_value("")
-                                    t_lbl.set_text("● API token configured in persistent ~/.qai_hub volume.")
-                                    t_lbl.classes(replace="text-sm text-positive")
+                                    qaihub_token_input.set_value("")
+                                    qaihub_token_status.set_text("● API token configured in persistent ~/.qai_hub volume.")
+                                    qaihub_token_status.classes(replace="text-sm text-positive")
                                 except Exception as exc:
-                                    t_lbl.set_text(f"Token configuration failed: {exc}")
-                                    t_lbl.classes(replace="text-sm text-negative")
+                                    qaihub_token_status.set_text(f"Token configuration failed: {exc}")
+                                    qaihub_token_status.classes(replace="text-sm text-negative")
                                 finally:
-                                    save_tok_btn.enable()
+                                    qaihub_save_btn.enable()
 
                             qaihub_save_btn = (
                                 ui.button("Save Token", icon="vpn_key", on_click=save_qaihub_token_only)
@@ -402,7 +393,6 @@ def install_sdks_page():
                                 .classes("q-mt-xs")
                             )
                             qaihub_save_btn.set_enabled(is_ready)
-                            save_tok_btn = qaihub_save_btn
 
                 with ui.row().classes("items-center justify-between w-full q-mt-md"):
                     build_status = ui.label(
@@ -411,7 +401,7 @@ def install_sdks_page():
                     with ui.row().classes("items-center gap-3"):
                         open_btn = ui.button(
                             f"Open {info['name']} Converter →",
-                            on_click=lambda s=slug: ui.navigate.to(f"/vendor/{s}"),
+                            on_click=lambda: ui.navigate.to(f"/vendor/{slug}"),
                         ).props("outline color=positive")
                         open_btn.set_visibility(is_ready)
 
@@ -422,9 +412,7 @@ def install_sdks_page():
                             "Install / Build Version" if is_ready else "Install",
                             icon="build",
                         ).props("color=primary")
-                        if slug == "qualcomm" and not qualcomm_zip_state["name"]:
-                            install_btn.disable()
-                        if slug == "hailo" and not hailo_whl_state["name"]:
+                        if not _can_enable_install():
                             install_btn.disable()
 
                 with ui.expansion("Build log", icon="terminal").classes("w-full q-mt-sm"):
@@ -446,195 +434,163 @@ def install_sdks_page():
                         ui.button("Cancel", on_click=remove_dialog.close).props("outline color=primary")
                         confirm_remove_btn = ui.button("Remove SDK", icon="delete").props("color=negative")
 
-                async def open_remove_dialog(
-                    vname=info["name"],
-                    repo=image_repo,
-                    default_tag=image_tag,
-                    dlg=remove_dialog,
-                    rtitle=remove_title,
-                    rdesc=remove_desc,
-                    rsel=remove_ver_select,
-                ):
-                    vers = list_installed_vendor_versions(repo)
+                async def open_remove_dialog():
+                    vers = list_installed_vendor_versions(image_repo)
                     if len(vers) > 1:
                         opts = {"all": f"All installed versions ({len(vers)})"}
                         for v in vers:
-                            opts[v] = f"{repo}:{v}"
-                        rsel.options = opts
-                        rsel.value = "all"
-                        rsel.update()
-                        rsel.set_visibility(True)
-                        rdesc.set_text(
+                            opts[v] = f"{image_repo}:{v}"
+                        remove_ver_select.options = opts
+                        remove_ver_select.value = "all"
+                        remove_ver_select.update()
+                        remove_ver_select.set_visibility(True)
+                        remove_desc.set_text(
                             "Choose a specific version or remove all installed Docker images for this vendor."
                         )
                     elif len(vers) == 1:
-                        rsel.options = {vers[0]: f"{repo}:{vers[0]}"}
-                        rsel.value = vers[0]
-                        rsel.update()
-                        rsel.set_visibility(False)
-                        rdesc.set_text(f"This will remove Docker image {repo}:{vers[0]} from your machine.")
+                        remove_ver_select.options = {vers[0]: f"{image_repo}:{vers[0]}"}
+                        remove_ver_select.value = vers[0]
+                        remove_ver_select.update()
+                        remove_ver_select.set_visibility(False)
+                        remove_desc.set_text(f"This will remove Docker image {image_repo}:{vers[0]} from your machine.")
                     else:
-                        rsel.options = {"all": default_tag}
-                        rsel.value = "all"
-                        rsel.update()
-                        rsel.set_visibility(False)
-                        rdesc.set_text(f"This will remove Docker image {default_tag} from your machine.")
-                    rtitle.set_text(f"Remove {vname} SDK?")
-                    dlg.open()
+                        remove_ver_select.options = {"all": image_tag}
+                        remove_ver_select.value = "all"
+                        remove_ver_select.update()
+                        remove_ver_select.set_visibility(False)
+                        remove_desc.set_text(f"This will remove Docker image {image_tag} from your machine.")
+                    remove_title.set_text(f"Remove {info['name']} SDK?")
+                    remove_dialog.open()
 
-                async def execute_remove_sdk(
-                    repo=image_repo,
-                    default_tag=image_tag,
-                    pill=status_pill,
-                    inst_lbl=installed_summary_lbl,
-                    bstatus=build_status,
-                    ibtn=install_btn,
-                    obtn=open_btn,
-                    rbtn=remove_btn,
-                    qsave_btn=qaihub_save_btn,
-                    dlg=remove_dialog,
-                    rsel=remove_ver_select,
-                    crbtn=confirm_remove_btn,
-                ):
-                    chosen_ver = str(rsel.value or "all").strip()
-                    crbtn.disable()
-                    rbtn.disable()
-                    ibtn.disable()
-                    bstatus.set_text("Removing SDK image(s)…")
-                    bstatus.classes(replace="text-sm")
+                async def execute_remove_sdk():
+                    chosen_ver = str(remove_ver_select.value or "all").strip()
+                    confirm_remove_btn.disable()
+                    remove_btn.disable()
+                    install_btn.disable()
+                    build_status.set_text("Removing SDK image(s)…")
+                    build_status.classes(replace="text-sm")
                     try:
                         removed = await run.io_bound(
                             remove_vendor_images,
-                            default_tag if chosen_ver == "all" else repo,
+                            image_tag if chosen_ver == "all" else image_repo,
                             None if chosen_ver == "all" else chosen_ver,
                         )
-                        dlg.close()
-                        updated_vers = list_installed_vendor_versions(repo)
-                        still_ready = bool(updated_vers) or (check_vendor_image(default_tag) is None)
-                        pill.set_text(_format_ready_pill(repo, updated_vers, default_tag, still_ready))
-                        pill.classes(replace="save-indicator saved" if still_ready else "save-indicator missing")
+                        remove_dialog.close()
+                        updated_vers = list_installed_vendor_versions(image_repo)
+                        still_ready = bool(updated_vers) or (check_vendor_image(image_tag) is None)
+                        status_pill.set_text(_format_ready_pill(image_repo, updated_vers, image_tag, still_ready))
+                        status_pill.classes(replace="save-indicator saved" if still_ready else "save-indicator missing")
                         if updated_vers:
-                            inst_lbl.set_text(
-                                f"Installed versions: {', '.join(f'{repo}:{v}' for v in updated_vers)}"
+                            installed_summary_lbl.set_text(
+                                f"Installed versions: {', '.join(f'{image_repo}:{v}' for v in updated_vers)}"
                             )
                         else:
-                            inst_lbl.set_text("Installed versions: none")
-                        obtn.set_visibility(still_ready)
-                        rbtn.set_visibility(still_ready)
-                        ibtn.set_text("Install / Build Version" if still_ready else "Install")
-                        if qsave_btn is not None:
-                            qsave_btn.set_enabled(still_ready)
+                            installed_summary_lbl.set_text("Installed versions: none")
+                        open_btn.set_visibility(still_ready)
+                        remove_btn.set_visibility(still_ready)
+                        install_btn.set_text("Install / Build Version" if still_ready else "Install")
+                        if qaihub_save_btn is not None:
+                            qaihub_save_btn.set_enabled(still_ready)
                         if removed:
-                            bstatus.set_text(f"Removed {', '.join(removed)}")
-                            bstatus.classes(replace="text-sm text-positive")
+                            build_status.set_text(f"Removed {', '.join(removed)}")
+                            build_status.classes(replace="text-sm text-positive")
                         else:
-                            bstatus.set_text("No matching SDK images found")
-                            bstatus.classes(replace="text-sm")
+                            build_status.set_text("No matching SDK images found")
+                            build_status.classes(replace="text-sm")
                     except Exception as exc:
-                        dlg.close()
-                        bstatus.set_text(f"Remove failed: {exc}")
-                        bstatus.classes(replace="text-sm text-negative")
+                        remove_dialog.close()
+                        build_status.set_text(f"Remove failed: {exc}")
+                        build_status.classes(replace="text-sm text-negative")
                     finally:
-                        crbtn.enable()
-                        rbtn.enable()
-                        if not ((slug == "qualcomm" and not qualcomm_zip_state["name"]) or (slug == "hailo" and not hailo_whl_state["name"])):
-                            ibtn.enable()
+                        confirm_remove_btn.enable()
+                        remove_btn.enable()
+                        if _can_enable_install():
+                            install_btn.enable()
 
                 remove_btn.on_click(open_remove_dialog)
                 confirm_remove_btn.on_click(execute_remove_sdk)
 
-                async def run_sdk_build(
-                    s=slug,
-                    adp=adapter,
-                    repo=image_repo,
-                    vdir=vendor_dir,
-                    default_tag=image_tag,
-                    pill=status_pill,
-                    inst_lbl=installed_summary_lbl,
-                    bstatus=build_status,
-                    ibtn=install_btn,
-                    obtn=open_btn,
-                    rbtn=remove_btn,
-                    qstate=qualcomm_zip_state,
-                    hstate=hailo_whl_state,
-                    qtok=qaihub_token_input,
-                    qtok_lbl=qaihub_token_status,
-                    qsave_btn=qaihub_save_btn,
-                ):
+                async def run_sdk_build():
                     buildargs: dict[str, str] = {}
-                    target_tag = default_tag
-                    if s == "qualcomm":
-                        if not qstate["name"]:
-                            bstatus.set_text("Upload a QAIRT .zip archive first.")
-                            bstatus.classes(replace="text-sm text-negative")
+                    target_tag = image_tag
+                    if slug == "qualcomm":
+                        if not qualcomm_zip_state["name"]:
+                            build_status.set_text("Upload a QAIRT .zip archive first.")
+                            build_status.classes(replace="text-sm text-negative")
                             return
-                        buildargs["QAIRT_ZIP"] = qstate["name"]
-                        zip_ver = extract_qualcomm_zip_version(qstate["name"])
-                        target_tag = adp.image_for_version(zip_ver)
-                    elif s == "hailo":
-                        if not hstate["name"]:
-                            bstatus.set_text("Upload a Hailo .whl file first.")
-                            bstatus.classes(replace="text-sm text-negative")
+                        buildargs["QAIRT_ZIP"] = qualcomm_zip_state["name"]
+                        zip_ver = extract_qualcomm_zip_version(qualcomm_zip_state["name"])
+                        target_tag = adapter.image_for_version(zip_ver)
+                    elif slug == "hailo":
+                        if not hailo_whl_state["name"]:
+                            build_status.set_text("Upload a Hailo .whl file first.")
+                            build_status.classes(replace="text-sm text-negative")
                             return
-                        buildargs["HAILO_WHL"] = hstate["name"]
-                        whl_ver = extract_hailo_wheel_version(hstate["name"])
-                        target_tag = adp.image_for_version(whl_ver)
+                        buildargs["HAILO_WHL"] = hailo_whl_state["name"]
+                        whl_ver = extract_hailo_wheel_version(hailo_whl_state["name"])
+                        target_tag = adapter.image_for_version(whl_ver)
 
-                    ibtn.disable()
-                    bstatus.set_text(f"Installing {target_tag}…")
-                    bstatus.classes(replace="text-sm")
-                    job = ImageBuildJob(s, vdir, target_tag, buildargs=buildargs)
-                    build_jobs[s] = job
-                    log_widgets[s].set_value("")
+                    install_btn.disable()
+                    build_status.set_text(f"Installing {target_tag}…")
+                    build_status.classes(replace="text-sm")
+                    job = ImageBuildJob(slug, vendor_dir, target_tag, buildargs=buildargs)
+                    build_jobs[slug] = job
+                    log_widgets[slug].set_value("")
                     try:
                         await run.io_bound(job.start)
                         refresh_build_logs()
                         if job.status == "completed":
-                            if s == "qaihub":
-                                if qsave_btn is not None:
-                                    qsave_btn.enable()
-                                if qtok is not None and str(qtok.value or "").strip():
+                            if slug == "qaihub":
+                                if qaihub_save_btn is not None:
+                                    qaihub_save_btn.enable()
+                                if qaihub_token_input is not None and str(qaihub_token_input.value or "").strip():
                                     try:
                                         await run.io_bound(
                                             configure_qaihub_token,
-                                            str(qtok.value).strip(),
+                                            str(qaihub_token_input.value).strip(),
                                             target_tag,
                                             QAIHUB_TOKEN_VOLUME,
                                         )
-                                        qtok.set_value("")
-                                        if qtok_lbl is not None:
-                                            qtok_lbl.set_text(
+                                        qaihub_token_input.set_value("")
+                                        if qaihub_token_status is not None:
+                                            qaihub_token_status.set_text(
                                                 "● API token configured in persistent ~/.qai_hub volume."
                                             )
-                                            qtok_lbl.classes(replace="text-sm text-positive")
+                                            qaihub_token_status.classes(replace="text-sm text-positive")
                                     except Exception as tok_exc:
-                                        if qtok_lbl is not None:
-                                            qtok_lbl.set_text(f"Token setup failed: {tok_exc}")
-                                            qtok_lbl.classes(replace="text-sm text-negative")
-                            updated_vers = list_installed_vendor_versions(repo)
-                            bstatus.set_text(f"Installed {target_tag}")
-                            bstatus.classes(replace="text-sm text-positive")
-                            pill.set_text(_format_ready_pill(repo, updated_vers, target_tag, True))
-                            pill.classes(replace="save-indicator saved")
+                                        if qaihub_token_status is not None:
+                                            qaihub_token_status.set_text(f"Token setup failed: {tok_exc}")
+                                            qaihub_token_status.classes(replace="text-sm text-negative")
+                            updated_vers = list_installed_vendor_versions(image_repo)
+                            build_status.set_text(f"Installed {target_tag}")
+                            build_status.classes(replace="text-sm text-positive")
+                            status_pill.set_text(_format_ready_pill(image_repo, updated_vers, target_tag, True))
+                            status_pill.classes(replace="save-indicator saved")
                             if updated_vers:
-                                inst_lbl.set_text(
-                                    f"Installed versions: {', '.join(f'{repo}:{v}' for v in updated_vers)}"
+                                installed_summary_lbl.set_text(
+                                    f"Installed versions: {', '.join(f'{image_repo}:{v}' for v in updated_vers)}"
                                 )
                             else:
-                                inst_lbl.set_text(f"Installed versions: {target_tag}")
-                            ibtn.set_text("Install / Build Version")
-                            obtn.set_visibility(True)
-                            rbtn.set_visibility(True)
+                                installed_summary_lbl.set_text(f"Installed versions: {target_tag}")
+                            install_btn.set_text("Install / Build Version")
+                            open_btn.set_visibility(True)
+                            remove_btn.set_visibility(True)
                         else:
-                            bstatus.set_text(job.error or "Failed")
-                            bstatus.classes(replace="text-sm text-negative")
+                            build_status.set_text(job.error or "Failed")
+                            build_status.classes(replace="text-sm text-negative")
                     except Exception as exc:
-                        bstatus.set_text(f"Failed: {exc}")
-                        bstatus.classes(replace="text-sm text-negative")
+                        build_status.set_text(f"Failed: {exc}")
+                        build_status.classes(replace="text-sm text-negative")
                     finally:
-                        ibtn.enable()
+                        if _can_enable_install():
+                            install_btn.enable()
 
                 install_btn.on_click(run_sdk_build)
+
+        for slug, info in VENDORS.items():
+            if not info["enabled"] or info["adapter"] is None:
+                continue
+            _render_vendor_install_card(slug, info)
 
         ui.timer(0.5, refresh_build_logs)
 
