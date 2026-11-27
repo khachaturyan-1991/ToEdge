@@ -200,12 +200,14 @@ def run_deepx_compile(cfg: dict) -> Path:
 
     target_cfg = cfg.get("target") or {}
     target_npu = str(target_cfg.get("npu") or "DX-M1").strip() or "DX-M1"
+    if target_npu != "DX-M1":
+        raise ValueError(f"Unsupported DEEPX target NPU '{target_npu}'. Only 'DX-M1' is supported by dx-com.")
 
     cal_cfg = cfg.get("calibration") or {}
     cal_dir = resolve_path(str(cal_cfg.get("directory") or "calibration/"))
     cal_method = str(cal_cfg.get("method") or "ema").strip().lower()
     if cal_method not in ("ema", "minmax"):
-        cal_method = "ema"
+        raise ValueError(f"Unsupported DEEPX calibration method '{cal_method}'. Expected 'ema' or 'minmax'.")
     try:
         requested_num = max(1, int(cal_cfg.get("num_samples") or 32))
     except (TypeError, ValueError):

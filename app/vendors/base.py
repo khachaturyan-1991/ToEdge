@@ -89,6 +89,10 @@ class VendorAdapter(ABC):
     def input_error(self, inputs: list[dict]) -> str | None:
         """Return a blocking error message if the inspected ONNX inputs are unsupported, else None."""
 
+    def config_error(self, config: dict) -> str | None:
+        """Return a blocking error message if the vendor configuration has unsupported option combinations, else None."""
+        return None
+
     def sync_config_with_inputs(self, config: dict, model_path: str, inputs: list[dict]) -> dict:
         """Update canonical model/calibration keys and any vendor-specific YAML keys."""
         return config_with_inputs(config, model_path, inputs)

@@ -101,6 +101,10 @@ class ConversionJob:
             error = adapter.input_error(inputs)
             if error:
                 raise ValueError(error)
+            if hasattr(adapter, 'config_error') and callable(adapter.config_error):
+                cfg_error = adapter.config_error(self.config)
+                if isinstance(cfg_error, str) and cfg_error.strip():
+                    raise ValueError(cfg_error)
             self.config = config_with_inputs(self.config, self.config['model']['path'], inputs)
             job_dir = root / 'output' / '.jobs' / job_id
             job_dir.mkdir(parents=True)

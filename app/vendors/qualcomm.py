@@ -52,3 +52,16 @@ class QualcommAdapter(VendorAdapter):
 
     def input_error(self, inputs: list[dict]) -> str | None:
         return validate_single_input(inputs, vendor_label="Qualcomm", require_4d_rgb=False)
+
+    def config_error(self, config: dict) -> str | None:
+        quant = (config or {}).get("quantization") or {}
+        w_bw = quant.get("weights_bitwidth", 8)
+        a_bw = quant.get("act_bitwidth", 8)
+        f_bw = quant.get("float_bitwidth", 16)
+        if w_bw not in (4, 8, 16):
+            return f"Qualcomm QAIRT does not support weights_bitwidth={w_bw} (expected 4, 8, or 16)."
+        if a_bw not in (8, 16):
+            return f"Qualcomm QAIRT does not support act_bitwidth={a_bw} (expected 8 or 16)."
+        if f_bw not in (16, 32):
+            return f"Qualcomm QAIRT does not support float_bitwidth={f_bw} (expected 16 or 32)."
+        return None

@@ -125,9 +125,32 @@ class HistoryDbTests(unittest.TestCase):
             summary = summarize_settings("qaihub", cfg)
             self.assertIn("Samsung Galaxy S24 (Family)", summary)
             self.assertIn("qnn_dlc", summary)
+            self.assertNotIn("W8/A8", summary)
             name, paths = discover_artifacts("qaihub", root, cfg)
             self.assertEqual(name, "detector.dlc")
             self.assertEqual(paths, [str(dlc.resolve())])
+
+            # Hailo settings summary ignores unused quantization.* and reports hardware + flavor
+            hailo_summary = summarize_settings(
+                "hailo",
+                {
+                    "hardware": {"hw_arch": "hailo10h"},
+                    "quantization": {"weights_bitwidth": 8, "act_bitwidth": 8},
+                    "optimize": {"flavor": {"optimization_level": 3, "compression_level": 4}},
+                },
+            )
+            self.assertEqual(hailo_summary, "hailo10h · Opt 3 / Comp 4")
+            self.assertNotIn("W8/A8", hailo_summary)
+
+            # NXP settings summary reports effective INT8 or FP16 precision
+            self.assertEqual(
+                summarize_settings("nxp", {"quantization": {"weights_bitwidth": 8, "act_bitwidth": 8}}),
+                "INT8 (W8/A8)",
+            )
+            self.assertEqual(
+                summarize_settings("nxp", {"quantization": {"weights_bitwidth": 16, "act_bitwidth": 16}}),
+                "FP16 (W16/A16)",
+            )
 
             # DEEPX (.dxnn) settings summary and artifact discovery
             dxnn = out_dir / "detector.dxnn"
@@ -141,8 +164,8 @@ class HistoryDbTests(unittest.TestCase):
                 "output": {"directory": "output", "name": "detector"},
             }
             deepx_summary = summarize_settings("deepx", deepx_cfg)
-            self.assertIn("DX-M1", deepx_summary)
-            self.assertIn("EMA", deepx_summary)
+            self.assertEqual(deepx_summary, "DX-M1 · INT8 · EMA")
+            self.assertNotIn("W8/A8", deepx_summary)
             dx_name, dx_paths = discover_artifacts("deepx", root, deepx_cfg)
             self.assertEqual(dx_name, "detector.dxnn")
             self.assertEqual(dx_paths, [str(dxnn.resolve()), str(dx_json.resolve())])

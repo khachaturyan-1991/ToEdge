@@ -50,6 +50,14 @@ def main():
     output_name = cfg["output"]["name"]
 
     quant = cfg["quantization"]
+    w_bw = int(quant["weights_bitwidth"])
+    a_bw = int(quant["act_bitwidth"])
+    f_bw = int(quant["float_bitwidth"])
+    if w_bw not in (4, 8, 16) or a_bw not in (8, 16) or f_bw not in (16, 32):
+        raise ValueError(
+            f"Unsupported Qualcomm QAIRT quantization bitwidths: W{w_bw}/A{a_bw}/FP{f_bw} "
+            "(expected weights in {4,8,16}, activations in {8,16}, float fallback in {16,32})."
+        )
 
     if not model.is_file():
         raise FileNotFoundError(f"Model not found: {model}")

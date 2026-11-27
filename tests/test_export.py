@@ -87,7 +87,8 @@ class ExportTests(unittest.TestCase):
         keys = [f['key'] for f in adapter.config_fields]
         self.assertIn('calibration.directory', keys)
         self.assertIn('optimize.model_script', keys)
-        self.assertIn('quantization.weights_bitwidth', keys)
+        self.assertIn('optimize.flavor.optimization_level', keys)
+        self.assertNotIn('quantization.weights_bitwidth', keys)
         self.assertIn('output.directory', keys)
         self.assertEqual(adapter.docker_volumes(Path('.'))[str(root)]['bind'], '/workspace/cmon')
         self.assertEqual(adapter.docker_command(Path('/workspace/cmon/config.yaml')),
@@ -104,6 +105,7 @@ class ExportTests(unittest.TestCase):
         keys = [f['key'] for f in adapter.config_fields]
         self.assertIn('calibration.directory', keys)
         self.assertIn('quantization.weights_bitwidth', keys)
+        self.assertNotIn('quantization.float_bitwidth', keys)
         self.assertIn('output.directory', keys)
         self.assertEqual(adapter.docker_volumes(Path('.'))[str(root)]['bind'], '/workspace/cmon')
         self.assertEqual(adapter.docker_command(Path('/workspace/cmon/config.yaml')),
@@ -342,8 +344,60 @@ class ExportTests(unittest.TestCase):
 
         field_keys = {f['key']: f for f in adapter.config_fields}
         self.assertIn('target.npu', field_keys)
+        self.assertEqual(field_keys['target.npu']['options'], ['DX-M1'])
         self.assertIn('calibration.method', field_keys)
         self.assertIn('calibration.num_samples', field_keys)
+        self.assertNotIn('quantization.weights_bitwidth', field_keys)
+
+    def test_f05_effective_precision_and_target_validation(self):
+        # 1. QaiHubAdapter does not expose unused calibration or quantization controls
+        qai = QaiHubAdapter()
+        qai_keys = {f['key'] for f in qai.config_fields}
+        self.assertNotIn('calibration.directory', qai_keys)
+        self.assertNotIn('quantization.weights_bitwidth', qai_keys)
+        self.assertIsNone(qai.config_error({'target': {'runtime': 'qnn_dlc'}}))
+        self.assertIsNotNone(qai.config_error({'target': {'runtime': 'invalid_rt'}}))
+
+        # 2. NxpAdapter rejects 4-bit weights and mismatched W8/A16 or W16/A8 combinations
+        nxp = NxpAdapter()
+        nxp_fields = {f['key']: f for f in nxp.config_fields}
+        self.assertEqual(nxp_fields['quantization.weights_bitwidth']['options'], [8, 16])
+        self.assertEqual(nxp_fields['quantization.act_bitwidth']['options'], [8, 16])
+        self.assertNotIn('quantization.float_bitwidth', nxp_fields)
+        self.assertIsNone(nxp.config_error({'quantization': {'weights_bitwidth': 8, 'act_bitwidth': 8}}))
+        self.assertIsNone(nxp.config_error({'quantization': {'weights_bitwidth': 16, 'act_bitwidth': 16}}))
+        self.assertIsNotNone(nxp.config_error({'quantization': {'weights_bitwidth': 4, 'act_bitwidth': 8}}))
+        self.assertIsNotNone(nxp.config_error({'quantization': {'weights_bitwidth': 8, 'act_bitwidth': 16}}))
+
+        # 3. DeepxAdapter rejects unsupported NPU targets and invalid calibration methods
+        deepx = DeepxAdapter()
+        self.assertIsNone(deepx.config_error({'target': {'npu': 'DX-M1'}, 'calibration': {'method': 'ema'}}))
+        self.assertIsNotNone(deepx.config_error({'target': {'npu': 'DX-H1'}}))
+        self.assertIsNotNone(deepx.config_error({'target': {'npu': 'DX-M1'}, 'calibration': {'method': 'kl'}}))
+
+        # 4. ConversionJob blocks invalid config combinations before launching Docker
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            inp = helper.make_tensor_value_info('images', TensorProto.FLOAT, [1, 3, 32, 32])
+            onnx.save(helper.make_model(helper.make_graph([], 'net', [inp], [inp])), str(root / 'models' / 'm.onnx')) if (root / 'models').mkdir(parents=True, exist_ok=True) or True else None
+
+            class LocalNxp(NxpAdapter):
+                @property
+                def active_config_path(self):
+                    return root / 'config.yaml'
+
+            runner_factory = Mock()
+            bad_job = ConversionJob(
+                'nxp',
+                {
+                    'model': {'path': 'models/m.onnx'},
+                    'quantization': {'weights_bitwidth': 8, 'act_bitwidth': 16},
+                },
+            )
+            bad_job.start(LocalNxp(), runner_factory)
+            self.assertEqual(bad_job.status, 'failed')
+            self.assertIn('Select W8/A8 (full INT8) or W16/A16 (FP16)', bad_job.error)
+            runner_factory.assert_not_called()
 
         dx_cfg = build_dxcom_config(
             input_name='images',

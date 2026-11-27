@@ -98,14 +98,20 @@ class QaiHubAdapter(VendorAdapter):
                 "section": "Target",
                 "icon": "tune",
             },
-            self.calibration_folder_field(
-                "Select a folder containing .png, .jpg, or .jpeg calibration images."
-            ),
-            *self.quantization_fields(),
             *self.output_fields(
                 "Directory where downloaded AI Hub compiled artifacts are written."
             ),
         ]
+
+    def config_error(self, config: dict) -> str | None:
+        target = (config or {}).get("target") or {}
+        runtime = str(target.get("runtime") or "qnn_dlc").strip()
+        if runtime not in ("qnn_dlc", "precompiled_qnn_onnx", "tflite", "onnx"):
+            return (
+                f"Unsupported Qualcomm AI Hub target runtime '{runtime}'. "
+                "Choose one of: qnn_dlc, precompiled_qnn_onnx, tflite, onnx."
+            )
+        return None
 
     def docker_image(self) -> str:
         return os.environ.get("QAIHUB_IMAGE") or "qaihub-local:1.0"

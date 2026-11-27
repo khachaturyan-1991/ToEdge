@@ -178,7 +178,6 @@ class HailoAdapter(VendorAdapter):
                 "section": "Parser",
                 "icon": "account_tree",
             },
-            *self.quantization_fields(),
             *self.output_fields(
                 "Directory where compiled artifacts (.har, .hef, logs) are written."
             ),

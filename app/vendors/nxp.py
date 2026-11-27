@@ -38,13 +38,43 @@ class NxpAdapter(VendorAdapter):
     def config_fields(self) -> list[dict]:
         return [
             self.calibration_folder_field(
-                "Select a folder containing .png, .jpg, or .jpeg calibration images for TFLite quantization."
+                "Select a folder containing .png, .jpg, or .jpeg calibration images for TFLite INT8 quantization."
             ),
-            *self.quantization_fields(),
+            {
+                "key": "quantization.weights_bitwidth",
+                "label": "Weights Bitwidth",
+                "type": "select",
+                "options": [8, 16],
+                "default": 8,
+                "help": "Bit-width for weight quantization (8 for INT8, 16 for FP16; must match Activation Bitwidth).",
+                "section": "Quantization",
+                "icon": "compress",
+            },
+            {
+                "key": "quantization.act_bitwidth",
+                "label": "Activation Bitwidth",
+                "type": "select",
+                "options": [8, 16],
+                "default": 8,
+                "help": "Bit-width for activation quantization (8 for INT8, 16 for FP16; must match Weights Bitwidth).",
+                "section": "Quantization",
+                "icon": "compress",
+            },
             *self.output_fields(
                 "Directory where compiled .tflite and SavedModel artifacts are written."
             ),
         ]
+
+    def config_error(self, config: dict) -> str | None:
+        quant = (config or {}).get("quantization") or {}
+        w_bw = quant.get("weights_bitwidth", 8)
+        a_bw = quant.get("act_bitwidth", 8)
+        if (w_bw, a_bw) not in ((8, 8), (16, 16)):
+            return (
+                f"NXP eIQ / LiteRT converter does not support W{w_bw}/A{a_bw}. "
+                "Select W8/A8 (full INT8) or W16/A16 (FP16)."
+            )
+        return None
 
     def docker_image(self) -> str:
         return os.environ.get("NXP_IMAGE") or "nxp-local:1.0"

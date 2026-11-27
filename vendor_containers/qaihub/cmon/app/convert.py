@@ -140,6 +140,11 @@ def run_qaihub_compile(cfg: dict) -> Path:
     chipset = str(target_cfg.get("chipset") or "").strip()
     raw_runtime = str(target_cfg.get("runtime") or "qnn_dlc").strip()
     runtime = LEGACY_RUNTIME_ALIASES.get(raw_runtime, raw_runtime)
+    if runtime not in RUNTIME_EXTENSIONS:
+        raise ValueError(
+            f"Unsupported Qualcomm AI Hub target runtime '{raw_runtime}'. "
+            f"Expected one of: {', '.join(RUNTIME_EXTENSIONS.keys())}."
+        )
 
     out_cfg = cfg.get("output") or {}
     out_dir = resolve_path(str(out_cfg.get("directory") or "output/"))

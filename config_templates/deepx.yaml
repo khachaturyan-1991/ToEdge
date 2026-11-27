@@ -9,11 +9,6 @@ calibration:
   method: "ema"
   num_samples: 32
 
-quantization:
-  weights_bitwidth: 8
-  act_bitwidth: 8
-  float_bitwidth: 16
-
 output:
   directory: output/
   name: model

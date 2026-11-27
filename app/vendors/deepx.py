@@ -10,8 +10,6 @@ from app.vendors.base import VendorAdapter
 
 DEEPX_TARGET_NPUS: list[str] = [
     "DX-M1",
-    "DX-M1M",
-    "DX-H1",
 ]
 
 
@@ -77,11 +75,21 @@ class DeepxAdapter(VendorAdapter):
                 "section": "Calibration",
                 "icon": "tune",
             },
-            *self.quantization_fields(),
             *self.output_fields(
                 "Directory where compiled .dxnn and dx_config.json artifacts are written."
             ),
         ]
+
+    def config_error(self, config: dict) -> str | None:
+        target = (config or {}).get("target") or {}
+        npu = str(target.get("npu") or "DX-M1").strip()
+        if npu not in DEEPX_TARGET_NPUS:
+            return f"Unsupported DEEPX target NPU '{npu}'. Only {', '.join(DEEPX_TARGET_NPUS)} is supported."
+        cal = (config or {}).get("calibration") or {}
+        method = str(cal.get("method") or "ema").strip().lower()
+        if method not in ("ema", "minmax"):
+            return f"Unsupported DEEPX calibration method '{method}' (expected 'ema' or 'minmax')."
+        return None
 
     def docker_image(self) -> str:
         return os.environ.get("DEEPX_IMAGE") or "deepx-local:1.0"

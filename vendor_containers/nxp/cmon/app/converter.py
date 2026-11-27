@@ -23,7 +23,6 @@ PRECISION_MAP: dict[str, tf.DType] = {
 }
 
 BITWIDTH_TO_PRECISION: dict[int, str] = {
-    4: "int8",
     8: "int8",
     16: "float16",
     32: "float32",
@@ -44,11 +43,16 @@ def _resolve_precision_key(config: dict) -> str:
     quant_cfg = config.get("quantization", {}) or {}
     weights_bw = int(quant_cfg.get("weights_bitwidth", 8))
     act_bw = int(quant_cfg.get("act_bitwidth", 8))
-    if weights_bw <= 8 and act_bw <= 8:
+    if weights_bw == 8 and act_bw == 8:
         return "int8"
-    if weights_bw == 16 or act_bw == 16:
+    if weights_bw == 16 and act_bw == 16:
         return "float16"
-    return BITWIDTH_TO_PRECISION.get(weights_bw, "int8")
+    if weights_bw == 32 and act_bw == 32:
+        return "float32"
+    raise ValueError(
+        f"Unsupported NXP quantization combination W{weights_bw}/A{act_bw}. "
+        "Supported combinations are W8/A8 (int8) or W16/A16 (float16)."
+    )
 
 
 class Converter:

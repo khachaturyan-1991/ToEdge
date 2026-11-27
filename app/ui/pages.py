@@ -671,7 +671,12 @@ def vendor_config_page(slug: str):
             current_path = str(config.get("model", {}).get("path", "") or "").strip()
             has_model = bool(current_path)
             missing = missing_required_labels()
-            ready = has_model and model_error is None and not missing
+            cfg_err = (
+                adapter.config_error(config)
+                if hasattr(adapter, "config_error") and callable(adapter.config_error)
+                else None
+            )
+            ready = has_model and model_error is None and not missing and not cfg_err
             export_button.props(f'color={"positive" if ready else "negative"}')
             export_button.set_enabled(ready)
             if export_job is None or export_job.status not in ("running",):
@@ -681,6 +686,8 @@ def vendor_config_page(slug: str):
                     export_status.set_text(model_error)
                 elif missing:
                     export_status.set_text(f"Required fields needed: {', '.join(missing)}")
+                elif cfg_err:
+                    export_status.set_text(cfg_err)
                 else:
                     export_status.set_text("Ready to export.")
 

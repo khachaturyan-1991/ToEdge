@@ -261,20 +261,41 @@ def format_io_details(model_file: Path | None, inputs: list[dict] | None = None)
 
 
 def summarize_settings(vendor_slug: str, config: dict) -> str:
-    """Create a concise summary of quantization and optimization settings for a run."""
+    """Create a concise summary of effective quantization, target, and optimization settings for a run."""
     quant = config.get("quantization", {}) or {}
     parts: list[str] = []
-    w_bits = quant.get("weights_bitwidth")
-    a_bits = quant.get("act_bitwidth")
-    if w_bits is not None and a_bits is not None:
-        parts.append(f"W{w_bits}/A{a_bits}")
-    if vendor_slug == "hailo":
+
+    if vendor_slug == "qualcomm":
+        w_bits = quant.get("weights_bitwidth")
+        a_bits = quant.get("act_bitwidth")
+        f_bits = quant.get("float_bitwidth")
+        if w_bits is not None and a_bits is not None:
+            parts.append(f"W{w_bits}/A{a_bits}")
+        if f_bits is not None:
+            parts.append(f"FP{f_bits}")
+    elif vendor_slug == "hailo":
+        hw_arch = (config.get("hardware", {}) or {}).get("hw_arch")
+        if hw_arch:
+            parts.append(str(hw_arch))
         flavor = (config.get("optimize", {}) or {}).get("flavor", {}) or {}
         opt_lvl = flavor.get("optimization_level")
         comp_lvl = flavor.get("compression_level")
         if opt_lvl is not None or comp_lvl is not None:
-            parts.append(f"Opt {opt_lvl if opt_lvl is not None else 2} / Comp {comp_lvl if comp_lvl is not None else 1}")
+            parts.append(
+                f"Opt {opt_lvl if opt_lvl is not None else 2} / Comp {comp_lvl if comp_lvl is not None else 1}"
+            )
     elif vendor_slug == "nxp":
+        if config.get("quantization_weights"):
+            parts.append(str(config["quantization_weights"]).upper())
+        else:
+            w_bits = quant.get("weights_bitwidth")
+            a_bits = quant.get("act_bitwidth")
+            if (w_bits, a_bits) == (8, 8):
+                parts.append("INT8 (W8/A8)")
+            elif (w_bits, a_bits) == (16, 16):
+                parts.append("FP16 (W16/A16)")
+            elif w_bits is not None and a_bits is not None:
+                parts.append(f"W{w_bits}/A{a_bits}")
         target = (config.get("target", {}) or {}).get("soc") or (config.get("hardware", {}) or {}).get("soc")
         if target:
             parts.append(str(target))
@@ -282,15 +303,25 @@ def summarize_settings(vendor_slug: str, config: dict) -> str:
         target_cfg = config.get("target", {}) or {}
         if target_cfg.get("device"):
             parts.append(str(target_cfg["device"]))
+        if target_cfg.get("chipset"):
+            parts.append(f"chipset:{target_cfg['chipset']}")
+        elif target_cfg.get("os"):
+            parts.append(f"OS {target_cfg['os']}")
         if target_cfg.get("runtime"):
             parts.append(str(target_cfg["runtime"]))
     elif vendor_slug == "deepx":
         target_cfg = config.get("target", {}) or {}
         cal_cfg = config.get("calibration", {}) or {}
-        if target_cfg.get("npu"):
-            parts.append(str(target_cfg["npu"]))
+        parts.append(str(target_cfg.get("npu") or "DX-M1"))
+        parts.append("INT8")
         if cal_cfg.get("method"):
             parts.append(str(cal_cfg["method"]).upper())
+    else:
+        w_bits = quant.get("weights_bitwidth")
+        a_bits = quant.get("act_bitwidth")
+        if w_bits is not None and a_bits is not None:
+            parts.append(f"W{w_bits}/A{a_bits}")
+
     return " · ".join(parts) if parts else "Default"
 
 
