@@ -14,6 +14,7 @@ from app.core.calibration_pipeline import (
 )
 from app.core.config import get_nested, set_nested
 from app.core.model_inputs import config_with_inputs
+from app.core.workspace_paths import resolve_cmon_path, validate_output_name
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -92,6 +93,33 @@ class VendorAdapter(ABC):
 
     def config_error(self, config: dict) -> str | None:
         """Return a blocking error message if the vendor configuration has unsupported option combinations, else None."""
+        return self.path_config_error(config)
+
+    def path_config_error(self, config: dict) -> str | None:
+        """Validate that configured output name, output directory, and calibration directory stay within workspace bounds."""
+        cfg = config or {}
+        out_cfg = cfg.get("output") or {}
+        if isinstance(out_cfg, dict):
+            raw_name = out_cfg.get("name")
+            if raw_name is not None and str(raw_name).strip():
+                try:
+                    validate_output_name(str(raw_name))
+                except ValueError as exc:
+                    return str(exc)
+            raw_dir = out_cfg.get("directory")
+            if raw_dir is not None and str(raw_dir).strip():
+                try:
+                    resolve_cmon_path(self.cmon_dir, str(raw_dir))
+                except ValueError as exc:
+                    return str(exc)
+        cal_cfg = cfg.get("calibration") or {}
+        if isinstance(cal_cfg, dict):
+            raw_cal = cal_cfg.get("directory")
+            if raw_cal is not None and str(raw_cal).strip():
+                try:
+                    resolve_cmon_path(self.cmon_dir, str(raw_cal))
+                except ValueError as exc:
+                    return str(exc)
         return None
 
     def sync_config_with_inputs(self, config: dict, model_path: str, inputs: list[dict]) -> dict:

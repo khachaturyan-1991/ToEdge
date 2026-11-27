@@ -104,6 +104,9 @@ class QaiHubAdapter(VendorAdapter):
         ]
 
     def config_error(self, config: dict) -> str | None:
+        path_err = self.path_config_error(config)
+        if path_err:
+            return path_err
         target = (config or {}).get("target") or {}
         runtime = str(target.get("runtime") or "qnn_dlc").strip()
         if runtime not in ("qnn_dlc", "precompiled_qnn_onnx", "tflite", "onnx"):

@@ -66,6 +66,9 @@ class NxpAdapter(VendorAdapter):
         ]
 
     def config_error(self, config: dict) -> str | None:
+        path_err = self.path_config_error(config)
+        if path_err:
+            return path_err
         quant = (config or {}).get("quantization") or {}
         w_bw = quant.get("weights_bitwidth", 8)
         a_bw = quant.get("act_bitwidth", 8)

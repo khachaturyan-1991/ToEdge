@@ -25,7 +25,9 @@ from app.core.history_db import (
     delete_conversions,
     get_conversion,
     list_conversions,
+    resolve_db_path,
 )
+from app.core.workspace_paths import is_approved_artifact_path
 from app.core.image_builder import (
     ImageBuildJob,
     available_disk_gb,
@@ -994,7 +996,17 @@ def build_history_download_response(run_id: str, db_path: Path | str | None = No
     if rec is None:
         raise HTTPException(status_code=404, detail="Conversion record not found.")
 
-    existing_files = [Path(p) for p in rec.get("artifact_paths", []) if Path(p).is_file()]
+    active_db = resolve_db_path(db_path)
+    extra_roots = (active_db.parent,) if db_path is not None else ()
+    raw_paths = [Path(p) for p in rec.get("artifact_paths", [])]
+    for candidate in raw_paths:
+        if not is_approved_artifact_path(candidate, extra_roots=extra_roots):
+            raise HTTPException(
+                status_code=403,
+                detail="Artifact path is outside approved workspace directory.",
+            )
+
+    existing_files = [p.resolve() for p in raw_paths if p.is_file() and not p.is_symlink()]
     if not existing_files:
         raise HTTPException(status_code=404, detail="Compiled artifact file(s) no longer exist on disk.")
 

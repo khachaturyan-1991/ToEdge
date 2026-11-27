@@ -460,6 +460,80 @@ class HistoryDbTests(unittest.TestCase):
             )
             self.assertEqual(empty_paths, [])
 
+    def test_f09_canonical_path_resolution_and_boundary_checks(self):
+        from app.core.history_db import discover_artifacts
+        from app.core.onnx_profiler import run_onnx_profiler
+        from app.core.workspace_paths import (
+            is_approved_artifact_path,
+            resolve_cmon_path,
+            validate_output_name,
+        )
+
+        with tempfile.TemporaryDirectory() as ws_tmp, tempfile.TemporaryDirectory() as ext_tmp:
+            cmon_root = Path(ws_tmp)
+            outside_root = Path(ext_tmp)
+            out_dir = cmon_root / "output"
+            out_dir.mkdir(parents=True)
+            tflite = out_dir / "m.tflite"
+            tflite.write_bytes(b"TFLITE_BYTES")
+
+            # 1. Container-mounted paths (/workspace/cmon/output and /cmon/output) resolve consistently
+            for container_dir in ("/workspace/cmon/output", "/cmon/output", "output"):
+                name, paths = discover_artifacts(
+                    "nxp",
+                    cmon_root,
+                    {"output": {"directory": container_dir, "name": "m"}},
+                )
+                self.assertEqual(name, "m.tflite")
+                self.assertEqual(paths, [str(tflite.resolve())])
+
+            # 2. Traversal ('..'), outside absolute paths, and invalid output names are rejected
+            for bad_path in ("../escape", "output/../../escape", "/etc/passwd", str(outside_root / "file.bin")):
+                with self.assertRaises(ValueError):
+                    resolve_cmon_path(cmon_root, bad_path)
+
+            for bad_name in ("../evil", "sub/evil", "sub\\evil", "..", "."):
+                with self.assertRaises(ValueError):
+                    validate_output_name(bad_name)
+
+            # 3. Symlink inside cmon_root pointing outside cmon_root is rejected
+            outside_secret = outside_root / "secret.bin"
+            outside_secret.write_bytes(b"SECRET")
+            symlink_path = out_dir / "leak.tflite"
+            symlink_path.symlink_to(outside_secret)
+            with self.assertRaises(ValueError):
+                resolve_cmon_path(cmon_root, "output/leak.tflite")
+
+            # 4. run_onnx_profiler maps /workspace/cmon/... cleanly and rejects traversal
+            bad_prof = run_onnx_profiler(cmon_root, "../outside.onnx")
+            self.assertFalse(bad_prof["ok"])
+            self.assertIn("Invalid model path", bad_prof["warning"])
+
+            # 5. History download and delete_conversions refuse to serve or unlink files outside workspace
+            db_path = cmon_root / "history.db"
+            escaped_rec = record_conversion(
+                run_id="escaped_rec",
+                vendor_slug="nxp",
+                vendor_name="NXP",
+                original_model_name="m.onnx",
+                io_details="in: x",
+                settings_summary="INT8",
+                status="completed",
+                artifact_name="secret.bin",
+                artifact_paths=[str(outside_secret), str(symlink_path)],
+                db_path=db_path,
+            )
+            self.assertFalse(is_approved_artifact_path(outside_secret, extra_roots=(cmon_root,)))
+            self.assertFalse(is_approved_artifact_path(symlink_path, extra_roots=(cmon_root,)))
+
+            with self.assertRaises(HTTPException) as ctx:
+                build_history_download_response(escaped_rec["id"], db_path=db_path)
+            self.assertEqual(ctx.exception.status_code, 403)
+
+            delete_conversions([escaped_rec["id"]], delete_files=True, db_path=db_path)
+            # Outside file must NOT be unlinked
+            self.assertTrue(outside_secret.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

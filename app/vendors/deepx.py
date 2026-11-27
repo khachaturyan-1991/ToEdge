@@ -81,6 +81,9 @@ class DeepxAdapter(VendorAdapter):
         ]
 
     def config_error(self, config: dict) -> str | None:
+        path_err = self.path_config_error(config)
+        if path_err:
+            return path_err
         target = (config or {}).get("target") or {}
         npu = str(target.get("npu") or "DX-M1").strip()
         if npu not in DEEPX_TARGET_NPUS:

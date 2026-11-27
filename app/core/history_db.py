@@ -14,6 +14,12 @@ from uuid import uuid4
 import onnx
 from onnx import TensorProto
 
+from app.core.workspace_paths import (
+    is_approved_artifact_path,
+    resolve_cmon_path,
+    validate_output_name,
+)
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_DB_PATH = PROJECT_ROOT / "jobs" / "history.db"
 
@@ -221,9 +227,11 @@ def delete_conversions(
                 for path_str in rec["artifact_paths"]:
                     try:
                         p = Path(path_str)
+                        if not is_approved_artifact_path(p, extra_roots=(target.parent,)):
+                            continue
                         if p.resolve() in protected_paths:
                             continue
-                        if p.is_file():
+                        if p.is_file() or p.is_symlink():
                             p.unlink()
                         parent = p.parent
                         manifest = parent / "artifact_manifest.json"
@@ -447,25 +455,27 @@ def discover_artifacts(
 ) -> tuple[str, list[str]]:
     """Locate compiled output files in the vendor's configured output directory, optionally enforcing freshness and non-empty size."""
     out_cfg = config.get("output", {}) or {}
-    out_dir_raw = str(out_cfg.get("directory") or "output").strip()
-    out_name = str(out_cfg.get("name") or "model").strip() or "model"
+    out_dir_raw = str(out_cfg.get("directory") or "output").strip() or "output"
+    out_name = validate_output_name(out_cfg.get("name"), default="model")
 
-    out_dir = Path(out_dir_raw)
-    if not out_dir.is_absolute():
-        out_dir = (cmon_dir / out_dir).resolve()
+    out_dir = resolve_cmon_path(cmon_dir, out_dir_raw).resolve()
+    cmon_resolved = Path(cmon_dir).resolve()
 
     primary_candidates, companion_candidates = _candidate_lists_for_vendor(
         vendor_slug, out_dir, out_name, config
     )
 
-    existing_primary = [
-        p for p in primary_candidates
-        if _is_valid_artifact(p, min_mtime_ns=min_mtime_ns, require_nonempty=require_nonempty)
-    ]
-    existing_companion = [
-        p for p in companion_candidates
-        if _is_valid_artifact(p, min_mtime_ns=min_mtime_ns, require_nonempty=require_nonempty)
-    ]
+    def _confined_valid(p: Path) -> bool:
+        if not _is_valid_artifact(p, min_mtime_ns=min_mtime_ns, require_nonempty=require_nonempty):
+            return False
+        try:
+            p.resolve().relative_to(cmon_resolved)
+            return True
+        except ValueError:
+            return False
+
+    existing_primary = [p.resolve() for p in primary_candidates if _confined_valid(p)]
+    existing_companion = [p.resolve() for p in companion_candidates if _confined_valid(p)]
     all_existing = existing_primary + existing_companion
     artifact_name = _format_artifact_display_name(vendor_slug, out_name, existing_primary)
     return artifact_name, [str(p) for p in all_existing]
@@ -487,15 +497,13 @@ def stage_run_artifacts(
     into `<base_out_dir>/`, and return `(artifact_name, isolated_artifact_paths)`.
     """
     out_cfg = config.get("output", {}) or {}
-    out_name = str(out_cfg.get("name") or "model").strip() or "model"
-    active_dir_raw = str(out_cfg.get("directory") or "output").strip()
-    base_raw = str(base_out_dir_raw or active_dir_raw or "output").strip()
+    out_name = validate_output_name(out_cfg.get("name"), default="model")
+    active_dir_raw = str(out_cfg.get("directory") or "output").strip() or "output"
+    base_raw = str(base_out_dir_raw or active_dir_raw or "output").strip() or "output"
 
-    base_out_dir = Path(base_raw)
-    if not base_out_dir.is_absolute():
-        base_out_dir = (cmon_dir / base_out_dir).resolve()
-
-    run_out_dir = (base_out_dir / "runs" / run_id).resolve()
+    base_out_dir = resolve_cmon_path(cmon_dir, base_raw).resolve()
+    clean_run_id = validate_output_name(run_id, default="run")
+    run_out_dir = (base_out_dir / "runs" / clean_run_id).resolve()
 
     # 1. Check run_out_dir first
     run_cfg = {**config, "output": {**out_cfg, "directory": str(run_out_dir), "name": out_name}}

@@ -58,8 +58,8 @@ def run_onnx_profiler(
     in the same model directory. Falls back to in-process `Profiler` if `onnx-local:1.0` or Docker
     is unavailable.
     """
-    rel_clean = str(relative_model_path or "").strip().lstrip("/")
-    if not rel_clean:
+    raw_model_path = str(relative_model_path or "").strip()
+    if not raw_model_path:
         return {
             "ok": False,
             "source": "error",
@@ -68,8 +68,17 @@ def run_onnx_profiler(
             "warning": "No model path provided.",
         }
 
-    host_model = local_model_path(cmon_dir, rel_clean)
-    rel_path_obj = Path(rel_clean)
+    try:
+        host_model = local_model_path(cmon_dir, raw_model_path)
+        rel_path_obj = host_model.resolve().relative_to(Path(cmon_dir).resolve())
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "source": "error",
+            "profile": None,
+            "simplified_rel_path": None,
+            "warning": f"Invalid model path: {exc}",
+        }
     simplified_rel = (
         rel_path_obj.with_name(f"{rel_path_obj.stem}.simplified.onnx").as_posix()
         if simplify
