@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 from threading import Lock
+import time
 from uuid import uuid4
 
 from app.core.config import save_config
@@ -15,6 +16,7 @@ from app.core.history_db import (
     discover_artifacts,
     format_io_details,
     record_conversion,
+    stage_run_artifacts,
     summarize_settings,
 )
 from app.core.model_inputs import inspect_inputs, config_with_inputs, local_model_path
@@ -90,6 +92,29 @@ def snapshot_job_inputs(config: dict, root: Path, job_dir: Path) -> dict:
                     _hardlink_or_copy(src_script, dst_script)
                     sec["model_script"] = dst_script.relative_to(root).as_posix()
 
+    # 3. Isolate output directory per run under <base_output_dir>/runs/<job_id>
+    out_cfg = updated.setdefault("output", {})
+    if isinstance(out_cfg, dict):
+        base_out_raw = str(out_cfg.get("directory") or "output").strip() or "output"
+        out_name = str(out_cfg.get("name") or "model").strip() or "model"
+        base_out_dir = resolve_cmon_path(root, base_out_raw)
+        run_out_dir = base_out_dir / "runs" / job_dir.name
+        run_out_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            run_out_rel = run_out_dir.relative_to(root.resolve()).as_posix()
+        except ValueError:
+            try:
+                run_out_rel = run_out_dir.relative_to(root).as_posix()
+            except ValueError:
+                run_out_rel = str(run_out_dir)
+        out_cfg["_base_directory"] = base_out_raw
+        out_cfg["directory"] = run_out_rel
+        outputs_cfg = updated.get("outputs")
+        if isinstance(outputs_cfg, dict):
+            outputs_cfg["parsed_har"] = f"{run_out_rel}/{out_name}.parsed.har"
+            outputs_cfg["optimized_har"] = f"{run_out_rel}/{out_name}.optimized.har"
+            outputs_cfg["hef"] = f"{run_out_rel}/{out_name}.hef"
+
     return updated
 
 
@@ -137,6 +162,8 @@ class ConversionJob:
         self.container_id = None
         self.latency_ms: float | None = None
         self.fps: float | None = None
+        self._staged_artifact_name: str = '—'
+        self._staged_artifact_paths: list[str] = []
 
     def start(self, adapter, runner_factory=DockerRunner):
         export_lock = get_export_lock(self.vendor_slug)
@@ -150,6 +177,7 @@ class ConversionJob:
         model_file = None
         inputs = None
         job_id = uuid4().hex
+        start_ns = time.time_ns()
         try:
             self.status = 'running'
             if not str(self.config.get('model', {}).get('path', '')).strip():
@@ -193,6 +221,21 @@ class ConversionJob:
             finished = True
             if code:
                 raise RuntimeError(f'Export failed (exit code {code}). See the log below.')
+            require_fresh = isinstance(runner, DockerRunner) or bool(getattr(runner, 'require_artifacts', False))
+            base_out_raw = str((self.config.get('output') or {}).get('_base_directory') or 'output')
+            self._staged_artifact_name, self._staged_artifact_paths = stage_run_artifacts(
+                self.vendor_slug,
+                root,
+                self.config,
+                job_id,
+                base_out_dir_raw=base_out_raw,
+                min_mtime_ns=start_ns,
+                allow_preexisting_fallback=not require_fresh,
+            )
+            if require_fresh and not self._staged_artifact_paths:
+                raise RuntimeError(
+                    'Export container exited 0 but did not produce fresh non-empty output artifacts.'
+                )
             self.status = 'completed'
         except Exception as exc:
             self.error = format_docker_error(exc)
@@ -226,7 +269,7 @@ class ConversionJob:
             io_details = format_io_details(model_file, inputs or self.config.get('model', {}).get('inputs'))
             settings_summary = summarize_settings(self.vendor_slug, self.config)
             artifact_name, artifact_paths = (
-                discover_artifacts(self.vendor_slug, root, self.config)
+                (self._staged_artifact_name, self._staged_artifact_paths)
                 if self.status == 'completed'
                 else ('—', [])
             )

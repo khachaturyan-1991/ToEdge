@@ -316,6 +316,150 @@ class HistoryDbTests(unittest.TestCase):
             self.assertIn("in: images [1, 3, 64, 64] float32", rows[0]["io_details"])
             self.assertIn("out: output0 [1, 3, 64, 64] float32", rows[0]["io_details"])
 
+    def test_f08_per_run_output_isolation_freshness_and_safe_deletion(self):
+        import hashlib
+        from unittest.mock import patch
+        from app.core.history_db import discover_artifacts, stage_run_artifacts
+        from vendor_containers.deepx.cmon.app.convert import run_deepx_compile
+
+        # 1. DEEPX worker replaces pre-existing old target binary with new stem binary,
+        # and fails if compiler produces no fresh binary
+        with tempfile.TemporaryDirectory() as dx_tmp:
+            dx_root = Path(dx_tmp)
+            model_path = dx_root / "models" / "source.onnx"
+            _write_test_onnx(model_path)
+            cal_imgs = dx_root / "calibration" / "images"
+            cal_imgs.mkdir(parents=True)
+            from PIL import Image
+            Image.new("RGB", (64, 64), (120, 130, 140)).save(cal_imgs / "001.png")
+            out_dir = dx_root / "output"
+            out_dir.mkdir(parents=True)
+
+            # Pre-populate stale target `model.dxnn` ("OLD") and fresh compiler output `source.dxnn` ("NEW")
+            (out_dir / "model.dxnn").write_bytes(b"OLD")
+            (out_dir / "source.dxnn").write_bytes(b"NEW")
+
+            dx_cfg = {
+                "model": {
+                    "path": str(model_path),
+                    "inputs": [{"name": "images", "shape": [1, 3, 64, 64], "dtype": "float32"}],
+                },
+                "target": {"npu": "DX-M1"},
+                "calibration": {"directory": str(dx_root / "calibration"), "method": "ema", "num_samples": 1},
+                "output": {"directory": str(out_dir), "name": "model"},
+            }
+            with patch("vendor_containers.deepx.cmon.app.convert.subprocess.run") as mock_run:
+                mock_run.return_value = Mock(returncode=0)
+                compiled_path = run_deepx_compile(dx_cfg)
+            self.assertEqual(compiled_path, out_dir / "model.dxnn")
+            self.assertEqual(compiled_path.read_bytes(), b"NEW")
+
+            # If compiler runs again and produces no new output while old target exists, raise RuntimeError
+            with patch("vendor_containers.deepx.cmon.app.convert.subprocess.run") as mock_run_stale:
+                mock_run_stale.return_value = Mock(returncode=0)
+                with self.assertRaises(RuntimeError):
+                    run_deepx_compile(dx_cfg)
+
+        # 2. Repeated exports of the same model and output.name yield independent per-run paths and hashes
+        with tempfile.TemporaryDirectory() as iso_tmp:
+            root = Path(iso_tmp)
+            db_path = root / "history.db"
+            out_dir = root / "output"
+            out_dir.mkdir(parents=True)
+
+            cfg = {"output": {"directory": "output", "name": "detector"}}
+            (out_dir / "detector.tflite").write_bytes(b"TFLITE_RUN_1")
+            name_1, paths_1 = stage_run_artifacts(
+                "nxp", root, cfg, "run_1", base_out_dir_raw="output", allow_preexisting_fallback=True
+            )
+            rec_1 = record_conversion(
+                run_id="run_1",
+                vendor_slug="nxp",
+                vendor_name="NXP",
+                original_model_name="m.onnx",
+                io_details="in: x",
+                settings_summary="INT8 (W8/A8)",
+                status="completed",
+                artifact_name=name_1,
+                artifact_paths=paths_1,
+                db_path=db_path,
+            )
+
+            (out_dir / "detector.tflite").write_bytes(b"TFLITE_RUN_2_DIFFERENT")
+            name_2, paths_2 = stage_run_artifacts(
+                "nxp", root, cfg, "run_2", base_out_dir_raw="output", allow_preexisting_fallback=True
+            )
+            rec_2 = record_conversion(
+                run_id="run_2",
+                vendor_slug="nxp",
+                vendor_name="NXP",
+                original_model_name="m.onnx",
+                io_details="in: x",
+                settings_summary="INT8 (W8/A8)",
+                status="completed",
+                artifact_name=name_2,
+                artifact_paths=paths_2,
+                db_path=db_path,
+            )
+
+            self.assertEqual(name_1, "detector.tflite")
+            self.assertEqual(name_2, "detector.tflite")
+            self.assertNotEqual(paths_1, paths_2)
+            self.assertEqual(Path(paths_1[0]).read_bytes(), b"TFLITE_RUN_1")
+            self.assertEqual(Path(paths_2[0]).read_bytes(), b"TFLITE_RUN_2_DIFFERENT")
+            self.assertNotEqual(
+                hashlib.sha256(Path(paths_1[0]).read_bytes()).hexdigest(),
+                hashlib.sha256(Path(paths_2[0]).read_bytes()).hexdigest(),
+            )
+
+            # Deleting run_1 with delete_files=True deletes only run_1's file; run_2 remains intact
+            delete_conversions([rec_1["id"]], delete_files=True, db_path=db_path)
+            self.assertFalse(Path(paths_1[0]).exists())
+            self.assertTrue(Path(paths_2[0]).is_file())
+            resp_2 = build_history_download_response(rec_2["id"], db_path=db_path)
+            self.assertIsInstance(resp_2, FileResponse)
+
+            # 3. Reference-checked deletion for migrated/shared history records:
+            # deleting an older record referencing a shared file preserves the file for the newer record
+            shared_file = out_dir / "shared_legacy.hef"
+            shared_file.write_bytes(b"SHARED_HEF_BYTES")
+            legacy_1 = record_conversion(
+                run_id="legacy_1",
+                vendor_slug="hailo",
+                vendor_name="Hailo",
+                original_model_name="m.onnx",
+                io_details="in: x",
+                settings_summary="hailo10h",
+                status="completed",
+                artifact_name="shared_legacy.hef",
+                artifact_paths=[str(shared_file)],
+                db_path=db_path,
+            )
+            legacy_2 = record_conversion(
+                run_id="legacy_2",
+                vendor_slug="hailo",
+                vendor_name="Hailo",
+                original_model_name="m.onnx",
+                io_details="in: x",
+                settings_summary="hailo10h",
+                status="completed",
+                artifact_name="shared_legacy.hef",
+                artifact_paths=[str(shared_file)],
+                db_path=db_path,
+            )
+            delete_conversions([legacy_1["id"]], delete_files=True, db_path=db_path)
+            self.assertTrue(shared_file.is_file())
+            delete_conversions([legacy_2["id"]], delete_files=True, db_path=db_path)
+            self.assertFalse(shared_file.exists())
+
+            # 4. discover_artifacts rejects 0-byte files and files older than min_mtime_ns
+            empty_file = out_dir / "empty.tflite"
+            empty_file.write_bytes(b"")
+            _, empty_paths = discover_artifacts(
+                "nxp", root, {"output": {"directory": "output", "name": "empty"}}
+            )
+            self.assertEqual(empty_paths, [])
+
 
 if __name__ == "__main__":
     unittest.main()

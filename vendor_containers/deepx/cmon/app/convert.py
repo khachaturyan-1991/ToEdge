@@ -270,6 +270,14 @@ def run_deepx_compile(cfg: dict) -> Path:
         flush=True,
     )
 
+    target_dxnn = out_dir / f"{out_name}.dxnn"
+    stem_dxnn = out_dir / f"{model_path.stem}.dxnn"
+    pre_target_snapshot = (
+        (target_dxnn.stat().st_mtime_ns, target_dxnn.read_bytes())
+        if target_dxnn.is_file()
+        else None
+    )
+
     dxcom_bin = shutil.which("dxcom") or "/opt/deepx/venv-dx-compiler/bin/dxcom"
     cmd = [
         dxcom_bin,
@@ -285,18 +293,34 @@ def run_deepx_compile(cfg: dict) -> Path:
     if proc.returncode != 0:
         raise RuntimeError(f"dxcom exited with status {proc.returncode}")
 
-    target_dxnn = out_dir / f"{out_name}.dxnn"
-    stem_dxnn = out_dir / f"{model_path.stem}.dxnn"
-    if not target_dxnn.is_file():
-        if stem_dxnn.is_file():
-            shutil.move(str(stem_dxnn), str(target_dxnn))
-        else:
-            candidates = sorted(out_dir.glob("*.dxnn"), key=lambda p: p.stat().st_mtime, reverse=True)
-            if candidates:
-                shutil.move(str(candidates[0]), str(target_dxnn))
+    # dxcom typically writes <model_stem>.dxnn into out_dir; always prefer a newly generated stem binary
+    # over any pre-existing <out_name>.dxnn so a repeated export never returns a stale binary.
+    if stem_dxnn.is_file() and stem_dxnn.resolve() != target_dxnn.resolve():
+        shutil.move(str(stem_dxnn), str(target_dxnn))
+    elif not target_dxnn.is_file():
+        candidates = sorted(out_dir.glob("*.dxnn"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
+        if candidates:
+            shutil.move(str(candidates[0]), str(target_dxnn))
+    elif pre_target_snapshot is not None:
+        old_mtime_ns, old_bytes = pre_target_snapshot
+        cur_mtime_ns = target_dxnn.stat().st_mtime_ns
+        if cur_mtime_ns <= old_mtime_ns and target_dxnn.read_bytes() == old_bytes:
+            newer_others = [
+                p for p in out_dir.glob("*.dxnn")
+                if p.resolve() != target_dxnn.resolve() and p.stat().st_mtime_ns > old_mtime_ns
+            ]
+            if newer_others:
+                newest = max(newer_others, key=lambda p: p.stat().st_mtime_ns)
+                shutil.move(str(newest), str(target_dxnn))
+            else:
+                raise RuntimeError(
+                    f"DEEPX compiler completed without producing a fresh artifact at {target_dxnn} (stale binary detected)."
+                )
 
     if not target_dxnn.is_file():
         raise FileNotFoundError(f"DEEPX compiler completed, but {target_dxnn} was not found in {out_dir}.")
+    if target_dxnn.stat().st_size <= 0:
+        raise RuntimeError(f"DEEPX compiler produced an empty 0-byte artifact: {target_dxnn}")
 
     print(f"Compiled DEEPX NPU binary: {target_dxnn}", flush=True)
     return target_dxnn

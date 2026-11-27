@@ -100,6 +100,10 @@ def main():
     print("Converting ONNX to QNN INT8...")
 
     output_cpp = output_dir / f"{output_name}.cpp"
+    output_bin = output_cpp.with_suffix(".bin")
+    for stale in (output_cpp, output_bin):
+        if stale.is_file():
+            stale.unlink()
 
     command = [
         "qnn-onnx-converter",
@@ -116,9 +120,11 @@ def main():
 
     run(command)
 
-    for artifact in (output_cpp, output_cpp.with_suffix(".bin")):
+    for artifact in (output_cpp, output_bin):
         if not artifact.is_file():
             raise FileNotFoundError(f"Expected export artifact not found: {artifact}")
+        if artifact.stat().st_size <= 0:
+            raise RuntimeError(f"Expected export artifact is empty (0 bytes): {artifact}")
 
     print("\nConversion completed.")
     print(f"QNN model: {output_cpp}")

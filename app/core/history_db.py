@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 from uuid import uuid4
 
@@ -201,13 +203,36 @@ def delete_conversions(
                 f"SELECT artifact_paths FROM conversions WHERE id IN ({placeholders})",
                 clean_ids,
             ).fetchall()
+            remaining_rows = conn.execute(
+                f"SELECT artifact_paths FROM conversions WHERE id NOT IN ({placeholders})",
+                clean_ids,
+            ).fetchall()
+            protected_paths: set[Path] = set()
+            for rem_row in remaining_rows:
+                rem_rec = _row_to_dict(rem_row)
+                for rem_path_str in rem_rec["artifact_paths"]:
+                    try:
+                        protected_paths.add(Path(rem_path_str).resolve())
+                    except OSError:
+                        pass
+
             for row in rows:
                 rec = _row_to_dict(row)
                 for path_str in rec["artifact_paths"]:
                     try:
                         p = Path(path_str)
+                        if p.resolve() in protected_paths:
+                            continue
                         if p.is_file():
                             p.unlink()
+                        parent = p.parent
+                        manifest = parent / "artifact_manifest.json"
+                        if manifest.is_file() and not any(
+                            child != manifest for child in parent.iterdir()
+                        ):
+                            manifest.unlink()
+                        if parent.is_dir() and not any(parent.iterdir()):
+                            parent.rmdir()
                     except OSError:
                         pass
         cur = conn.execute(
@@ -325,16 +350,12 @@ def summarize_settings(vendor_slug: str, config: dict) -> str:
     return " · ".join(parts) if parts else "Default"
 
 
-def discover_artifacts(vendor_slug: str, cmon_dir: Path, config: dict) -> tuple[str, list[str]]:
-    """Locate compiled output files in the vendor's configured output directory."""
-    out_cfg = config.get("output", {}) or {}
-    out_dir_raw = str(out_cfg.get("directory") or "output").strip()
-    out_name = str(out_cfg.get("name") or "model").strip() or "model"
-
-    out_dir = Path(out_dir_raw)
-    if not out_dir.is_absolute():
-        out_dir = (cmon_dir / out_dir).resolve()
-
+def _candidate_lists_for_vendor(
+    vendor_slug: str,
+    out_dir: Path,
+    out_name: str,
+    config: dict,
+) -> tuple[list[Path], list[Path]]:
     if vendor_slug == "hailo":
         primary_candidates = [out_dir / f"{out_name}.hef"]
         companion_candidates = [
@@ -374,25 +395,184 @@ def discover_artifacts(vendor_slug: str, cmon_dir: Path, config: dict) -> tuple[
     else:
         primary_candidates = []
         companion_candidates = []
+    return primary_candidates, companion_candidates
 
-    existing_primary = [p for p in primary_candidates if p.is_file()]
-    existing_companion = [p for p in companion_candidates if p.is_file()]
-    all_existing = existing_primary + existing_companion
 
+def _is_valid_artifact(
+    path: Path,
+    *,
+    min_mtime_ns: int | None = None,
+    require_nonempty: bool = True,
+) -> bool:
+    if not path.is_file():
+        return False
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    if require_nonempty and st.st_size <= 0:
+        return False
+    if min_mtime_ns is not None and st.st_mtime_ns < min_mtime_ns:
+        return False
+    return True
+
+
+def _format_artifact_display_name(
+    vendor_slug: str,
+    out_name: str,
+    existing_primary: list[Path],
+) -> str:
     if existing_primary:
         if vendor_slug == "qualcomm" and len(existing_primary) > 1:
-            artifact_name = f"{out_name} (.cpp + .bin)"
-        else:
-            artifact_name = existing_primary[0].name
-    elif vendor_slug == "hailo":
-        artifact_name = f"{out_name}.hef"
-    elif vendor_slug == "nxp":
-        artifact_name = f"{out_name}.tflite"
-    elif vendor_slug == "deepx":
-        artifact_name = f"{out_name}.dxnn"
-    elif vendor_slug == "qualcomm":
-        artifact_name = f"{out_name}.cpp"
-    else:
-        artifact_name = out_name
+            return f"{out_name} (.cpp + .bin)"
+        return existing_primary[0].name
+    if vendor_slug == "hailo":
+        return f"{out_name}.hef"
+    if vendor_slug == "nxp":
+        return f"{out_name}.tflite"
+    if vendor_slug == "deepx":
+        return f"{out_name}.dxnn"
+    if vendor_slug == "qualcomm":
+        return f"{out_name}.cpp"
+    return out_name
 
+
+def discover_artifacts(
+    vendor_slug: str,
+    cmon_dir: Path,
+    config: dict,
+    *,
+    min_mtime_ns: int | None = None,
+    require_nonempty: bool = True,
+) -> tuple[str, list[str]]:
+    """Locate compiled output files in the vendor's configured output directory, optionally enforcing freshness and non-empty size."""
+    out_cfg = config.get("output", {}) or {}
+    out_dir_raw = str(out_cfg.get("directory") or "output").strip()
+    out_name = str(out_cfg.get("name") or "model").strip() or "model"
+
+    out_dir = Path(out_dir_raw)
+    if not out_dir.is_absolute():
+        out_dir = (cmon_dir / out_dir).resolve()
+
+    primary_candidates, companion_candidates = _candidate_lists_for_vendor(
+        vendor_slug, out_dir, out_name, config
+    )
+
+    existing_primary = [
+        p for p in primary_candidates
+        if _is_valid_artifact(p, min_mtime_ns=min_mtime_ns, require_nonempty=require_nonempty)
+    ]
+    existing_companion = [
+        p for p in companion_candidates
+        if _is_valid_artifact(p, min_mtime_ns=min_mtime_ns, require_nonempty=require_nonempty)
+    ]
+    all_existing = existing_primary + existing_companion
+    artifact_name = _format_artifact_display_name(vendor_slug, out_name, existing_primary)
     return artifact_name, [str(p) for p in all_existing]
+
+
+def stage_run_artifacts(
+    vendor_slug: str,
+    cmon_dir: Path,
+    config: dict,
+    run_id: str,
+    *,
+    base_out_dir_raw: str | None = None,
+    min_mtime_ns: int | None = None,
+    allow_preexisting_fallback: bool = False,
+) -> tuple[str, list[str]]:
+    """
+    Ensure a completed run's artifacts are isolated under `<base_out_dir>/runs/<run_id>/`,
+    write an `artifact_manifest.json` with SHA-256 hashes, sync a latest convenience copy
+    into `<base_out_dir>/`, and return `(artifact_name, isolated_artifact_paths)`.
+    """
+    out_cfg = config.get("output", {}) or {}
+    out_name = str(out_cfg.get("name") or "model").strip() or "model"
+    active_dir_raw = str(out_cfg.get("directory") or "output").strip()
+    base_raw = str(base_out_dir_raw or active_dir_raw or "output").strip()
+
+    base_out_dir = Path(base_raw)
+    if not base_out_dir.is_absolute():
+        base_out_dir = (cmon_dir / base_out_dir).resolve()
+
+    run_out_dir = (base_out_dir / "runs" / run_id).resolve()
+
+    # 1. Check run_out_dir first
+    run_cfg = {**config, "output": {**out_cfg, "directory": str(run_out_dir), "name": out_name}}
+    artifact_name, found_paths = discover_artifacts(
+        vendor_slug,
+        cmon_dir,
+        run_cfg,
+        min_mtime_ns=min_mtime_ns,
+        require_nonempty=True,
+    )
+
+    # 2. If worker wrote to base_out_dir instead, check base_out_dir (fresh first, then fallback if allowed)
+    if not found_paths:
+        base_cfg = {**config, "output": {**out_cfg, "directory": str(base_out_dir), "name": out_name}}
+        artifact_name, base_found = discover_artifacts(
+            vendor_slug,
+            cmon_dir,
+            base_cfg,
+            min_mtime_ns=min_mtime_ns,
+            require_nonempty=True,
+        )
+        if not base_found and allow_preexisting_fallback:
+            artifact_name, base_found = discover_artifacts(
+                vendor_slug,
+                cmon_dir,
+                base_cfg,
+                min_mtime_ns=None,
+                require_nonempty=True,
+            )
+        if base_found:
+            run_out_dir.mkdir(parents=True, exist_ok=True)
+            isolated: list[str] = []
+            for src_str in base_found:
+                src = Path(src_str)
+                dst = run_out_dir / src.name
+                if src.resolve() != dst.resolve():
+                    shutil.copy2(src, dst)
+                isolated.append(str(dst.resolve()))
+            found_paths = isolated
+
+    if found_paths:
+        run_out_dir.mkdir(parents=True, exist_ok=True)
+        base_out_dir.mkdir(parents=True, exist_ok=True)
+        manifest_entries: list[dict] = []
+        for p_str in found_paths:
+            p = Path(p_str)
+            if not p.is_file():
+                continue
+            # Sync convenience latest copy to base_out_dir
+            latest_dst = base_out_dir / p.name
+            if p.resolve() != latest_dst.resolve():
+                try:
+                    shutil.copy2(p, latest_dst)
+                except OSError:
+                    pass
+            digest = hashlib.sha256(p.read_bytes()).hexdigest()
+            manifest_entries.append(
+                {
+                    "filename": p.name,
+                    "path": str(p.resolve()),
+                    "size": p.stat().st_size,
+                    "sha256": digest,
+                }
+            )
+        manifest_path = run_out_dir / "artifact_manifest.json"
+        manifest_path.write_text(
+            json.dumps(
+                {
+                    "run_id": run_id,
+                    "vendor_slug": vendor_slug,
+                    "output_name": out_name,
+                    "artifact_name": artifact_name,
+                    "artifacts": manifest_entries,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+    return artifact_name, found_paths
