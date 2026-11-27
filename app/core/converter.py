@@ -1,17 +1,24 @@
 """Run a snapshot of the vendor configuration in a dedicated worker container."""
 from collections import deque
 from copy import deepcopy
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 from threading import Lock, Timer
 import time
 from uuid import uuid4
 
 from app.core.config import save_config
-from app.core.docker_runner import DockerRunner, format_docker_error, normalize_workspace_ownership
+from app.core.docker_runner import (
+    DockerRunner,
+    format_docker_error,
+    inspect_image_provenance,
+    normalize_workspace_ownership,
+)
 from app.core.history_db import (
     PROJECT_ROOT,
     discover_artifacts,
@@ -139,6 +146,108 @@ def _prune_old_subdirs(parent: Path, keep: int, protected: set[Path] | None = No
         retained += 1
         if retained > keep:
             shutil.rmtree(d, ignore_errors=True)
+
+
+def _compute_file_sha256(path: Path | None) -> str | None:
+    if path is None or not path.is_file():
+        return None
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _compute_dir_sha256(directory: Path | None) -> str | None:
+    if directory is None or not directory.is_dir():
+        return None
+    files = sorted(p for p in directory.rglob("*") if p.is_file())
+    if not files:
+        return None
+    digest = hashlib.sha256()
+    for p in files:
+        rel = p.relative_to(directory).as_posix().encode("utf-8")
+        digest.update(rel + b"\0")
+        with p.open("rb") as f:
+            while True:
+                chunk = f.read(1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _get_git_revision(repo_root: Path = PROJECT_ROOT) -> str | None:
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip()
+    except Exception:
+        pass
+    return None
+
+
+def build_run_manifest(
+    *,
+    run_id: str,
+    vendor_slug: str,
+    status: str,
+    effective_config: dict,
+    model_file: Path | None,
+    root: Path | None,
+    image_provenance: dict,
+    artifact_name: str,
+    artifact_paths: list[str],
+    latency_ms: float | None,
+    fps: float | None,
+) -> dict:
+    """Construct a per-run provenance manifest capturing toolchain, input hashes, and effective config."""
+    cal_sha = None
+    script_sha = None
+    if root is not None:
+        cal_raw = str((effective_config.get("calibration") or {}).get("directory") or "").strip()
+        if cal_raw:
+            try:
+                cal_sha = _compute_dir_sha256(resolve_cmon_path(root, cal_raw))
+            except Exception:
+                pass
+        opt_script = str((effective_config.get("optimize") or {}).get("model_script") or "").strip()
+        if opt_script:
+            try:
+                script_sha = _compute_file_sha256(resolve_cmon_path(root, opt_script))
+            except Exception:
+                pass
+
+    return {
+        "run_id": run_id,
+        "vendor_slug": vendor_slug,
+        "status": status,
+        "recorded_at_unix": time.time(),
+        "git_revision": _get_git_revision(),
+        "docker": image_provenance,
+        "inputs": {
+            "model_path": str((effective_config.get("model") or {}).get("path") or ""),
+            "model_sha256": _compute_file_sha256(model_file),
+            "calibration_sha256": cal_sha,
+            "model_script_sha256": script_sha,
+        },
+        "effective_config": effective_config,
+        "outputs": {
+            "artifact_name": artifact_name,
+            "artifact_paths": list(artifact_paths),
+            "latency_ms": latency_ms,
+            "fps": fps,
+        },
+    }
 
 
 def extract_performance_metrics(logs) -> tuple[float | None, float | None]:
@@ -379,6 +488,8 @@ class ConversionJob:
         self._timed_out: bool = False
         self._active_runner = None
         self._workspace_root: Path | None = None
+        self._job_dir: Path | None = None
+        self._image_provenance: dict = {}
         self._staged_artifact_name: str = '—'
         self._staged_artifact_paths: list[str] = []
 
@@ -473,6 +584,7 @@ class ConversionJob:
             self.config = config_with_inputs(self.config, self.config['model']['path'], inputs)
             job_dir = root / 'output' / '.jobs' / job_id
             job_dir.mkdir(parents=True)
+            self._job_dir = job_dir
             self.config = snapshot_job_inputs(self.config, root, job_dir)
             snapshot = job_dir / 'config.yaml'
             save_config(self.config, str(snapshot))
@@ -485,6 +597,17 @@ class ConversionJob:
                 target_image = resolved_img if isinstance(resolved_img, str) else adapter.docker_image()
             else:
                 target_image = adapter.docker_image()
+
+            if isinstance(runner, DockerRunner):
+                self._image_provenance = inspect_image_provenance(target_image)
+            else:
+                self._image_provenance = {
+                    'image': target_image,
+                    'image_id': None,
+                    'repo_digests': [],
+                    'labels': {},
+                    'sdk_version': selected_ver or None,
+                }
 
             container_name = f'toedge-export-{self.vendor_slug}-{job_id[:8]}'
             labels = {
@@ -676,6 +799,24 @@ class ConversionJob:
             latency_ms, fps = extract_performance_metrics(self.logs)
             self.latency_ms = latency_ms
             self.fps = fps
+            if self._job_dir is not None and self._job_dir.is_dir():
+                manifest = build_run_manifest(
+                    run_id=job_id,
+                    vendor_slug=self.vendor_slug,
+                    status=self.status,
+                    effective_config=self.config,
+                    model_file=model_file,
+                    root=root,
+                    image_provenance=self._image_provenance,
+                    artifact_name=artifact_name,
+                    artifact_paths=artifact_paths,
+                    latency_ms=latency_ms,
+                    fps=fps,
+                )
+                (self._job_dir / 'run_manifest.json').write_text(
+                    json.dumps(manifest, indent=2),
+                    encoding='utf-8',
+                )
             record_conversion(
                 run_id=job_id,
                 vendor_slug=self.vendor_slug,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
 from uuid import uuid4
 import zipfile
@@ -41,6 +42,7 @@ from app.core.image_builder import (
     extract_qualcomm_zip_version,
     find_hailo_wheels,
     find_qualcomm_zips,
+    is_supported_sdk_version,
 )
 from app.core.model_inputs import inspect_inputs, local_model_path
 from app.core.onnx_profiler import format_param_bytes, run_onnx_profiler
@@ -536,6 +538,8 @@ def install_sdks_page():
                         buildargs["HAILO_WHL"] = hailo_whl_state["name"]
                         whl_ver = extract_hailo_wheel_version(hailo_whl_state["name"])
                         target_tag = adapter.image_for_version(whl_ver)
+                    elif slug == "deepx":
+                        buildargs["DX_COM_VERSION"] = os.environ.get("DX_COM_VERSION") or "2.1.0"
 
                     install_btn.disable()
                     build_status.set_text(f"Installing {target_tag}…")
@@ -652,6 +656,11 @@ def vendor_config_page(slug: str):
         image_warning = check_vendor_image(adapter.image_for_version(active_docker_ver))
         if image_warning:
             ui.label(image_warning).classes("text-warning text-sm q-mb-md")
+        elif not is_supported_sdk_version(slug, active_docker_ver):
+            ui.label(
+                f"Experimental SDK version '{active_docker_ver}' selected for {info['name']} "
+                "(outside the tested baseline)."
+            ).classes("text-warning text-sm q-mb-md")
 
         export_job = None
         terminal_export_message: str | None = None

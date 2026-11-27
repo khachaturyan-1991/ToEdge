@@ -4,6 +4,7 @@ services:
       context: .
       args:
         QAIRT_ZIP: ${QAIRT_ZIP:-v2.45.0.260326.zip}
+        QAIRT_SHA256: ${QAIRT_SHA256:-}
     platform: ${TARGET_PLATFORM:-linux/amd64}
     image: ${QAIRT_IMAGE:-qairt-local:2.45}
     container_name: qairt-dev

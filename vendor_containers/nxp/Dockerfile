@@ -26,23 +26,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN ln -sf /usr/bin/python3 /usr/bin/python
 
-RUN python -m pip install --upgrade pip setuptools wheel && \
+RUN python -m pip install --upgrade "pip==25.0.1" "setuptools==75.8.0" wheel && \
     python -m pip install \
-    numpy \
-    PyYAML \
-    Pillow \
-    psutil \
-    onnx \
-    onnxruntime \
-    onnxsim \
-    onnx_graphsurgeon \
-    sng4onnx \
-    sne4onnx \
-    tf-keras \
-    ai-edge-litert \
-    onnx2tf \
-    tensorflow && \
+    "numpy==1.26.4" \
+    "PyYAML==6.0.4" \
+    "Pillow==11.1.0" \
+    "psutil==6.1.1" \
+    "onnx==1.17.0" \
+    "onnxruntime==1.20.1" \
+    "onnxsim==0.4.36" \
+    "onnx_graphsurgeon==0.5.5" \
+    "sng4onnx==1.0.4" \
+    "sne4onnx==1.0.13" \
+    "tf-keras==2.18.0" \
+    "ai-edge-litert==1.0.1" \
+    "onnx2tf==1.26.3" \
+    "tensorflow==2.18.0" && \
     onnx2tf -h >/dev/null
+
+LABEL toedge.sdk="nxp" toedge.sdk_version="onnx2tf-1.26.3-tf-2.18.0"
 
 WORKDIR /workspace/cmon
 

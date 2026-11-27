@@ -26,27 +26,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxrender1 \
     && rm -rf /var/lib/apt/lists/*
 
-ARG DX_VERSION=""
-RUN curl -fsSL https://raw.githubusercontent.com/DEEPX-AI/dx-compiler/main/oneline-install.sh \
-    | DX_INSTALL_DIR=/opt/deepx DX_BIN_DIR=/usr/local/bin DX_VERSION="${DX_VERSION}" sh || \
-    (python3 -m venv /opt/deepx/venv-dx-compiler && \
-     /opt/deepx/venv-dx-compiler/bin/pip install --upgrade pip setuptools wheel && \
-     if [ -n "${DX_VERSION}" ]; then \
-         /opt/deepx/venv-dx-compiler/bin/pip install "dx-com==${DX_VERSION}"; \
-     else \
-         /opt/deepx/venv-dx-compiler/bin/pip install dx-com; \
-     fi && \
-     if [ -x /opt/deepx/venv-dx-compiler/bin/dxcom ]; then \
-         ln -sf /opt/deepx/venv-dx-compiler/bin/dxcom /usr/local/bin/dxcom; \
-     fi)
+ARG DX_COM_VERSION="2.1.0"
+RUN python3 -m venv /opt/deepx/venv-dx-compiler && \
+    /opt/deepx/venv-dx-compiler/bin/pip install --no-cache-dir --upgrade "pip==25.0.1" "setuptools==75.8.0" wheel && \
+    /opt/deepx/venv-dx-compiler/bin/pip install --no-cache-dir \
+        "dx-com==${DX_COM_VERSION}" \
+        "PyYAML==6.0.4" \
+        "numpy==1.26.4" \
+        "onnx==1.17.0" \
+        "Pillow==11.1.0" && \
+    if [ -x /opt/deepx/venv-dx-compiler/bin/dxcom ]; then \
+        ln -sf /opt/deepx/venv-dx-compiler/bin/dxcom /usr/local/bin/dxcom; \
+    fi
 
 ENV PATH="/opt/deepx/venv-dx-compiler/bin:/usr/local/bin:$PATH"
-
-RUN pip install --no-cache-dir \
-    PyYAML \
-    numpy \
-    onnx \
-    Pillow
+LABEL toedge.sdk="deepx" toedge.sdk_version="${DX_COM_VERSION}"
 
 RUN mkdir -p /workspace/cmon
 

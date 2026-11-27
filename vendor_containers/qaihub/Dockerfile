@@ -14,13 +14,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-RUN python -m pip install --upgrade pip setuptools wheel && \
+ARG QAIHUB_SDK_VERSION="0.28.0"
+RUN python -m pip install --upgrade "pip==25.0.1" "setuptools==75.8.0" wheel && \
     python -m pip install \
-    qai-hub \
-    PyYAML \
-    numpy \
-    onnx \
-    Pillow
+    "qai-hub==${QAIHUB_SDK_VERSION}" \
+    "PyYAML==6.0.4" \
+    "numpy==1.26.4" \
+    "onnx==1.17.0" \
+    "Pillow==11.1.0"
+
+LABEL toedge.sdk="qaihub" toedge.sdk_version="${QAIHUB_SDK_VERSION}"
 
 RUN mkdir -p /root/.qai_hub /workspace/cmon
 

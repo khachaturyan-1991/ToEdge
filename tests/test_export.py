@@ -617,6 +617,79 @@ class ExportTests(unittest.TestCase):
                 # Either Docker daemon check or missing QAIRT archive fails non-zero
                 self.assertNotEqual(res.returncode, 0)
 
+    def test_f12_reproducible_sdk_buildargs_and_run_manifest(self):
+        import hashlib
+        import json
+        import zipfile
+        from app.core.converter import build_run_manifest
+        from app.core.image_builder import is_supported_sdk_version
+
+        repo_root = Path(__file__).resolve().parents[1]
+
+        # 1. DEEPX Dockerfile must not curl unpinned scripts from mutable 'main'
+        deepx_df = (repo_root / 'vendor_containers' / 'deepx' / 'Dockerfile').read_text(encoding='utf-8')
+        self.assertNotIn('oneline-install.sh', deepx_df)
+        self.assertIn('ARG DX_COM_VERSION=', deepx_df)
+        self.assertIn('dx-com==${DX_COM_VERSION}', deepx_df)
+
+        # 2. ImageBuildJob computes and enforces QAIRT_SHA256 before Docker build
+        with tempfile.TemporaryDirectory() as folder:
+            ctx = Path(folder)
+            (ctx / 'Dockerfile').write_text('FROM ubuntu:24.04\n')
+            zpath = ctx / 'v2.45.0.260326.zip'
+            with zipfile.ZipFile(zpath, 'w') as zf:
+                zf.writestr('sdk/bin/envsetup.sh', 'echo ok\n')
+            expected_sha = hashlib.sha256(zpath.read_bytes()).hexdigest()
+
+            client = Mock()
+            client.api.build.return_value = [{'stream': 'Successfully built sha\n'}]
+            job = ImageBuildJob('qualcomm', ctx, 'qairt-local:2.45', {'QAIRT_ZIP': zpath.name})
+            job.start(lambda: client)
+            self.assertEqual(job.status, 'completed')
+            self.assertEqual(client.api.build.call_args.kwargs['buildargs']['QAIRT_SHA256'], expected_sha)
+
+            # Mismatched expected SHA-256 fails pre-build
+            bad_job = ImageBuildJob(
+                'qualcomm',
+                ctx,
+                'qairt-local:2.45',
+                {'QAIRT_ZIP': zpath.name, 'QAIRT_SHA256': '0' * 64},
+            )
+            bad_job.start(lambda: client)
+            self.assertEqual(bad_job.status, 'failed')
+            self.assertIn('SHA-256 mismatch', bad_job.error)
+
+            # 3. Supported vs experimental SDK version detection
+            self.assertTrue(is_supported_sdk_version('qualcomm', '2.45'))
+            self.assertTrue(is_supported_sdk_version('hailo', '5.3.0'))
+            self.assertFalse(is_supported_sdk_version('qualcomm', '9.99.0'))
+
+            # 4. Run provenance manifest captures input hashes, image metadata, and effective config
+            model_file = ctx / 'models' / 'net.onnx'
+            write_model(model_file)
+            cal_dir = ctx / 'calibration'
+            cal_dir.mkdir(parents=True)
+            (cal_dir / '00000.npy').write_bytes(b'CALIB')
+            manifest = build_run_manifest(
+                run_id='run_f12',
+                vendor_slug='qualcomm',
+                status='completed',
+                effective_config={'model': {'path': 'models/net.onnx'}, 'calibration': {'directory': 'calibration/'}},
+                model_file=model_file,
+                root=ctx,
+                image_provenance={'image': 'qairt-local:2.45', 'image_id': 'sha256:abc', 'sdk_version': '2.45'},
+                artifact_name='model (.cpp + .bin)',
+                artifact_paths=[str(ctx / 'output' / 'model.cpp')],
+                latency_ms=4.2,
+                fps=238.1,
+            )
+            self.assertEqual(manifest['docker']['image_id'], 'sha256:abc')
+            self.assertEqual(manifest['inputs']['model_sha256'], hashlib.sha256(model_file.read_bytes()).hexdigest())
+            self.assertIsNotNone(manifest['inputs']['calibration_sha256'])
+            self.assertEqual(manifest['outputs']['fps'], 238.1)
+            serialized = json.dumps(manifest)
+            self.assertIn('run_f12', serialized)
+
         dx_cfg = build_dxcom_config(
             input_name='images',
             input_shape=[1, 3, 640, 640],

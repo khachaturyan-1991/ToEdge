@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -16,6 +17,35 @@ from app.core.docker_runner import format_docker_error, normalize_workspace_owne
 
 _BUILD_LOCKS_GUARD = Lock()
 _BUILD_LOCKS: dict[str, Lock] = {}
+
+SUPPORTED_SDK_VERSIONS: dict[str, tuple[str, ...]] = {
+    "qualcomm": ("2.45", "2.45.0.260326"),
+    "qaihub": ("1.0", "0.28.0"),
+    "hailo": ("5.3", "5.3.0"),
+    "nxp": ("1.0",),
+    "deepx": ("1.0", "2.1.0"),
+}
+
+
+def compute_sha256(file_path: Path) -> str:
+    """Compute hex SHA-256 digest of a file in 1 MiB chunks."""
+    digest = hashlib.sha256()
+    with Path(file_path).open("rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def is_supported_sdk_version(vendor_slug: str, version: str | None) -> bool:
+    """Return True if `version` is in the tested/supported set for `vendor_slug`."""
+    ver = str(version or "").strip().lstrip("vV")
+    if not ver:
+        return False
+    supported = SUPPORTED_SDK_VERSIONS.get(vendor_slug, ())
+    return ver in supported or any(ver.startswith(f"{s}.") for s in supported)
 
 QUALCOMM_QAIRT_VERSIONS: list[str] = [
     "v2.43.0",
@@ -189,6 +219,20 @@ class ImageBuildJob:
                 with zipfile.ZipFile(zip_path, "r") as zf:
                     if not zf.namelist():
                         raise ValueError(f"QAIRT_ZIP archive is empty: {zip_path}")
+                computed_sha = compute_sha256(zip_path)
+                expected_sha = str(self.buildargs.get("QAIRT_SHA256") or "").strip().lower()
+                if expected_sha and computed_sha.lower() != expected_sha:
+                    raise ValueError(
+                        f"QAIRT_ZIP SHA-256 mismatch: expected {expected_sha}, got {computed_sha}."
+                    )
+                self.buildargs["QAIRT_SHA256"] = computed_sha
+            if "HAILO_WHL" in self.buildargs:
+                whl_path = self.context_dir / self.buildargs["HAILO_WHL"]
+                if not whl_path.is_file():
+                    raise FileNotFoundError(f"HAILO_WHL wheel not found at {whl_path}")
+                with zipfile.ZipFile(whl_path, "r") as zf:
+                    if not zf.namelist():
+                        raise ValueError(f"HAILO_WHL wheel is empty: {whl_path}")
 
             platform = os.environ.get("TARGET_PLATFORM") or "linux/amd64"
             self.logs.append(

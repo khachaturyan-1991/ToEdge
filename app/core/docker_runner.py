@@ -366,3 +366,40 @@ def remove_vendor_images(
                 client.close()
             except Exception:
                 pass
+
+
+def inspect_image_provenance(
+    image: str,
+    client_factory=docker.from_env,
+) -> dict:
+    """
+    Inspect a local Docker image's ID, RepoDigests, and SDK labels for run provenance tracking.
+    Returns a metadata dict gracefully even if the image or daemon is unavailable.
+    """
+    info: dict = {
+        "image": str(image or ""),
+        "image_id": None,
+        "repo_digests": [],
+        "labels": {},
+        "sdk_version": None,
+    }
+    client = None
+    try:
+        client = client_factory()
+        img = client.images.get(image)
+        attrs = getattr(img, "attrs", None) or {}
+        info["image_id"] = getattr(img, "id", None) or attrs.get("Id")
+        info["repo_digests"] = list(attrs.get("RepoDigests") or [])
+        labels = dict((attrs.get("Config") or {}).get("Labels") or {})
+        info["labels"] = labels
+        if labels.get("toedge.sdk_version"):
+            info["sdk_version"] = str(labels["toedge.sdk_version"])
+    except Exception:
+        pass
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+    return info
