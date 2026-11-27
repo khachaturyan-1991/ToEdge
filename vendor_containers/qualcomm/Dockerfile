@@ -46,7 +46,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 RUN /usr/local/bin/python3.10 -m venv /opt/venv \
-    && python -m pip install --upgrade pip "setuptools==80.9.0" wheel
+    && python -m pip install --upgrade "pip>=26.2" "setuptools==80.9.0" wheel
 
 COPY install-qairt-deps.py /usr/local/bin/install-qairt-deps.py
 RUN python /usr/local/bin/install-qairt-deps.py \

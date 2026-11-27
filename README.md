@@ -4,11 +4,11 @@ ToEdge is a NiceGUI web application for uploading ONNX models, inspecting their 
 
 Currently implemented NPU export backends:
 
-- **Qualcomm QAIRT / QNN** (`qairt-local:<version>`) — converts and quantizes an ONNX model into a **QNN `.cpp` model and `.bin` weights** via `qnn-onnx-converter`.
-- **Qualcomm AI Hub (`qai-hub`)** (`qaihub-local:1.0`) — submits ONNX models to Qualcomm AI Hub for cloud compilation targeting Snapdragon devices and downloads **`.dlc` (`qnn_dlc`), `precompiled_qnn_onnx`, `.tflite`, or `.onnx`** artifacts.
-- **Hailo Dataflow Compiler (DFC)** (`hailo-local:<version>`) — translates, optimizes/quantizes (using an uploaded `.alls` model script, interactive **Optimization Level** and **Compression Level** sliders, and calibration dataset), and compiles an ONNX model into a **Hailo `.hef` binary** alongside `.parsed.har`, `.optimized.har`, and compiler logs.
-- **NXP eIQ / LiteRT** (`nxp-local:1.0`) — converts an ONNX model to a TensorFlow `SavedModel` (`onnx2tf`) and quantizes it into an **INT8 (`int8_full`) or FP16 `.tflite` model** for NXP i.MX NPUs.
-- **DEEPX DX-COM (`dxcom`)** (`deepx-local:1.0`) — quantizes and compiles an ONNX model into a **DEEPX `.dxnn` NPU binary** (targeting `DX-M1`, `DX-M1M`, or `DX-H1`).
+- **Qualcomm QAIRT / QNN** (`qairt-local:<version>`) — converts and quantizes an ONNX model into **QNN `.cpp` model source and `.bin` weight files** via `qnn-onnx-converter` (note: downstream `qnn-model-lib-generator` / `qnn-context-binary-generator` compilation to a target SoC context binary is not invoked by the worker).
+- **Qualcomm AI Hub (`qai-hub`)** (`qaihub-local:1.0`) — submits ONNX models to Qualcomm AI Hub for cloud compilation targeting Snapdragon devices (`--target_runtime` in `qnn_dlc`, `precompiled_qnn_onnx`, `tflite`, or `onnx`) and runs cloud device profiling (note: cloud compilation does not consume local calibration folders or bitwidth selectors).
+- **Hailo Dataflow Compiler (DFC)** (`hailo-local:<version>`) — translates, optimizes/quantizes (using an uploaded `.alls` model script, interactive **Optimization Level** and **Compression Level** sliders, and stacked `calibration/data.npy`), compiles an ONNX model into a **Hailo `.hef` binary** alongside `.parsed.har`, `.optimized.har`, and compiler logs, and runs DFC HAR performance profiling.
+- **NXP eIQ / LiteRT (Generic TFLite)** (`nxp-local:1.0`) — converts an ONNX model to a TensorFlow `SavedModel` (`onnx2tf`) and quantizes it into a **generic INT8 (`W8/A8`) or FP16 (`W16/A16`) `.tflite` model** (note: does not invoke board-specific NXP Neutron/Vela compilation or verify NPU delegate partitioning).
+- **DEEPX DX-COM (`dxcom`)** (`deepx-local:1.0`) — quantizes (`INT8` via `ema` or `minmax` calibration) and compiles an ONNX model into a **DEEPX `.dxnn` NPU binary** targeting `DX-M1`.
 
 ## Capabilities
 
@@ -32,10 +32,22 @@ Currently implemented NPU export backends:
   - Upload a self-contained `.onnx` model via **Choose ONNX model** / **Replace model** and automatically extract every runtime input's name, shape, and data type.
   - Reject dynamic, undefined, zero, or negative input dimensions without replacing them with `1`.
 - **Unified Calibration Pipeline (`app/core/calibration_pipeline.py`)**:
-  - Upload a folder of calibration images (`.png`, `.jpg`, `.jpeg`) via **Choose calibration folder** and automatically letterbox-resize and convert them to `.npy` tensors matching the model's extracted input dimensions:
-    - **Qualcomm**: Writes per-sample NCHW `float32` tensors (`00000.npy`, `00001.npy`, …) normalized to `[0, 1]` into `vendor_containers/qualcomm/cmon/calibration/`.
-    - **Hailo**: Compresses up to 1024 images into a single stacked NHWC `uint8` array (`data.npy`) in `vendor_containers/hailo/cmon/calibration/data.npy`.
-    - **NXP**: Compresses up to 100 images into a single stacked NHWC `float32` array (`data.npy`) normalized to `[0, 1]` in `vendor_containers/nxp/cmon/calibration/data.npy`.
+  - Upload a folder of calibration images (`.png`, `.jpg`, `.jpeg`) via **Choose calibration folder** and automatically letterbox-resize (`fill=114`) and convert them to `.npy` tensors matching the model's extracted input dimensions and layout (`NCHW` vs `NHWC`):
+    - **Qualcomm (`qualcomm`)**: Writes per-sample `float32`/`float16` tensors (`00000.npy`, `00001.npy`, …) matching the model's `NCHW` (`[1, 3, H, W]`) or `NHWC` (`[1, H, W, 3]`) layout normalized to `[0, 1]` into `vendor_containers/qualcomm/cmon/calibration/`.
+    - **Hailo (`hailo`)**: Compresses up to 1024 images into a single stacked `NHWC` `uint8` array (`data.npy`, shape `[N, H, W, 3]`) in `vendor_containers/hailo/cmon/calibration/data.npy`.
+    - **NXP (`nxp`)**: Writes up to 100 per-sample letterboxed `float32` tensors (`00000.npy`, `00001.npy`, …) normalized to `[0, 1]` into `vendor_containers/nxp/cmon/calibration/` (transposed to `NHWC` `[1, H, W, 3]` by the NXP representative dataset loader).
+    - **DEEPX (`deepx`)**: Writes up to 100 per-sample letterboxed tensors into `vendor_containers/deepx/cmon/calibration/` and materializes letterboxed `(W, H)` `.png` calibration samples for `dxcom`.
+    - **Qualcomm AI Hub (`qaihub`)**: Cloud compilation does not use local calibration tensors.
+
+## Backend Compatibility & Verification Matrix
+
+| Backend (`slug`) | Default Image & Tested Baseline | Supported ONNX Input Contract | Effective Precision & Target Controls | Primary Output Artifacts (Isolated under `output/runs/<run_id>/`) | Verification Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Qualcomm QAIRT** (`qualcomm`) | `qairt-local:2.45` (QAIRT `2.45.0.260326`) | Single static `float32` / `float16` tensor; image folder upload requires 4D batch-1 RGB (`[1,3,H,W]` or `[1,H,W,3]`) | `weights_bitwidth` (`4, 8, 16`), `act_bitwidth` (`8, 16`), `float_bitwidth` (`16, 32`) | `<name>.cpp` + `<name>.bin` (QNN C++ graph & weights; not a compiled SoC context binary) | Orchestration, layout alignment, and `2raw.py` tested in CI; full `qnn-onnx-converter` requires user-supplied `QAIRT_ZIP` |
+| **Qualcomm AI Hub** (`qaihub`) | `qaihub-local:1.0` (`qai-hub==0.28.0`) | Single static `float32` / `float16` tensor | `target.device`, `target.os`, `target.chipset`, `target.runtime` (`qnn_dlc`, `precompiled_qnn_onnx`, `tflite`, `onnx`) | `<name>.dlc`, `<name>.onnx`, or `<name>.tflite` + `qaihub_jobs.json` + cloud profile latency/FPS | Orchestration and response parsing tested in CI; live compilation requires `QAI_HUB_API_TOKEN` and network access |
+| **Hailo DFC** (`hailo`) | `hailo-local:5.3` (Hailo DFC `5.3.0`; `3.x` for Hailo-8) | Single static 4D batch-1 RGB tensor (`[1,3,H,W]` or `[1,H,W,3]`, `float32`/`float16`) | `hardware.hw_arch` (`hailo10h`/`15h`/`15l` on 5.x; `hailo8`/`8l`/`8r` on 3.x), `.alls` script, `optimization_level` (`0–4`), `compression_level` (`0–5`) | `<name>.hef`, `<name>.parsed.har`, `<name>.optimized.har` + DFC HAR profile latency/FPS | UI, `.alls` flavor parsing, and HAR metric extraction tested in CI; full compilation requires user-supplied `HAILO_WHL` |
+| **NXP eIQ / LiteRT** (`nxp`) | `nxp-local:1.0` (`onnx2tf==1.26.3`, `tensorflow==2.18.0`) | Single static 4D batch-1 RGB tensor (`[1,3,H,W]` or `[1,H,W,3]`, `float32`/`float16`) | `W8/A8` (full INT8 with letterboxed representative dataset) or `W16/A16` (FP16) | `<name>.tflite` (generic TFLite; board-specific Neutron/Vela delegation unverified) | Dataloader, precision validation, and artifact isolation tested in CI; full `onnx2tf` conversion requires `nxp-local:1.0` image |
+| **DEEPX DX-COM** (`deepx`) | `deepx-local:1.0` (`dx-com==2.1.0`) | Single static 4D batch-1 RGB tensor (`[1,3,H,W]` or `[1,H,W,3]`, `float32`/`float16`) | `target.npu` (`DX-M1`), `calibration.method` (`ema`, `minmax`), `calibration.num_samples` (`INT8`) | `<name>.dxnn` + `dx_config.json` | Config generation, stale-output guard, and input preparation tested in CI; full compilation requires `deepx-local:1.0` image |
 - **Hailo Model Script Viewer & Discrete Optimization/Compression Sliders**:
   - Upload a `.alls` script via **Choose model script (.alls)** and inspect its contents inside a foldable **View model script** panel.
   - Automatically parses `model_optimization_flavor(optimization_level=..., compression_level=...)` from the uploaded `.alls` script to sync the discrete **Optimization Level** (`0–4`) and **Compression Level** (`0–5`) sliders.
@@ -74,6 +86,31 @@ bash startapp.sh
 Open [http://127.0.0.1:8080](http://127.0.0.1:8080) in your browser:
 - Click **Install SDKs** in the top-right header (or click any vendor card marked `▲ Not installed`) to build only the vendor SDK containers you need at [http://127.0.0.1:8080/install](http://127.0.0.1:8080/install).
 - Or build vendor images from the terminal using `make build-qualcomm` (alias `make build-qairt`), `make build-qaihub`, `make build-hailo`, `make build-nxp`, `make build-deepx`, or `make build-ui`.
+
+## Reproducible Reference Example Workflow
+
+You can generate a self-contained, license-safe synthetic 4D RGB ONNX model (`[1, 3, 32, 32]`, `float32`) and a 4-image `.png` calibration dataset without any private SDKs or external downloads:
+
+```sh
+python3 scripts/generate_reference_example.py --output-dir examples/reference
+```
+
+This creates:
+```text
+examples/reference/
+├── reference_cnn.onnx              # Self-contained static [1, 3, 32, 32] float32 ONNX model
+├── calibration_images/             # 4 synthetic RGB .png images (sample_00.png .. sample_03.png)
+├── reference_alls.alls             # Model-agnostic Hailo .alls normalization + flavor script
+└── expected_manifest_schema.json   # Expected per-run provenance manifest structure
+```
+
+To test the workflow end-to-end in the UI:
+1. Run `bash startapp.sh` and open `http://127.0.0.1:8080`.
+2. Select an installed vendor card (or build one on `http://127.0.0.1:8080/install`).
+3. Click **Choose ONNX model** and upload `examples/reference/reference_cnn.onnx` (verifies `images [1, 3, 32, 32] float32`).
+4. Click **Choose calibration folder** and select `examples/reference/calibration_images/` (converts all 4 images into letterboxed `.npy` calibration tensors).
+5. *(Hailo only)* Click **Choose model script (.alls)** and upload `examples/reference/reference_alls.alls`.
+6. Click **Export**. On completion, artifacts are isolated under `vendor_containers/<vendor>/cmon/output/runs/<run_id>/` alongside `artifact_manifest.json` and `vendor_containers/<vendor>/cmon/output/.jobs/<run_id>/run_manifest.json`.
 
 ## Upload and export a model
 
@@ -169,11 +206,14 @@ vendor_containers/
 ├── deepx/                          # DEEPX dx-com Dockerfile and cmon/app/convert.py
 └── onnx/                           # ONNX profiler & onnxsim Dockerfile and cmon/app/profiler.py
 DESIGN.md                           # Modern Dark Tactile design system specification
-GEMINI.md                           # Project UI & design system rules
-Makefile                            # Helper targets (setup, up, down, logs, build-*)
+ARCHITECTURE.md                     # Historical two-vendor unification proposal
+description.md                      # Historical Phase 1-4 architecture concept
+SECURITY_AUDIT.md                   # Build-tooling floors, CVE dispositions, and image scan procedure
+THIRD_PARTY_NOTICES.md              # Third-party dependency inventory and vendor SDK redistribution boundaries
+Makefile                            # Helper targets (setup, up, down, build-*, test, audit-deps, reference-example)
 setup.sh                            # Workspace directory and config initializer
-startapp.sh                         # One-command setup and UI startup script
-zip.sh                              # Repository archiver respecting .gitignore
+startapp.sh                         # One-command setup and UI-only startup script
+zip.sh                              # Repository archiver respecting .gitignore and F16 exclusion boundaries
 ```
 
 ## Development and operation
@@ -187,5 +227,5 @@ docker compose down
 ```
 
 ### Licensing & Vendor SDK Boundaries
-- **Project code:** Licensed under the root `LICENSE` file (applies to ToEdge's own code and documentation, not third-party SDKs, models, or datasets)[cite: 1].
-- **Vendor SDKs & tools:** Hailo, Qualcomm (QAIRT / AI Hub), NXP, and DEEPX software/SDKs are governed by their own vendor terms and are not redistributed by this repository[cite: 1].
+- **Project code:** Licensed under the root [LICENSE](LICENSE) file (applies solely to ToEdge's own code and documentation, not third-party SDKs, models, or datasets).
+- **Vendor SDKs, redistribution & benchmark rules:** Hailo, Qualcomm (QAIRT / AI Hub), NXP, and DEEPX software/SDKs are governed by their own vendor terms and are never redistributed by this repository. Users must obtain SDKs directly from each vendor and comply with vendor restrictions (including Hailo EULA and DEEPX license terms on SDK redistribution and benchmark publication). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the complete dependency inventory and release exclusion boundaries.

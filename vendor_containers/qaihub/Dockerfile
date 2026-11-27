@@ -15,13 +15,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 ARG QAIHUB_SDK_VERSION="0.28.0"
-RUN python -m pip install --upgrade "pip==25.0.1" "setuptools==75.8.0" wheel && \
+RUN python -m pip install --upgrade "pip>=26.2" "setuptools==75.8.0" wheel && \
     python -m pip install \
     "qai-hub==${QAIHUB_SDK_VERSION}" \
     "PyYAML==6.0.4" \
     "numpy==1.26.4" \
     "onnx==1.17.0" \
-    "Pillow==11.1.0"
+    "Pillow==11.1.0" && \
+    python -m pip check
 
 LABEL toedge.sdk="qaihub" toedge.sdk_version="${QAIHUB_SDK_VERSION}"
 

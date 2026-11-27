@@ -26,7 +26,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN ln -sf /usr/bin/python3 /usr/bin/python
 
-RUN python -m pip install --upgrade "pip==25.0.1" "setuptools==75.8.0" wheel && \
+RUN python -m pip install --upgrade "pip>=26.2" "setuptools==75.8.0" wheel && \
     python -m pip install \
     "numpy==1.26.4" \
     "PyYAML==6.0.4" \
@@ -42,6 +42,7 @@ RUN python -m pip install --upgrade "pip==25.0.1" "setuptools==75.8.0" wheel && 
     "ai-edge-litert==1.0.1" \
     "onnx2tf==1.26.3" \
     "tensorflow==2.18.0" && \
+    python -m pip check && \
     onnx2tf -h >/dev/null
 
 LABEL toedge.sdk="nxp" toedge.sdk_version="onnx2tf-1.26.3-tf-2.18.0"

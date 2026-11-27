@@ -1,4 +1,5 @@
 jobs/
+examples/reference/
 vendor_containers/*/cmon/config.yaml
 vendor_containers/qualcomm/cmon/models/
 vendor_containers/qualcomm/cmon/calibration/

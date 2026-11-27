@@ -16,11 +16,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     protobuf-compiler \
     && rm -rf /var/lib/apt/lists/*
 
-RUN python -m pip install --upgrade pip setuptools wheel && \
+RUN python -m pip install --upgrade "pip>=26.2" "setuptools==75.8.0" wheel && \
     python -m pip install \
-    numpy \
-    onnx \
-    onnxsim
+    "numpy==1.26.4" \
+    "onnx==1.17.0" \
+    "onnxsim==0.4.36" && \
+    python -m pip check
 
 WORKDIR /workspace/cmon
 

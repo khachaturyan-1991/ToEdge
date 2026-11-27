@@ -690,6 +690,78 @@ class ExportTests(unittest.TestCase):
             serialized = json.dumps(manifest)
             self.assertIn('run_f12', serialized)
 
+    def test_f13_dockerfile_pip_floors_and_security_audit_tooling(self):
+        from scripts.security_audit import DOCKERFILES_TO_CHECK, MIN_PIP_FLOOR, run_audit
+
+        ok, report = run_audit(online=False)
+        self.assertTrue(ok, f"Dockerfile or requirements security audit failed: {report}")
+        self.assertEqual(report['min_pip_floor'], MIN_PIP_FLOOR)
+        self.assertEqual(len(report['checked_dockerfiles']), len(DOCKERFILES_TO_CHECK))
+        self.assertEqual(report['dockerfile_errors'], [])
+        self.assertEqual(len(report['pinned_requirements']), 6)
+        self.assertTrue((Path(__file__).resolve().parents[1] / 'SECURITY_AUDIT.md').is_file())
+
+    def test_f15_documentation_matrix_and_reference_example_generator(self):
+        from app.core.calibration_pipeline import generate_calibration_dataset
+        from app.core.model_inputs import inspect_inputs
+        from scripts.generate_reference_example import generate_reference_bundle
+
+        repo_root = Path(__file__).resolve().parents[1]
+        readme = (repo_root / 'README.md').read_text(encoding='utf-8')
+        arch = (repo_root / 'ARCHITECTURE.md').read_text(encoding='utf-8')
+        desc = (repo_root / 'description.md').read_text(encoding='utf-8')
+
+        # 1. Verify README contains compatibility matrix, reference example section, and accurate NXP per-sample .npy docs
+        self.assertIn('## Backend Compatibility & Verification Matrix', readme)
+        self.assertIn('## Reproducible Reference Example Workflow', readme)
+        self.assertIn('00000.npy', readme)
+        self.assertIn('Historical Proposal', arch)
+        self.assertIn('Historical Roadmap', desc)
+
+        # 2. Verify synthetic reference generator creates a valid 4D RGB ONNX model and calibration dataset
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = generate_reference_bundle(Path(tmp) / 'ref')
+            self.assertTrue(bundle['model'].is_file())
+            self.assertTrue(bundle['alls'].is_file())
+            self.assertTrue(bundle['schema'].is_file())
+
+            inputs = inspect_inputs(bundle['model'])
+            self.assertEqual(inputs, [{'name': 'images', 'shape': [1, 3, 32, 32], 'dtype': 'float32'}])
+
+            out_cal = Path(tmp) / 'cal_out'
+            processed = generate_calibration_dataset(
+                images_dir=bundle['calibration_dir'],
+                output_dir=out_cal,
+                target_h=32,
+                target_w=32,
+                dtype='float32',
+                layout='NCHW',
+            )
+            self.assertEqual(processed, 4)
+            self.assertTrue((out_cal / '00000.npy').is_file())
+
+    def test_f16_third_party_notices_and_release_bundle_boundaries(self):
+        from scripts.security_audit import parse_pinned_requirements, verify_release_boundaries
+
+        repo_root = Path(__file__).resolve().parents[1]
+        notices_file = repo_root / 'THIRD_PARTY_NOTICES.md'
+        self.assertTrue(notices_file.is_file())
+        notices_text = notices_file.read_text(encoding='utf-8')
+
+        # 1. All 6 direct pinned dependencies and all 5 vendor SDK boundaries are documented
+        for pkg, ver in parse_pinned_requirements(repo_root / 'requirements.txt'):
+            self.assertIn(pkg, notices_text)
+            self.assertIn(ver, notices_text)
+        for vendor_term in ('Qualcomm QAIRT', 'Qualcomm AI Hub', 'Hailo Dataflow Compiler', 'DEEPX', 'NXP'):
+            self.assertIn(vendor_term, notices_text)
+
+        # 2. Verify tracked files and zip.sh exclude proprietary SDK archives, models, tensors, and credentials
+        boundary_errors = verify_release_boundaries(repo_root)
+        self.assertEqual(boundary_errors, [])
+        zip_script = (repo_root / 'zip.sh').read_text(encoding='utf-8')
+        for pattern in ('*.whl', '*.zip', '*.onnx', '*.npy', '*.hef', '*.dxnn', '.env'):
+            self.assertIn(pattern, zip_script)
+
         dx_cfg = build_dxcom_config(
             input_name='images',
             input_shape=[1, 3, 640, 640],

@@ -1,4 +1,4 @@
-.PHONY: setup up down build-ui build-qualcomm build-qairt build-qaihub build-hailo build-nxp build-deepx test
+.PHONY: setup up down build-ui build-qualcomm build-qairt build-qaihub build-hailo build-nxp build-deepx test audit-deps reference-example
 
 setup:
 	./setup.sh
@@ -33,3 +33,9 @@ build-deepx: setup
 
 test:
 	docker compose run --rm --no-deps -v "$(PWD)/tests:/workspace/tests:ro" ui python -m unittest discover -s tests -v
+
+audit-deps:
+	python3 scripts/security_audit.py
+
+reference-example:
+	python3 scripts/generate_reference_example.py --output-dir examples/reference
