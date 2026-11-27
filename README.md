@@ -183,3 +183,7 @@ docker compose logs --tail 100 ui
 docker compose restart ui
 docker compose down
 ```
+
+### Licensing & Vendor SDK Boundaries
+- **Project code:** Licensed under the root `LICENSE` file (applies to ToEdge's own code and documentation, not third-party SDKs, models, or datasets)[cite: 1].
+- **Vendor SDKs & tools:** Hailo, Qualcomm (QAIRT / AI Hub), NXP, and DEEPX software/SDKs are governed by their own vendor terms and are not redistributed by this repository[cite: 1].
