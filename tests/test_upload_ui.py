@@ -41,9 +41,12 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                 def active_config_path(self):
                     return root / 'config.yaml'
 
-            save_config({'model': {'path': ''}, 'calibration': {'directory': 'samples'},
+            save_config({'model': {'path': ''}, 'calibration': {'directory': 'calibration/'},
                          'quantization': {'weights_bitwidth': 8, 'act_bitwidth': 8, 'float_bitwidth': 16},
                          'output': {'directory': 'output', 'name': 'test'}}, str(root / 'config.yaml'))
+            stale_dir = root / 'calibration'
+            stale_dir.mkdir(exist_ok=True)
+            (stale_dir / 'stale.npy').write_bytes(b'old')
             handlers = []
             multi_handlers = []
             real_upload = ui.upload
@@ -59,7 +62,12 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                 return fn(*args)
 
             info = dict(pages.VENDORS['qualcomm'], adapter=Adapter())
-            with patch.object(core, 'loop', asyncio.get_running_loop()), patch.dict(pages.VENDORS, qualcomm=info), patch.object(pages.ui, 'upload', capture_upload), patch.object(pages.ui, 'timer'), patch.object(pages.run, 'io_bound', direct_io):
+            with patch.object(core, 'loop', asyncio.get_running_loop()), \
+                 patch.dict(pages.VENDORS, qualcomm=info), \
+                 patch.object(pages, 'check_vendor_image', return_value=None), \
+                 patch.object(pages.ui, 'upload', capture_upload), \
+                 patch.object(pages.ui, 'timer'), \
+                 patch.object(pages.run, 'io_bound', direct_io):
                 with ui.column() as container:
                     pages.vendor_config_page('qualcomm')
                 client = container.client
@@ -88,9 +96,6 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(inputs)
                     self.assertTrue(inputs[-1]._props['readonly'])
 
-                stale_dir = root / 'calibration'
-                stale_dir.mkdir(exist_ok=True)
-                (stale_dir / 'stale.npy').write_bytes(b'old')
                 png_data = make_png_bytes(6, 4)
 
                 async def save_a(path):
@@ -167,7 +172,12 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                 return real_upload(**kwargs)
 
             hinfo = dict(pages.VENDORS['hailo'], adapter=HAdapter(), enabled=True)
-            with patch.object(core, 'loop', asyncio.get_running_loop()), patch.dict(pages.VENDORS, hailo=hinfo), patch.object(pages.ui, 'upload', capture_hailo_upload), patch.object(pages.ui, 'timer'), patch.object(pages.run, 'io_bound', direct_io):
+            with patch.object(core, 'loop', asyncio.get_running_loop()), \
+                 patch.dict(pages.VENDORS, hailo=hinfo), \
+                 patch.object(pages, 'check_vendor_image', return_value=None), \
+                 patch.object(pages.ui, 'upload', capture_hailo_upload), \
+                 patch.object(pages.ui, 'timer'), \
+                 patch.object(pages.run, 'io_bound', direct_io):
                 with ui.column() as hcontainer:
                     pages.vendor_config_page('hailo')
                 hclient = hcontainer.client
@@ -307,6 +317,100 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                         )
                         self.assertTrue(h_install_btn.enabled)
                         icontainer.delete()
+
+                # Verify F10: preflight checks (missing calibration, missing SDK image, active export lock)
+                # and preservation of terminal export status messages after completion/failure
+                with tempfile.TemporaryDirectory() as f10_tmp:
+                    f10_root = Path(f10_tmp)
+
+                    class F10Qualcomm(QualcommAdapter):
+                        @property
+                        def active_config_path(self):
+                            return f10_root / 'config.yaml'
+
+                    vinfo = helper.make_tensor_value_info('images', TensorProto.FLOAT, [1, 3, 8, 8])
+                    model_file = f10_root / 'models' / 'm.onnx'
+                    model_file.parent.mkdir(parents=True, exist_ok=True)
+                    onnx.save(helper.make_model(helper.make_graph([], 'net', [vinfo], [vinfo])), str(model_file))
+
+                    # Start with calibration directory configured in YAML, but empty on disk
+                    (f10_root / 'calibration').mkdir(parents=True, exist_ok=True)
+                    save_config({
+                        'model': {'path': 'models/m.onnx', 'inputs': [{'name': 'images', 'shape': [1, 3, 8, 8], 'dtype': 'float32'}]},
+                        'calibration': {'directory': 'calibration/'},
+                        'quantization': {'weights_bitwidth': 8, 'act_bitwidth': 8, 'float_bitwidth': 16},
+                        'output': {'directory': 'output', 'name': 'test'},
+                    }, str(f10_root / 'config.yaml'))
+
+                    f10_info = dict(pages.VENDORS['qualcomm'], adapter=F10Qualcomm())
+                    sdk_state = {'err': "Vendor Docker image 'qairt-local:2.45' is not built yet."}
+
+                    with patch.dict(pages.VENDORS, qualcomm=f10_info), \
+                         patch.object(pages, 'check_vendor_image', side_effect=lambda _img: sdk_state['err']):
+                        with ui.column() as f10_container:
+                            pages.vendor_config_page('qualcomm')
+                        f10_client = f10_container.client
+                        f10_export_btn = next(
+                            e for e in f10_client.elements.values()
+                            if isinstance(e, ui.button) and e.text == 'Export'
+                        )
+                        # 1. Missing calibration files disables Export with actionable message
+                        self.assertFalse(f10_export_btn.enabled)
+                        status_labels = [
+                            e for e in f10_client.elements.values()
+                            if isinstance(e, ui.label) and 'calibration' in (e.text or '').lower()
+                        ]
+                        self.assertTrue(any('Upload a calibration image folder' in e.text for e in status_labels))
+                        f10_container.delete()
+
+                    # 2. Populate calibration tensor; missing SDK image still disables Export
+                    (f10_root / 'calibration' / '00000.npy').write_bytes(b'NPY_DATA')
+                    with patch.dict(pages.VENDORS, qualcomm=f10_info), \
+                         patch.object(pages, 'check_vendor_image', side_effect=lambda _img: sdk_state['err']):
+                        with ui.column() as f10_container2:
+                            pages.vendor_config_page('qualcomm')
+                        f10_client2 = f10_container2.client
+                        f10_export_btn2 = next(
+                            e for e in f10_client2.elements.values()
+                            if isinstance(e, ui.button) and e.text == 'Export'
+                        )
+                        self.assertFalse(f10_export_btn2.enabled)
+                        f10_container2.delete()
+
+                    # 3. With SDK ready and calibration present, running export preserves final terminal message
+                    sdk_state['err'] = None
+                    def fake_job_start(self_job, _adp):
+                        self_job.status = 'completed'
+                        self_job.latency_ms = 5.25
+                        self_job.fps = 190.48
+
+                    with patch.dict(pages.VENDORS, qualcomm=f10_info), \
+                         patch.object(pages, 'check_vendor_image', return_value=None), \
+                         patch.object(pages.ConversionJob, 'start', fake_job_start):
+                        with ui.column() as f10_container3:
+                            pages.vendor_config_page('qualcomm')
+                        f10_client3 = f10_container3.client
+                        f10_export_btn3 = next(
+                            e for e in f10_client3.elements.values()
+                            if isinstance(e, ui.button) and e.text == 'Export'
+                        )
+                        self.assertTrue(f10_export_btn3.enabled)
+                        # Invoke export_model callback directly
+                        export_click_listeners = [
+                            ev.handler for ev in f10_export_btn3._event_listeners.values()
+                            if ev.type == 'click'
+                        ]
+                        self.assertTrue(export_click_listeners)
+                        await export_click_listeners[0](SimpleNamespace())
+                        all_texts = [
+                            e.text for e in f10_client3.elements.values()
+                            if isinstance(e, ui.label)
+                        ]
+                        self.assertTrue(
+                            any('Export completed (5.25 ms · 190.48 FPS)' in t for t in all_texts),
+                            f"Terminal export status was overwritten: {all_texts}",
+                        )
+                        f10_container3.delete()
 
 
 if __name__ == '__main__':

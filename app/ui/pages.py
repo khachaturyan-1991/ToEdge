@@ -649,6 +649,7 @@ def vendor_config_page(slug: str):
             ui.label(image_warning).classes("text-warning text-sm q-mb-md")
 
         export_job = None
+        terminal_export_message: str | None = None
         initial_model_path = str(config.get("model", {}).get("path", "") or "").strip()
         model_error: str | None = "Inspecting model inputs…" if initial_model_path else None
         model_profile: dict | None = None
@@ -669,29 +670,96 @@ def vendor_config_page(slug: str):
         def fields_complete() -> bool:
             return len(missing_required_labels()) == 0
 
-        def update_export_state():
+        def _has_calibration_data() -> bool:
+            has_cal_field = any(f.get("key") == "calibration.directory" for f in adapter.config_fields)
+            if not has_cal_field:
+                return True
+            raw_cal = str(get_nested(config, "calibration.directory") or "calibration/").strip() or "calibration/"
+            try:
+                cal_dir = local_model_path(adapter.cmon_dir, raw_cal)
+            except ValueError:
+                return False
+            if not cal_dir.is_dir():
+                return False
+            if any(p.is_file() and p.stat().st_size > 0 for p in cal_dir.glob("*.npy")):
+                return True
+            images_dir = cal_dir / "images"
+            for candidate_dir in (images_dir, cal_dir):
+                if candidate_dir.is_dir() and any(
+                    p.is_file() and p.suffix.lower() in ALLOWED_IMAGE_EXTS
+                    for p in candidate_dir.iterdir()
+                ):
+                    return True
+            return False
+
+        def _has_required_model_script() -> bool:
+            has_script_field = any(f.get("key") == "optimize.model_script" for f in adapter.config_fields)
+            if not has_script_field:
+                return True
+            raw_script = str(get_nested(config, "optimize.model_script") or "").strip()
+            if not raw_script:
+                return False
+            try:
+                script_path = local_model_path(adapter.cmon_dir, raw_script)
+            except ValueError:
+                return False
+            return script_path.is_file() and script_path.stat().st_size > 0
+
+        def get_preflight_error() -> str | None:
             current_path = str(config.get("model", {}).get("path", "") or "").strip()
-            has_model = bool(current_path)
+            if not current_path:
+                return "Upload an ONNX model to enable export."
+            try:
+                model_file = local_model_path(adapter.cmon_dir, current_path)
+            except ValueError as exc:
+                return str(exc)
+            if not model_file.is_file():
+                return f"Configured ONNX model not found: {current_path}"
+            if model_error:
+                return model_error
             missing = missing_required_labels()
+            if missing:
+                return f"Required fields needed: {', '.join(missing)}"
             cfg_err = (
                 adapter.config_error(config)
                 if hasattr(adapter, "config_error") and callable(adapter.config_error)
                 else None
             )
-            ready = has_model and model_error is None and not missing and not cfg_err
+            if cfg_err:
+                return cfg_err
+            if not _has_calibration_data():
+                return "Upload a calibration image folder to enable export."
+            if not _has_required_model_script():
+                return "Upload a Hailo model script (.alls) to enable export."
+            selected_ver = str(config.get("docker_version") or "").strip() or active_docker_ver
+            img_err = check_vendor_image(adapter.image_for_version(selected_ver))
+            if img_err:
+                return img_err
+            return None
+
+        def _is_export_active() -> bool:
+            return (export_job is not None and export_job.status == "running") or get_export_lock(slug).locked()
+
+        def update_export_state(preserve_terminal_status: bool = False):
+            if _is_export_active():
+                export_button.props("color=negative")
+                export_button.set_enabled(False)
+                export_status.set_text("Exporting…")
+                return
+
+            preflight_err = get_preflight_error()
+            ready = preflight_err is None
             export_button.props(f'color={"positive" if ready else "negative"}')
             export_button.set_enabled(ready)
-            if export_job is None or export_job.status not in ("running",):
-                if not has_model:
-                    export_status.set_text("Upload an ONNX model to enable export.")
-                elif model_error:
-                    export_status.set_text(model_error)
-                elif missing:
-                    export_status.set_text(f"Required fields needed: {', '.join(missing)}")
-                elif cfg_err:
-                    export_status.set_text(cfg_err)
+            if preflight_err is not None:
+                if preserve_terminal_status and terminal_export_message:
+                    export_status.set_text(terminal_export_message)
                 else:
-                    export_status.set_text("Ready to export.")
+                    export_status.set_text(preflight_err)
+            elif terminal_export_message:
+                export_status.set_text(terminal_export_message)
+            else:
+                export_status.set_text("Ready to export.")
 
         @ui.refreshable
         def model_details():
@@ -779,7 +847,12 @@ def vendor_config_page(slug: str):
             update_export_state()
 
         async def upload_model(event):
-            nonlocal model_error, model_profile, model_revision
+            nonlocal model_error, model_profile, model_revision, terminal_export_message
+            if _is_export_active():
+                export_status.set_text(f"Cannot upload a model while a {info['name']} export is running.")
+                uploader.reset()
+                return
+            terminal_export_message = None
             model_revision += 1
             revision = model_revision
             uploader.disable()
@@ -919,36 +992,48 @@ def vendor_config_page(slug: str):
                 export_log.set_value("".join(list(export_job.logs)))
 
         async def export_model():
-            nonlocal export_job
-            if model_error:
-                export_status.set_text(model_error)
+            nonlocal export_job, terminal_export_message
+            if _is_export_active():
+                export_status.set_text(f"Another {info['name']} export is already running.")
+                export_button.set_enabled(False)
                 return
+            preflight_err = get_preflight_error()
+            if preflight_err:
+                terminal_export_message = None
+                export_status.set_text(preflight_err)
+                update_export_state()
+                return
+
+            terminal_export_message = None
             export_button.disable()
             uploader.disable()
             model_pick_btn.disable()
             log_drawer.set_visibility(True)
             export_status.set_text("Exporting…")
-            export_job = ConversionJob(slug, config)
+            current_job = ConversionJob(slug, config)
+            export_job = current_job
             export_log.set_value("")
             try:
-                await run.io_bound(export_job.start, adapter)
+                await run.io_bound(current_job.start, adapter)
                 refresh_export()
-                if export_job.status == "completed":
-                    if export_job.fps is not None and export_job.latency_ms is not None:
-                        export_status.set_text(
-                            f"Export completed ({export_job.latency_ms:.2f} ms · {export_job.fps:.2f} FPS). "
+                if current_job.status == "completed":
+                    if current_job.fps is not None and current_job.latency_ms is not None:
+                        terminal_export_message = (
+                            f"Export completed ({current_job.latency_ms:.2f} ms · {current_job.fps:.2f} FPS). "
                             "Files are in the configured output directory."
                         )
                     else:
-                        export_status.set_text(
+                        terminal_export_message = (
                             "Export completed. Files are in the configured output directory."
                         )
                 else:
-                    export_status.set_text(export_job.error or "Export failed.")
+                    terminal_export_message = current_job.error or "Export failed."
+                export_status.set_text(terminal_export_message)
             except Exception as exc:
-                export_status.set_text(f"Export failed: {exc}")
+                terminal_export_message = f"Export failed: {exc}"
+                export_status.set_text(terminal_export_message)
             finally:
-                update_export_state()
+                update_export_state(preserve_terminal_status=True)
                 uploader.enable()
                 model_pick_btn.enable()
 
