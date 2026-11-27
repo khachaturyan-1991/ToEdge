@@ -87,3 +87,36 @@ class NxpAdapter(VendorAdapter):
 
     def input_error(self, inputs: list[dict]) -> str | None:
         return validate_single_input(inputs, vendor_label="NXP", require_4d_rgb=True)
+
+    def summarize_settings(self, config: dict) -> str:
+        cfg = config or {}
+        quant = cfg.get("quantization", {}) or {}
+        parts: list[str] = []
+        if cfg.get("quantization_weights"):
+            parts.append(str(cfg["quantization_weights"]).upper())
+        else:
+            w_bits = quant.get("weights_bitwidth")
+            a_bits = quant.get("act_bitwidth")
+            if (w_bits, a_bits) == (8, 8):
+                parts.append("INT8 (W8/A8)")
+            elif (w_bits, a_bits) == (16, 16):
+                parts.append("FP16 (W16/A16)")
+            elif w_bits is not None and a_bits is not None:
+                parts.append(f"W{w_bits}/A{a_bits}")
+        target = (cfg.get("target", {}) or {}).get("soc") or (cfg.get("hardware", {}) or {}).get("soc")
+        if target:
+            parts.append(str(target))
+        return " · ".join(parts) if parts else "Default"
+
+    def artifact_candidates(
+        self,
+        out_dir: Path,
+        out_name: str,
+        config: dict,
+    ) -> tuple[list[Path], list[Path]]:
+        return [out_dir / f"{out_name}.tflite"], []
+
+    def format_artifact_name(self, out_name: str, existing_primary: list[Path]) -> str:
+        if existing_primary:
+            return existing_primary[0].name
+        return f"{out_name}.tflite"

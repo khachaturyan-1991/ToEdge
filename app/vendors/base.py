@@ -57,6 +57,40 @@ class VendorAdapter(ABC):
         """Helper text shown below the Export button describing generated artifacts."""
         return "Exports compiled model artifacts into the configured output directory."
 
+    def to_registry_entry(self) -> dict:
+        """Build the vendor registry entry consumed by the UI landing grid and routes."""
+        return {
+            "name": self.card_title,
+            "desc": self.description,
+            "icon": self.icon,
+            "adapter": self,
+            "enabled": self.enabled,
+        }
+
+    def summarize_settings(self, config: dict) -> str:
+        """Create a concise summary of effective quantization, target, and optimization settings for a run."""
+        quant = (config or {}).get("quantization", {}) or {}
+        w_bits = quant.get("weights_bitwidth")
+        a_bits = quant.get("act_bitwidth")
+        if w_bits is not None and a_bits is not None:
+            return f"W{w_bits}/A{a_bits}"
+        return "Default"
+
+    def artifact_candidates(
+        self,
+        out_dir: Path,
+        out_name: str,
+        config: dict,
+    ) -> tuple[list[Path], list[Path]]:
+        """Return `(primary_candidates, companion_candidates)` expected in `out_dir` for `out_name`."""
+        return [], []
+
+    def format_artifact_name(self, out_name: str, existing_primary: list[Path]) -> str:
+        """Return display name for discovered primary artifacts (or expected default filename)."""
+        if existing_primary:
+            return existing_primary[0].name
+        return out_name
+
     @property
     def config_template_path(self) -> Path:
         """Path to the default YAML config template for this vendor."""

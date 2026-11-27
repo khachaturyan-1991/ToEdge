@@ -17,6 +17,16 @@ from app.core.docker_runner import format_docker_error, normalize_workspace_owne
 
 _BUILD_LOCKS_GUARD = Lock()
 _BUILD_LOCKS: dict[str, Lock] = {}
+_QAIHUB_TOKEN_LOCK = Lock()
+
+
+def redact_secret(text: str, secret: str | None) -> str:
+    """Replace any occurrence of `secret` in `text` with '***REDACTED***'."""
+    cleaned_text = str(text or "")
+    cleaned_secret = str(secret or "").strip()
+    if not cleaned_secret:
+        return cleaned_text
+    return cleaned_text.replace(cleaned_secret, "***REDACTED***")
 
 SUPPORTED_SDK_VERSIONS: dict[str, tuple[str, ...]] = {
     "qualcomm": ("2.45", "2.45.0.260326"),
@@ -143,42 +153,58 @@ def configure_qaihub_token(
     """
     Configure `qai-hub` inside the persistent Docker volume mounted at `/root/.qai_hub`
     without storing the raw token in `.env` or `config.yaml`.
+
+    Checks the `qai-hub configure` exit status, verifies `/root/.qai_hub/client.ini` was
+    actually updated with the new token, serializes writes, and redacts the token from any errors.
     """
     token = str(api_token or "").strip()
     if not token:
         raise ValueError("Enter a non-empty Qualcomm AI Hub API token.")
+    if any(ch in token for ch in ("\n", "\r", "\x00")):
+        raise ValueError("Invalid characters in Qualcomm AI Hub API token.")
 
-    client = None
-    try:
-        client = client_factory()
-        client.images.get(image)
-        platform = os.environ.get("TARGET_PLATFORM") or "linux/amd64"
-        script = (
-            "python -c 'import os, pathlib, subprocess, sys; "
-            "tok = os.environ[\"QAI_HUB_API_TOKEN\"]; "
-            "res = subprocess.run([\"qai-hub\", \"configure\", \"--api_token\", tok], capture_output=True, text=True); "
-            "ini = pathlib.Path.home() / \".qai_hub\" / \"client.ini\"; "
-            "ini.parent.mkdir(parents=True, exist_ok=True); "
-            "ini.write_text(f\"[api]\\napi_token = {tok}\\napi_url = https://app.aihub.qualcomm.com\\nweb_url = https://app.aihub.qualcomm.com\\n\") if not ini.is_file() else None; "
-            "ini.chmod(0o600); "
-            "sys.exit(0)'"
-        )
-        client.containers.run(
-            image,
-            command=["bash", "-lc", script],
-            volumes={volume_name: {"bind": "/root/.qai_hub", "mode": "rw"}},
-            environment={"QAI_HUB_API_TOKEN": token},
-            platform=platform,
-            remove=True,
-        )
-    except Exception as exc:
-        raise RuntimeError(format_docker_error(exc)) from exc
-    finally:
-        if client is not None:
-            try:
-                client.close()
-            except Exception:
-                pass
+    with _QAIHUB_TOKEN_LOCK:
+        client = None
+        try:
+            client = client_factory()
+            client.images.get(image)
+            platform = os.environ.get("TARGET_PLATFORM") or "linux/amd64"
+            script = (
+                "python -c 'import configparser, os, pathlib, subprocess, sys; "
+                "tok = os.environ[\"QAI_HUB_API_TOKEN\"].strip(); "
+                "ini = pathlib.Path.home() / \".qai_hub\" / \"client.ini\"; "
+                "ini.parent.mkdir(parents=True, exist_ok=True); "
+                "res = subprocess.run([\"qai-hub\", \"configure\", \"--api_token\", tok], capture_output=True, text=True); "
+                "if res.returncode != 0: "
+                "    err = ((res.stderr or res.stdout or \"qai-hub configure failed\").replace(tok, \"***REDACTED***\")).strip(); "
+                "    sys.stderr.write(err + \"\\n\"); "
+                "    sys.exit(res.returncode); "
+                "cp = configparser.ConfigParser(); "
+                "cp.read(ini, encoding=\"utf-8\") if ini.is_file() else None; "
+                "actual = cp.get(\"api\", \"api_token\", fallback=\"\").strip() if cp.has_section(\"api\") else \"\"; "
+                "if actual != tok: "
+                "    sys.stderr.write(\"qai-hub configure exited 0 but did not update client.ini api_token.\\n\"); "
+                "    sys.exit(2); "
+                "ini.chmod(0o600); "
+                "sys.exit(0)'"
+            )
+            client.containers.run(
+                image,
+                command=["bash", "-lc", script],
+                volumes={volume_name: {"bind": "/root/.qai_hub", "mode": "rw"}},
+                environment={"QAI_HUB_API_TOKEN": token},
+                platform=platform,
+                remove=True,
+            )
+        except Exception as exc:
+            safe_msg = redact_secret(format_docker_error(exc), token)
+            raise RuntimeError(safe_msg) from None
+        finally:
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:
+                    pass
 
 
 class ImageBuildJob:

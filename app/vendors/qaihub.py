@@ -129,3 +129,40 @@ class QaiHubAdapter(VendorAdapter):
 
     def input_error(self, inputs: list[dict]) -> str | None:
         return validate_single_input(inputs, vendor_label="Qualcomm AI Hub", require_4d_rgb=False)
+
+    def summarize_settings(self, config: dict) -> str:
+        target_cfg = (config or {}).get("target", {}) or {}
+        parts: list[str] = []
+        if target_cfg.get("device"):
+            parts.append(str(target_cfg["device"]))
+        if target_cfg.get("chipset"):
+            parts.append(f"chipset:{target_cfg['chipset']}")
+        elif target_cfg.get("os"):
+            parts.append(f"OS {target_cfg['os']}")
+        if target_cfg.get("runtime"):
+            parts.append(str(target_cfg["runtime"]))
+        return " · ".join(parts) if parts else "Default"
+
+    def artifact_candidates(
+        self,
+        out_dir: Path,
+        out_name: str,
+        config: dict,
+    ) -> tuple[list[Path], list[Path]]:
+        runtime = str(((config or {}).get("target", {}) or {}).get("runtime") or "qnn_dlc").strip()
+        runtime_ext = {
+            "qnn_dlc": ".dlc",
+            "precompiled_qnn_onnx": ".onnx",
+            "qnn_context_binary": ".onnx",
+            "tflite": ".tflite",
+            "onnx": ".onnx",
+        }.get(runtime, ".bin")
+        primary = list(dict.fromkeys([
+            out_dir / f"{out_name}{runtime_ext}",
+            out_dir / f"{out_name}.dlc",
+            out_dir / f"{out_name}.bin",
+            out_dir / f"{out_name}.tflite",
+            out_dir / f"{out_name}.onnx",
+            out_dir / f"{out_name}.zip",
+        ]))
+        return primary, []

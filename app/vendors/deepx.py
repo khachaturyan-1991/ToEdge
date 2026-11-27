@@ -102,3 +102,30 @@ class DeepxAdapter(VendorAdapter):
 
     def input_error(self, inputs: list[dict]) -> str | None:
         return validate_single_input(inputs, vendor_label="DEEPX", require_4d_rgb=True)
+
+    def summarize_settings(self, config: dict) -> str:
+        cfg = config or {}
+        target_cfg = cfg.get("target", {}) or {}
+        cal_cfg = cfg.get("calibration", {}) or {}
+        parts: list[str] = [
+            str(target_cfg.get("npu") or "DX-M1"),
+            "INT8",
+        ]
+        if cal_cfg.get("method"):
+            parts.append(str(cal_cfg["method"]).upper())
+        return " · ".join(parts)
+
+    def artifact_candidates(
+        self,
+        out_dir: Path,
+        out_name: str,
+        config: dict,
+    ) -> tuple[list[Path], list[Path]]:
+        primary = [out_dir / f"{out_name}.dxnn"]
+        companion = [out_dir / "dx_config.json"]
+        return primary, companion
+
+    def format_artifact_name(self, out_name: str, existing_primary: list[Path]) -> str:
+        if existing_primary:
+            return existing_primary[0].name
+        return f"{out_name}.dxnn"

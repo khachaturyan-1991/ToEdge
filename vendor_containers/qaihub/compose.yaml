@@ -19,3 +19,4 @@ services:
 
 volumes:
   qaihub_config:
+    name: qaihub_config

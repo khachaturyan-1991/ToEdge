@@ -68,3 +68,34 @@ class QualcommAdapter(VendorAdapter):
         if f_bw not in (16, 32):
             return f"Qualcomm QAIRT does not support float_bitwidth={f_bw} (expected 16 or 32)."
         return None
+
+    def summarize_settings(self, config: dict) -> str:
+        quant = (config or {}).get("quantization", {}) or {}
+        parts: list[str] = []
+        w_bits = quant.get("weights_bitwidth")
+        a_bits = quant.get("act_bitwidth")
+        f_bits = quant.get("float_bitwidth")
+        if w_bits is not None and a_bits is not None:
+            parts.append(f"W{w_bits}/A{a_bits}")
+        if f_bits is not None:
+            parts.append(f"FP{f_bits}")
+        return " · ".join(parts) if parts else "Default"
+
+    def artifact_candidates(
+        self,
+        out_dir: Path,
+        out_name: str,
+        config: dict,
+    ) -> tuple[list[Path], list[Path]]:
+        primary = [
+            out_dir / f"{out_name}.cpp",
+            out_dir / f"{out_name}.bin",
+        ]
+        return primary, []
+
+    def format_artifact_name(self, out_name: str, existing_primary: list[Path]) -> str:
+        if existing_primary:
+            if len(existing_primary) > 1:
+                return f"{out_name} (.cpp + .bin)"
+            return existing_primary[0].name
+        return f"{out_name}.cpp"

@@ -762,6 +762,76 @@ class ExportTests(unittest.TestCase):
         for pattern in ('*.whl', '*.zip', '*.onnx', '*.npy', '*.hef', '*.dxnn', '.env'):
             self.assertIn(pattern, zip_script)
 
+    def test_f17_qaihub_credential_verification_redaction_and_volume_alignment(self):
+        import yaml
+        from app.core.image_builder import redact_secret
+
+        repo_root = Path(__file__).resolve().parents[1]
+        qai_compose = yaml.safe_load((repo_root / 'vendor_containers' / 'qaihub' / 'compose.yaml').read_text(encoding='utf-8'))
+        vol_spec = (qai_compose.get('volumes') or {}).get(QAIHUB_TOKEN_VOLUME) or {}
+        self.assertEqual(vol_spec.get('name'), QAIHUB_TOKEN_VOLUME)
+
+        # Verify configure_qaihub_token script checks returncode and verifies client.ini api_token update
+        fake_client = Mock()
+        configure_qaihub_token('super-secret-token-123', client_factory=lambda: fake_client)
+        cmd_script = fake_client.containers.run.call_args.kwargs['command'][-1]
+        self.assertIn('res.returncode != 0', cmd_script)
+        self.assertIn('actual != tok', cmd_script)
+        self.assertNotIn('if not ini.is_file()', cmd_script)
+
+        # Verify any raised exception redacts the raw API token
+        failing_client = Mock()
+        failing_client.containers.run.side_effect = RuntimeError('Failed to configure token super-secret-token-123 in container')
+        with self.assertRaises(RuntimeError) as ctx:
+            configure_qaihub_token('super-secret-token-123', client_factory=lambda: failing_client)
+        self.assertNotIn('super-secret-token-123', str(ctx.exception))
+        self.assertIn('***REDACTED***', str(ctx.exception))
+        self.assertEqual(redact_secret('tok=abc', 'abc'), 'tok=***REDACTED***')
+
+    def test_f18_config_schema_validation_and_session_conflict_handling(self):
+        from app.core.config import (
+            ConfigConflictError,
+            get_nested,
+            load_config,
+            save_config,
+            set_nested,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / 'config.yaml'
+
+            # 1. Scalar or list YAML top-level or invalid section types fail clearly
+            for bad_yaml in ('"just a string"\n', '- item1\n- item2\n', 'model: "not_a_dict"\n', 'quantization:\n  weights_bitwidth: -8\n'):
+                cfg_path.write_text(bad_yaml, encoding='utf-8')
+                with self.assertRaises(ValueError):
+                    load_config(str(cfg_path))
+
+            # 2. set_nested safely replaces non-dict intermediates instead of raising TypeError/AttributeError
+            broken = {'model': 'scalar_value'}
+            set_nested(broken, 'model.path', 'models/net.onnx')
+            self.assertEqual(get_nested(broken, 'model.path'), 'models/net.onnx')
+
+            # 3. Revision check detects stale full-config overwrite or merges field-level autosaves
+            mtime_1 = save_config({'model': {'path': 'a.onnx'}, 'output': {'name': 'first'}}, str(cfg_path))
+            # Simulate Session B updating output.name on disk
+            mtime_2 = save_config({'model': {'path': 'a.onnx'}, 'output': {'name': 'second'}}, str(cfg_path))
+            self.assertNotEqual(mtime_1, mtime_2)
+
+            # Full save with stale expected_mtime_ns and no merge_key raises ConfigConflictError
+            with self.assertRaises(ConfigConflictError):
+                save_config(
+                    {'model': {'path': 'stale.onnx'}, 'output': {'name': 'first'}},
+                    str(cfg_path),
+                    expected_mtime_ns=mtime_1,
+                )
+
+            # Field-level autosave with merge_key merges onto latest on-disk state without clobbering output.name
+            session_a_cfg = {'model': {'path': 'b.onnx'}, 'output': {'name': 'first'}}
+            save_config(session_a_cfg, str(cfg_path), expected_mtime_ns=mtime_1, merge_key='model.path')
+            reloaded = load_config(str(cfg_path))
+            self.assertEqual(reloaded['model']['path'], 'b.onnx')
+            self.assertEqual(reloaded['output']['name'], 'second')
+
         dx_cfg = build_dxcom_config(
             input_name='images',
             input_shape=[1, 3, 640, 640],
@@ -829,6 +899,48 @@ class ExportTests(unittest.TestCase):
         self.assertTrue(is_request_authorized({'Authorization': 'Bearer s3cr3t-token'}, 's3cr3t-token'))
         basic_creds = base64.b64encode(b'admin:s3cr3t-token').decode('ascii')
         self.assertTrue(is_request_authorized({'Authorization': f'Basic {basic_creds}'}, 's3cr3t-token'))
+
+    def test_f19_adapter_capability_metadata_and_registry_consolidation(self):
+        from app.vendors import build_vendor_registry, get_vendor_adapter, get_vendor_adapters
+
+        registry = build_vendor_registry()
+        adapters = get_vendor_adapters()
+        self.assertEqual(set(registry.keys()), {'qualcomm', 'qaihub', 'hailo', 'nxp', 'deepx'})
+        self.assertEqual(set(adapters.keys()), {'qualcomm', 'qaihub', 'hailo', 'nxp', 'deepx'})
+
+        for slug, entry in registry.items():
+            adapter = adapters[slug]
+            self.assertEqual(entry['name'], adapter.card_title)
+            self.assertEqual(entry['desc'], adapter.description)
+            self.assertEqual(entry['icon'], adapter.icon)
+            self.assertEqual(entry['enabled'], adapter.enabled)
+            self.assertIs(get_vendor_adapter(slug.upper()).__class__, adapter.__class__)
+
+        # Verify each adapter's summarize_settings and artifact discovery delegation match history_db
+        sample_configs = {
+            'qualcomm': {'quantization': {'weights_bitwidth': 8, 'act_bitwidth': 8, 'float_bitwidth': 16}},
+            'qaihub': {'target': {'device': 'Samsung Galaxy S24 (Family)', 'runtime': 'qnn_dlc'}},
+            'hailo': {'hardware': {'hw_arch': 'hailo10h'}, 'optimize': {'flavor': {'optimization_level': 2, 'compression_level': 1}}},
+            'nxp': {'quantization': {'weights_bitwidth': 8, 'act_bitwidth': 8}},
+            'deepx': {'target': {'npu': 'DX-M1'}, 'calibration': {'method': 'ema'}},
+        }
+        for slug, cfg in sample_configs.items():
+            adapter = get_vendor_adapter(slug)
+            self.assertEqual(summarize_settings(slug, cfg), adapter.summarize_settings(cfg))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / 'output'
+            out_dir.mkdir(parents=True, exist_ok=True)
+            for slug, expected_ext in (
+                ('qualcomm', '.cpp'),
+                ('hailo', '.hef'),
+                ('nxp', '.tflite'),
+                ('deepx', '.dxnn'),
+            ):
+                adapter = get_vendor_adapter(slug)
+                primary, _ = adapter.artifact_candidates(out_dir, 'net', {})
+                self.assertTrue(any(p.name == f'net{expected_ext}' for p in primary))
+                self.assertEqual(adapter.format_artifact_name('net', []), f'net{expected_ext}')
 
 
 if __name__ == '__main__':

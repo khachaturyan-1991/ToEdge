@@ -19,6 +19,7 @@ from app.core.workspace_paths import (
     resolve_cmon_path,
     validate_output_name,
 )
+from app.vendors import get_vendor_adapter
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_DB_PATH = PROJECT_ROOT / "jobs" / "history.db"
@@ -295,67 +296,15 @@ def format_io_details(model_file: Path | None, inputs: list[dict] | None = None)
 
 def summarize_settings(vendor_slug: str, config: dict) -> str:
     """Create a concise summary of effective quantization, target, and optimization settings for a run."""
-    quant = config.get("quantization", {}) or {}
-    parts: list[str] = []
-
-    if vendor_slug == "qualcomm":
-        w_bits = quant.get("weights_bitwidth")
-        a_bits = quant.get("act_bitwidth")
-        f_bits = quant.get("float_bitwidth")
-        if w_bits is not None and a_bits is not None:
-            parts.append(f"W{w_bits}/A{a_bits}")
-        if f_bits is not None:
-            parts.append(f"FP{f_bits}")
-    elif vendor_slug == "hailo":
-        hw_arch = (config.get("hardware", {}) or {}).get("hw_arch")
-        if hw_arch:
-            parts.append(str(hw_arch))
-        flavor = (config.get("optimize", {}) or {}).get("flavor", {}) or {}
-        opt_lvl = flavor.get("optimization_level")
-        comp_lvl = flavor.get("compression_level")
-        if opt_lvl is not None or comp_lvl is not None:
-            parts.append(
-                f"Opt {opt_lvl if opt_lvl is not None else 2} / Comp {comp_lvl if comp_lvl is not None else 1}"
-            )
-    elif vendor_slug == "nxp":
-        if config.get("quantization_weights"):
-            parts.append(str(config["quantization_weights"]).upper())
-        else:
-            w_bits = quant.get("weights_bitwidth")
-            a_bits = quant.get("act_bitwidth")
-            if (w_bits, a_bits) == (8, 8):
-                parts.append("INT8 (W8/A8)")
-            elif (w_bits, a_bits) == (16, 16):
-                parts.append("FP16 (W16/A16)")
-            elif w_bits is not None and a_bits is not None:
-                parts.append(f"W{w_bits}/A{a_bits}")
-        target = (config.get("target", {}) or {}).get("soc") or (config.get("hardware", {}) or {}).get("soc")
-        if target:
-            parts.append(str(target))
-    elif vendor_slug == "qaihub":
-        target_cfg = config.get("target", {}) or {}
-        if target_cfg.get("device"):
-            parts.append(str(target_cfg["device"]))
-        if target_cfg.get("chipset"):
-            parts.append(f"chipset:{target_cfg['chipset']}")
-        elif target_cfg.get("os"):
-            parts.append(f"OS {target_cfg['os']}")
-        if target_cfg.get("runtime"):
-            parts.append(str(target_cfg["runtime"]))
-    elif vendor_slug == "deepx":
-        target_cfg = config.get("target", {}) or {}
-        cal_cfg = config.get("calibration", {}) or {}
-        parts.append(str(target_cfg.get("npu") or "DX-M1"))
-        parts.append("INT8")
-        if cal_cfg.get("method"):
-            parts.append(str(cal_cfg["method"]).upper())
-    else:
-        w_bits = quant.get("weights_bitwidth")
-        a_bits = quant.get("act_bitwidth")
-        if w_bits is not None and a_bits is not None:
-            parts.append(f"W{w_bits}/A{a_bits}")
-
-    return " · ".join(parts) if parts else "Default"
+    adapter = get_vendor_adapter(vendor_slug)
+    if adapter is not None:
+        return adapter.summarize_settings(config)
+    quant = (config or {}).get("quantization", {}) or {}
+    w_bits = quant.get("weights_bitwidth")
+    a_bits = quant.get("act_bitwidth")
+    if w_bits is not None and a_bits is not None:
+        return f"W{w_bits}/A{a_bits}"
+    return "Default"
 
 
 def _candidate_lists_for_vendor(
@@ -364,46 +313,10 @@ def _candidate_lists_for_vendor(
     out_name: str,
     config: dict,
 ) -> tuple[list[Path], list[Path]]:
-    if vendor_slug == "hailo":
-        primary_candidates = [out_dir / f"{out_name}.hef"]
-        companion_candidates = [
-            out_dir / f"{out_name}.optimized.har",
-            out_dir / f"{out_name}.parsed.har",
-        ]
-    elif vendor_slug == "nxp":
-        primary_candidates = [out_dir / f"{out_name}.tflite"]
-        companion_candidates = []
-    elif vendor_slug == "deepx":
-        primary_candidates = [out_dir / f"{out_name}.dxnn"]
-        companion_candidates = [out_dir / "dx_config.json"]
-    elif vendor_slug == "qualcomm":
-        primary_candidates = [
-            out_dir / f"{out_name}.cpp",
-            out_dir / f"{out_name}.bin",
-        ]
-        companion_candidates = []
-    elif vendor_slug == "qaihub":
-        runtime = str((config.get("target", {}) or {}).get("runtime") or "qnn_dlc").strip()
-        runtime_ext = {
-            "qnn_dlc": ".dlc",
-            "precompiled_qnn_onnx": ".onnx",
-            "qnn_context_binary": ".onnx",
-            "tflite": ".tflite",
-            "onnx": ".onnx",
-        }.get(runtime, ".bin")
-        primary_candidates = list(dict.fromkeys([
-            out_dir / f"{out_name}{runtime_ext}",
-            out_dir / f"{out_name}.dlc",
-            out_dir / f"{out_name}.bin",
-            out_dir / f"{out_name}.tflite",
-            out_dir / f"{out_name}.onnx",
-            out_dir / f"{out_name}.zip",
-        ]))
-        companion_candidates = []
-    else:
-        primary_candidates = []
-        companion_candidates = []
-    return primary_candidates, companion_candidates
+    adapter = get_vendor_adapter(vendor_slug)
+    if adapter is not None:
+        return adapter.artifact_candidates(out_dir, out_name, config)
+    return [], []
 
 
 def _is_valid_artifact(
@@ -430,18 +343,11 @@ def _format_artifact_display_name(
     out_name: str,
     existing_primary: list[Path],
 ) -> str:
+    adapter = get_vendor_adapter(vendor_slug)
+    if adapter is not None:
+        return adapter.format_artifact_name(out_name, existing_primary)
     if existing_primary:
-        if vendor_slug == "qualcomm" and len(existing_primary) > 1:
-            return f"{out_name} (.cpp + .bin)"
         return existing_primary[0].name
-    if vendor_slug == "hailo":
-        return f"{out_name}.hef"
-    if vendor_slug == "nxp":
-        return f"{out_name}.tflite"
-    if vendor_slug == "deepx":
-        return f"{out_name}.dxnn"
-    if vendor_slug == "qualcomm":
-        return f"{out_name}.cpp"
     return out_name
 
 

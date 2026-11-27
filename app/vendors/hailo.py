@@ -216,3 +216,36 @@ class HailoAdapter(VendorAdapter):
 
     def input_error(self, inputs: list[dict]) -> str | None:
         return validate_single_input(inputs, vendor_label="Hailo", require_4d_rgb=True)
+
+    def summarize_settings(self, config: dict) -> str:
+        cfg = config or {}
+        parts: list[str] = []
+        hw_arch = (cfg.get("hardware", {}) or {}).get("hw_arch")
+        if hw_arch:
+            parts.append(str(hw_arch))
+        flavor = (cfg.get("optimize", {}) or {}).get("flavor", {}) or {}
+        opt_lvl = flavor.get("optimization_level")
+        comp_lvl = flavor.get("compression_level")
+        if opt_lvl is not None or comp_lvl is not None:
+            parts.append(
+                f"Opt {opt_lvl if opt_lvl is not None else 2} / Comp {comp_lvl if comp_lvl is not None else 1}"
+            )
+        return " · ".join(parts) if parts else "Default"
+
+    def artifact_candidates(
+        self,
+        out_dir: Path,
+        out_name: str,
+        config: dict,
+    ) -> tuple[list[Path], list[Path]]:
+        primary = [out_dir / f"{out_name}.hef"]
+        companion = [
+            out_dir / f"{out_name}.optimized.har",
+            out_dir / f"{out_name}.parsed.har",
+        ]
+        return primary, companion
+
+    def format_artifact_name(self, out_name: str, existing_primary: list[Path]) -> str:
+        if existing_primary:
+            return existing_primary[0].name
+        return f"{out_name}.hef"

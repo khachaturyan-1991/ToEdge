@@ -53,50 +53,11 @@ from app.ui.components import (
     render_header,
     render_vendor_grid,
 )
-from app.vendors.deepx import DeepxAdapter
-from app.vendors.hailo import HailoAdapter
-from app.vendors.nxp import NxpAdapter
-from app.vendors.qaihub import QAIHUB_TOKEN_VOLUME, QaiHubAdapter
-from app.vendors.qualcomm import QualcommAdapter
+from app.vendors import build_vendor_registry
+from app.vendors.qaihub import QAIHUB_TOKEN_VOLUME
 
 
-VENDORS: dict[str, dict] = {
-    "qualcomm": {
-        "name": "Qualcomm",
-        "desc": "QAIRT / QNN — INT8, FP16",
-        "icon": "memory",
-        "adapter": QualcommAdapter(),
-        "enabled": True,
-    },
-    "qaihub": {
-        "name": "Qualcomm AI Hub",
-        "desc": "AI Hub Cloud — QNN, TFLite, ONNX",
-        "icon": "cloud_upload",
-        "adapter": QaiHubAdapter(),
-        "enabled": True,
-    },
-    "hailo": {
-        "name": "Hailo",
-        "desc": "Dataflow Compiler — HEF",
-        "icon": "developer_board",
-        "adapter": HailoAdapter(),
-        "enabled": True,
-    },
-    "nxp": {
-        "name": "NXP",
-        "desc": "eIQ / LiteRT — INT8, FP16",
-        "icon": "settings_input_component",
-        "adapter": NxpAdapter(),
-        "enabled": True,
-    },
-    "deepx": {
-        "name": "DEEPX",
-        "desc": "DX-COM / DXNN — INT8",
-        "icon": "precision_manufacturing",
-        "adapter": DeepxAdapter(),
-        "enabled": True,
-    },
-}
+VENDORS: dict[str, dict] = build_vendor_registry()
 
 
 @ui.page("/")
@@ -617,9 +578,13 @@ def vendor_config_page(slug: str):
 
     adapter = info["adapter"]
     config_path = str(adapter.active_config_path)
+    config_load_warning: str | None = None
     try:
         config = load_config(config_path)
     except FileNotFoundError:
+        config = load_config(str(adapter.config_template_path))
+    except ValueError as exc:
+        config_load_warning = f"Active config was malformed ({exc}); loaded default template."
         config = load_config(str(adapter.config_template_path))
 
     render_header()
@@ -630,6 +595,8 @@ def vendor_config_page(slug: str):
             ui.label(f"{info['name']} Configuration").classes("page-title")
             save_label = ui.label("● All changes saved").classes("save-indicator saved")
         ui.label("Edit conversion parameters below. Changes are saved automatically.").classes("page-subtitle")
+        if config_load_warning:
+            ui.label(config_load_warning).classes("text-warning text-sm q-mb-md").props("role=alert")
 
         installed_versions = list_installed_vendor_versions(adapter.image_repo())
         saved_docker_ver = str(config.get("docker_version") or "").strip()
@@ -648,10 +615,12 @@ def vendor_config_page(slug: str):
             config.setdefault("docker_version", active_docker_ver)
         if hasattr(adapter, "on_docker_version_change"):
             adapter.on_docker_version_change(config, active_docker_ver)
+        last_known_mtime_ns: int | None = None
         try:
-            save_config(config, config_path)
-        except OSError:
-            pass
+            last_known_mtime_ns = save_config(config, config_path)
+        except Exception as exc:
+            save_label.set_text(f"▲ Save failed: {exc}")
+            save_label.classes(replace="save-indicator missing")
 
         image_warning = check_vendor_image(adapter.image_for_version(active_docker_ver))
         if image_warning:
@@ -839,9 +808,15 @@ def vendor_config_page(slug: str):
             )
 
         def apply_inspection(model_path: str, inputs: list[dict]):
-            nonlocal model_error
+            nonlocal model_error, last_known_mtime_ns
             updated = adapter.sync_config_with_inputs(config, model_path, inputs)
-            save_config(updated, config_path)
+            try:
+                last_known_mtime_ns = save_config(updated, config_path)
+                save_label.set_text("● All changes saved")
+                save_label.classes(replace="save-indicator saved")
+            except Exception as exc:
+                save_label.set_text(f"▲ Save failed: {exc}")
+                save_label.classes(replace="save-indicator missing")
             config.clear()
             config.update(updated)
             model_error = adapter.input_error(inputs)
@@ -1067,6 +1042,7 @@ def vendor_config_page(slug: str):
             update_export_state(preserve_terminal_status=True)
 
         def _autosave(key: str, value, label_ref=save_label):
+            nonlocal last_known_mtime_ns
             if isinstance(value, str) and value.strip().startswith("["):
                 try:
                     value = json.loads(value)
@@ -1075,9 +1051,18 @@ def vendor_config_page(slug: str):
             set_nested(config, key, value)
             label_ref.text = "● Saving…"
             label_ref.classes(replace="save-indicator saving")
-            save_config(config, config_path)
-            label_ref.text = "● All changes saved"
-            label_ref.classes(replace="save-indicator saved")
+            try:
+                last_known_mtime_ns = save_config(
+                    config,
+                    config_path,
+                    expected_mtime_ns=last_known_mtime_ns,
+                    merge_key=key,
+                )
+                label_ref.text = "● All changes saved"
+                label_ref.classes(replace="save-indicator saved")
+            except Exception as exc:
+                label_ref.text = f"▲ Save failed: {exc}"
+                label_ref.classes(replace="save-indicator missing")
             update_export_state()
 
         select_updaters.update(
