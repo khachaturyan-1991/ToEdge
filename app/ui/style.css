@@ -397,14 +397,16 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
     transition: opacity var(--transition-base);
 }
 
-.vendor-card:hover:not(.disabled) {
+.vendor-card:hover:not(.disabled),
+.vendor-card:focus-visible:not(.disabled) {
     transform: translateY(-4px);
     background: var(--surface-card-hover);
     box-shadow: var(--shadow-lg);
     border-color: var(--border-hover);
 }
 
-.vendor-card:hover:not(.disabled)::before {
+.vendor-card:hover:not(.disabled)::before,
+.vendor-card:focus-visible:not(.disabled)::before {
     opacity: 1;
 }
 

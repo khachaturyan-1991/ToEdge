@@ -62,19 +62,24 @@ def render_breadcrumb(vendor_name: str) -> None:
         ui.label(vendor_name).style("color:var(--text-primary); font-weight:600;")
 
 
-def render_vendor_grid(vendors: dict[str, dict]) -> None:
-    """Render the 3-column grid of selectable vendor cards with in-card status pills."""
-    with ui.element("div").classes("vendor-grid"):
+def render_vendor_grid(
+    vendors: dict[str, dict],
+    *,
+    ui_mod=ui,
+    image_checker=check_vendor_image,
+) -> None:
+    """Render the 3-column grid of selectable vendor cards with keyboard focus/activation and in-card status pills."""
+    with ui_mod.element("div").classes("vendor-grid"):
         for slug, info in vendors.items():
-            enabled = info["enabled"]
+            enabled = bool(info["enabled"])
             adapter = info.get("adapter")
             image_ready = (
                 enabled
                 and adapter is not None
-                and check_vendor_image(adapter.docker_image(), allow_any_repo_tag=True) is None
+                and image_checker(adapter.docker_image(), allow_any_repo_tag=True) is None
             )
             target_route = f"/vendor/{slug}" if image_ready else "/install"
-            with ui.element("div").classes(
+            with ui_mod.element("div").classes(
                 f"vendor-card {slug}" + ("" if enabled else " disabled")
             ) as card:
                 if enabled and adapter is not None:
@@ -83,17 +88,25 @@ def render_vendor_grid(vendors: dict[str, dict]) -> None:
                         if image_ready
                         else "save-indicator missing vendor-card-status"
                     )
-                    ui.label("● Ready" if image_ready else "▲ Not installed").classes(badge_cls)
-                ui.icon(info["icon"]).classes("vendor-icon")
-                ui.label(info["name"]).classes("vendor-name")
-                ui.label(info["desc"]).classes("vendor-desc")
+                    ui_mod.label("● Ready" if image_ready else "▲ Not installed").classes(badge_cls)
+                ui_mod.icon(info["icon"]).classes("vendor-icon")
+                ui_mod.label(info["name"]).classes("vendor-name")
+                ui_mod.label(info["desc"]).classes("vendor-desc")
                 if not enabled:
-                    ui.label("Coming soon").style(
+                    card.props('aria-disabled="true" tabindex="-1"')
+                    ui_mod.label("Coming soon").style(
                         "font-size:0.72rem; color:var(--text-muted); "
                         "margin-top:10px; font-style:italic;"
                     )
                 else:
-                    card.on("click", lambda route=target_route: ui.navigate.to(route))
+                    status_desc = "Ready" if image_ready else "Not installed"
+                    aria_label = f"{info['name']} — {info['desc']} ({status_desc})"
+                    card.props(
+                        f'role="button" tabindex="0" aria-disabled="false" aria-label="{aria_label}"'
+                    )
+                    card.on("click", lambda route=target_route: ui_mod.navigate.to(route))
+                    card.on("keydown.enter", lambda route=target_route: ui_mod.navigate.to(route))
+                    card.on("keydown.space.prevent", lambda route=target_route: ui_mod.navigate.to(route))
                     card.style("cursor:pointer;")
 
 

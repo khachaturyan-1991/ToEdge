@@ -1344,6 +1344,98 @@ class ExportTests(unittest.TestCase):
             # Owner read/write bits are ensured (0400 -> 0600) without granting group/other read
             self.assertEqual(readonly_owner_file.stat().st_mode & 0o777, 0o600)
 
+    def test_o01_vendor_cards_keyboard_focus_and_activation(self):
+        from app.ui.components import render_vendor_grid
+
+        class FakeElem:
+            def __init__(self, tag):
+                self.tag = tag
+                self.applied_classes = ''
+                self.applied_props = []
+                self.applied_styles = []
+                self.handlers = {}
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def classes(self, c='', replace=None):
+                self.applied_classes = replace if replace is not None else f'{self.applied_classes} {c}'.strip()
+                return self
+            def props(self, p=''):
+                self.applied_props.append(p)
+                return self
+            def style(self, s=''):
+                self.applied_styles.append(s)
+                return self
+            def on(self, event_name, handler=None, **kwargs):
+                self.handlers[event_name] = handler
+                return self
+
+        class FakeUI:
+            def __init__(self):
+                self.elements = []
+                self.navigated_to = []
+                self.navigate = Mock()
+                self.navigate.to = lambda route: self.navigated_to.append(route)
+            def element(self, tag):
+                el = FakeElem(tag)
+                self.elements.append(el)
+                return el
+            def label(self, text=''):
+                return FakeElem('label')
+            def icon(self, name=''):
+                return FakeElem('icon')
+
+        fake_ui = FakeUI()
+        fake_adapter = Mock()
+        fake_adapter.docker_image.return_value = 'qairt-local:2.45'
+
+        vendors = {
+            'qualcomm': {
+                'name': 'Qualcomm',
+                'desc': 'QAIRT / QNN — INT8, FP16',
+                'icon': 'memory',
+                'adapter': fake_adapter,
+                'enabled': True,
+            },
+            'future_npu': {
+                'name': 'Future NPU',
+                'desc': 'Preview backend',
+                'icon': 'memory',
+                'adapter': None,
+                'enabled': False,
+            },
+        }
+
+        render_vendor_grid(
+            vendors,
+            ui_mod=fake_ui,
+            image_checker=lambda img, allow_any_repo_tag=False: None,
+        )
+
+        cards = [el for el in fake_ui.elements if 'vendor-card' in el.applied_classes]
+        self.assertEqual(len(cards), 2)
+        enabled_card, disabled_card = cards[0], cards[1]
+
+        # Enabled card is keyboard focusable (tabindex="0", role="button") and activates on click, Enter, and Space
+        enabled_props = ' '.join(enabled_card.applied_props)
+        self.assertIn('role="button"', enabled_props)
+        self.assertIn('tabindex="0"', enabled_props)
+        self.assertIn('aria-disabled="false"', enabled_props)
+        for ev in ('click', 'keydown.enter', 'keydown.space.prevent'):
+            self.assertIn(ev, enabled_card.handlers)
+            enabled_card.handlers[ev]()
+        self.assertEqual(
+            fake_ui.navigated_to,
+            ['/vendor/qualcomm', '/vendor/qualcomm', '/vendor/qualcomm'],
+        )
+
+        # Disabled card is non-interactive (tabindex="-1", aria-disabled="true", no click/keydown handlers)
+        disabled_props = ' '.join(disabled_card.applied_props)
+        self.assertIn('aria-disabled="true"', disabled_props)
+        self.assertIn('tabindex="-1"', disabled_props)
+        self.assertEqual(disabled_card.handlers, {})
+
 
 if __name__ == '__main__':
     unittest.main()
