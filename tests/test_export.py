@@ -780,12 +780,12 @@ class ExportTests(unittest.TestCase):
         for vendor_term in ('Qualcomm QAIRT', 'Qualcomm AI Hub', 'Hailo Dataflow Compiler', 'DEEPX', 'NXP'):
             self.assertIn(vendor_term, notices_text)
 
-        # 2. Verify tracked files and zip.sh exclude proprietary SDK archives, models, tensors, and credentials
+        # 2. Verify tracked files and .gitignore exclude proprietary SDK archives, models, tensors, and credentials
         boundary_errors = verify_release_boundaries(repo_root)
         self.assertEqual(boundary_errors, [])
-        zip_script = (repo_root / 'zip.sh').read_text(encoding='utf-8')
+        gitignore = (repo_root / '.gitignore').read_text(encoding='utf-8')
         for pattern in ('*.whl', '*.zip', '*.onnx', '*.npy', '*.hef', '*.dxnn', '.env'):
-            self.assertIn(pattern, zip_script)
+            self.assertIn(pattern, gitignore)
 
     def test_f17_qaihub_credential_verification_redaction_and_volume_alignment(self):
         import yaml

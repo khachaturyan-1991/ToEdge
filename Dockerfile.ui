@@ -13,7 +13,7 @@ RUN python -m pip install --no-cache-dir --upgrade "pip>=26.2" && \
 COPY app/ ./app/
 COPY config_templates/ ./config_templates/
 COPY scripts/ ./scripts/
-COPY Makefile setup.sh startapp.sh zip.sh .env.example VERSION README.md DESIGN.md ARCHITECTURE.md description.md LICENSE THIRD_PARTY_NOTICES.md CONTRIBUTING.md SECURITY.md SECURITY_AUDIT.md CHANGELOG.md ./
+COPY Makefile setup.sh startapp.sh .env.example VERSION README.md DESIGN.md ARCHITECTURE.md description.md LICENSE THIRD_PARTY_NOTICES.md CONTRIBUTING.md SECURITY.md SECURITY_AUDIT.md CHANGELOG.md ./
 
 # Ensure vendor cmon mount points exist (cmon is bind-mounted at runtime)
 RUN mkdir -p \

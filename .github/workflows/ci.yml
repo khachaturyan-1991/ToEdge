@@ -28,7 +28,7 @@ jobs:
 
       - name: Verify shell script syntax and initialize default workspaces
         run: |
-          bash -n setup.sh startapp.sh zip.sh scripts/setup.sh
+          bash -n setup.sh startapp.sh scripts/setup.sh
           bash setup.sh
 
       - name: Enforce non-zero test discovery and run unittest suite

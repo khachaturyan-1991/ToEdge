@@ -44,7 +44,6 @@ test: setup
 		-v "$(PWD)/.env.example:/workspace/.env.example:ro" \
 		-v "$(PWD)/startapp.sh:/workspace/startapp.sh:ro" \
 		-v "$(PWD)/setup.sh:/workspace/setup.sh:ro" \
-		-v "$(PWD)/zip.sh:/workspace/zip.sh:ro" \
 		-v "$(PWD)/ARCHITECTURE.md:/workspace/ARCHITECTURE.md:ro" \
 		-v "$(PWD)/description.md:/workspace/description.md:ro" \
 		-v "$(PWD)/THIRD_PARTY_NOTICES.md:/workspace/THIRD_PARTY_NOTICES.md:ro" \
