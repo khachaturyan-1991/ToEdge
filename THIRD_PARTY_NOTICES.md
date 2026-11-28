@@ -1,51 +1,20 @@
-# Third-Party Notices & Vendor SDK Redistribution Boundaries (`THIRD_PARTY_NOTICES.md`)
+# Third-Party Notices & Vendor SDK Boundaries
 
-ToEdge is distributed as **application source code only** under the repository's root [LICENSE](LICENSE). The ToEdge license applies **solely** to ToEdge's own orchestration, UI, and worker wrapper source files. It does **not** grant any rights to third-party vendor SDKs, proprietary compilers, pre-trained models, or calibration datasets.
+ToEdge is distributed as **application source code only** under the root `LICENSE` file. That license applies only to ToEdge's own code and documentation. It does **not** license third-party SDKs, compilers, container base images, models, datasets, benchmark data, or generated outputs[cite: 3].
 
----
+## 1. Direct Open-Source Dependencies
+* UI and core application packages (`nicegui`, `PyYAML`, `docker`, `onnx`, `Pillow`, `numpy`) are installed from public package indexes under their respective upstream licenses[cite: 3].
+* Transitive Python dependencies and base container OS packages are governed by their own upstream licenses and are not granted under ToEdge's license[cite: 3].
 
-## 1. Direct Open-Source Python Dependencies (`requirements.txt`)
+## 2. Vendor SDKs & External Services
+ToEdge does **not** bundle or redistribute proprietary vendor SDK archives, wheels, or prebuilt SDK container images[cite: 3]. Users must obtain authorized SDKs or accounts directly from each vendor and follow their terms:
 
-The ToEdge UI container installs the following direct open-source packages from PyPI under their respective upstream licenses:
+* **Qualcomm QAIRT / QNN:** Obtain the SDK archive directly from Qualcomm under its applicable license and notices (`LICENSE.pdf`, `NOTICE.txt`, `QNN_NOTICE.txt`). Rights regarding generated outputs and downstream tools are governed by Qualcomm's agreement[cite: 3].
+* **Qualcomm AI Hub:** Requires a user account and token; submitting jobs uploads models to Qualcomm AI Hub cloud infrastructure under Qualcomm AI Hub's terms[cite: 3].
+* **Hailo Dataflow Compiler:** Obtain the wheel directly from Hailo under the Hailo End-User License Agreement (EULA), which restricts use, distribution, modification, and publication of benchmark or technical performance data without prior written permission[cite: 3].
+* **DEEPX Compiler (`dx-com`):** Governed by the DEEPX compiler license, which restricts use and sharing to authorized users/customers. Availability on PyPI does not grant unrestricted redistribution rights, and rights in generated `.dxnn` outputs require confirmation against DEEPX's applicable terms[cite: 3].
+* **NXP (`onnx2tf` / LiteRT / eIQ):** Uses public conversion packages to produce generic `.tflite` files; proprietary NXP eIQ tools, board BSPs, and target runtime terms are governed separately by NXP[cite: 3].
 
-| Package | Pinned Version | Upstream License | Purpose |
-| :--- | :--- | :--- | :--- |
-| `nicegui` | `4.0.0` | MIT | Web UI framework (FastAPI / Starlette / Vue / Quasar) |
-| `PyYAML` | `6.0.4` | MIT | YAML configuration parsing and serialization |
-| `docker` | `7.2.0` | Apache-2.0 | Docker Engine API client for worker lifecycle management |
-| `onnx` | `1.23.2` | Apache-2.0 | ONNX graph inspection and tensor validation |
-| `Pillow` | `13.0.0` | MIT-CMU | Calibration image decoding and letterbox preprocessing |
-| `numpy` | `2.5.5` | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | Calibration array construction and `.npy` serialization |
-
----
-
-## 2. Proprietary & Third-Party Vendor SDK Boundaries
-
-**No vendor SDK archives, wheels, prebuilt vendor container images, or API credentials are bundled or redistributed by this repository.** Users must obtain each vendor SDK directly from the respective vendor and comply with that vendor's terms:
-
-1. **Qualcomm QAIRT / QNN (`qualcomm`)**:
-   - **Distribution boundary**: Users must obtain the Qualcomm AI Runtime (`QAIRT`) SDK archive (`v2.45.0.260326.zip` or authorized version) directly from Qualcomm under their applicable Qualcomm license agreement (`LICENSE.pdf`, `NOTICE.txt`, `QNN_NOTICE.txt`).
-   - **Prohibition**: Do not commit `*.zip` SDK archives or publish prebuilt `qairt-local:*` container images containing proprietary QAIRT binaries without explicit Qualcomm authorization.
-2. **Qualcomm AI Hub (`qaihub`)**:
-   - **Distribution boundary**: Installs the `qai-hub` Python client from PyPI inside a local container and requires the user's own Qualcomm AI Hub account and API token (stored exclusively in the local `qaihub_config` Docker volume, never in Git or `.env`).
-   - **Cloud & data boundary**: Submitting a conversion on `/vendor/qaihub` uploads the selected `.onnx` model to Qualcomm AI Hub cloud infrastructure for remote compilation and target-device profiling under Qualcomm AI Hub's Terms of Service.
-3. **Hailo Dataflow Compiler (`hailo`)**:
-   - **Distribution boundary**: Users must obtain `hailo_dataflow_compiler-*.whl` directly from the Hailo Developer Zone under the [Hailo End-User License Agreement (EULA)](https://hailo.ai/terms-and-conditions/terms-of-use/end-user-license-agreement/).
-   - **Prohibition & benchmark notice**: The Hailo EULA (Sections 1.1–1.2) strictly prohibits redistributing the Hailo Dataflow Compiler wheel or prebuilt `hailo-local:*` container images, and restricts publishing benchmark, latency/FPS, or technical performance data generated by the SDK without prior written permission from Hailo.
-4. **DEEPX Model Compiler (`deepx`)**:
-   - **Distribution boundary**: Installs `dx-com` (`dxcom`) inside the user's local `deepx-local:*` container. Use and sharing of the DEEPX compiler and generated `.dxnn` artifacts are governed by the [DEEPX Compiler License](https://raw.githubusercontent.com/DEEPX-AI/dx-compiler/main/LICENSE), which restricts use and distribution to authorized customers/users.
-   - **Prohibition**: Do not redistribute prebuilt `deepx-local:*` images or proprietary DEEPX packages outside authorized terms.
-5. **NXP eIQ / LiteRT (`nxp`)**:
-   - **Distribution boundary**: Installs open-source `tensorflow`, `ai-edge-litert`, and `onnx2tf` packages from PyPI inside the local `nxp-local:*` container to produce generic INT8/FP16 `.tflite` models. Any downstream use of proprietary NXP eIQ Neutron tools or board-specific BSPs is governed by NXP's software license terms.
-
----
-
-## 3. Excluded Materials Inventory (Release Packaging Policy)
-
-Every source archive (`zip.sh`) and Git commit must exclude the following categories (enforced by `.gitignore`, `.dockerignore`, `zip.sh`, and `scripts/security_audit.py`):
-
-- **Vendor SDK archives & installers**: `*.whl`, `*.zip`, `*.tar.gz`
-- **Credentials & local environment configs**: `.env`, `client.ini`, `qaihub_config` volume data, `vendor_containers/*/cmon/config.yaml`
-- **User models & calibration datasets**: `*.onnx`, `*.npy`, `vendor_containers/*/cmon/models/`, `vendor_containers/*/cmon/calibration/`
-- **Compiled NPU artifacts & run history**: `*.hef`, `*.har`, `*.cpp`, `*.bin`, `*.dlc`, `*.tflite`, `*.dxnn`, `*.pb`, `*.pt`, `*.pth`, `jobs/`, `vendor_containers/*/cmon/output/`
-- **Model, dataset & benchmark attribution**: Users are solely responsible for verifying that they hold the necessary rights to upload, quantize, or deploy any third-party model or calibration dataset, and for complying with vendor EULA rules before publishing performance metrics.
+## 3. Excluded Materials & User Responsibility
+* Release archives and commits exclude SDK archives/wheels, credentials/tokens, local config overrides, user models, calibration datasets, run history, and generated artifacts[cite: 3].
+* Users are responsible for holding rights to any models, datasets, or inputs they process, and for verifying vendor permissions before redistributing outputs or publishing benchmarks[cite: 3].

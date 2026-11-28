@@ -44,7 +44,7 @@ class CalibrationTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             raw = root / 'artifacts/calibration_raw/00000.raw'
             self.assertEqual(raw.read_bytes(), tensor.tobytes())
-            self.assertEqual((root / 'artifacts/input_list.txt').read_text(), str(raw) + '\n')
+            self.assertEqual((root / 'artifacts/input_list.txt').read_text().strip(), str(raw.resolve()))
             np.save(samples / 'one.npy', tensor.astype(np.float32))
             result = subprocess.run([sys.executable, str(SCRIPT), '--config', str(config)], capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)

@@ -1,9 +1,12 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from app.core.config import save_config
 from app.core.converter import ConversionJob
+from app.core.history_db import summarize_settings
 from app.core.docker_runner import (
     DockerRunner,
     check_docker_daemon,
@@ -28,13 +31,19 @@ from app.vendors.hailo import HailoAdapter, supported_hailo_chips
 from app.vendors.nxp import NxpAdapter
 from app.vendors.qaihub import QAIHUB_TOKEN_VOLUME, QaiHubAdapter
 from app.vendors.deepx import DeepxAdapter
+from vendor_containers.deepx.cmon.app.convert import build_dxcom_config
 import onnx
 from onnx import helper, TensorProto
 
-def write_model(path):
+
+def tensor_input(name: str = "image", shape: list[int] | None = None, dtype=TensorProto.FLOAT):
+    return helper.make_tensor_value_info(name, dtype, shape or [1, 3])
+
+
+def write_model(path, inputs=None):
     path.parent.mkdir(parents=True, exist_ok=True)
-    value = helper.make_tensor_value_info("image", TensorProto.FLOAT, [1, 3])
-    onnx.save(helper.make_model(helper.make_graph([], "test", [value], [value])), str(path))
+    in_list = list(inputs) if inputs else [tensor_input("image", [1, 3])]
+    onnx.save(helper.make_model(helper.make_graph([], "test", in_list, [in_list[0]])), str(path))
 
 
 class ExportTests(unittest.TestCase):
@@ -83,7 +92,7 @@ class ExportTests(unittest.TestCase):
         self.assertTrue((root / 'app' / 'main.py').is_file())
         self.assertTrue((root / 'app' / 'converter.py').is_file())
         self.assertTrue((root / 'app' / '2npy.py').is_file())
-        self.assertTrue((root / 'config.yaml').is_file())
+        self.assertTrue(adapter.config_template_path.is_file())
         keys = [f['key'] for f in adapter.config_fields]
         self.assertIn('calibration.directory', keys)
         self.assertIn('optimize.model_script', keys)
@@ -101,7 +110,7 @@ class ExportTests(unittest.TestCase):
         self.assertTrue((root / 'app' / 'convert.py').is_file())
         self.assertTrue((root / 'app' / 'converter.py').is_file())
         self.assertTrue((root / 'app' / 'dataloader.py').is_file())
-        self.assertTrue((root / 'config.yaml').is_file())
+        self.assertTrue(adapter.config_template_path.is_file())
         keys = [f['key'] for f in adapter.config_fields]
         self.assertIn('calibration.directory', keys)
         self.assertIn('quantization.weights_bitwidth', keys)
@@ -198,6 +207,8 @@ class ExportTests(unittest.TestCase):
             with patch.dict('os.environ', {'HOST_UID': '1001', 'HOST_GID': '1002'}):
                 self.assertEqual(detect_host_uid_gid(root), (1001, 1002))
                 normalize_workspace_ownership(root / 'output', reference_path=root)
+            self.assertEqual(artifact.stat().st_mode & 0o777, 0o600)
+            normalize_workspace_ownership(root / 'output', reference_path=root, widen_world_read=True)
             self.assertTrue((artifact.stat().st_mode & 0o644) == 0o644)
 
         perm_msg = format_docker_error(PermissionError('Permission denied: /var/run/docker.sock'))
@@ -247,6 +258,10 @@ class ExportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             write_model(root / 'models' / 'test.onnx')
+            out_dir = root / 'output'
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / 'model.cpp').write_text('// QNN cpp\n', encoding='utf-8')
+            (out_dir / 'model.bin').write_bytes(b'QNN_BIN')
 
             class VersionedQualcomm(QualcommAdapter):
                 @property
@@ -300,7 +315,7 @@ class ExportTests(unittest.TestCase):
         root = adapter.active_config_path.parent
         self.assertEqual(root.parts[-3:], ('vendor_containers', 'qaihub', 'cmon'))
         self.assertTrue((root / 'app' / 'convert.py').is_file())
-        self.assertTrue((root / 'config.yaml').is_file())
+        self.assertTrue(adapter.config_template_path.is_file())
         volumes = adapter.docker_volumes(Path('.'))
         self.assertEqual(volumes[str(root)]['bind'], '/workspace/cmon')
         self.assertEqual(volumes[QAIHUB_TOKEN_VOLUME]['bind'], '/root/.qai_hub')
@@ -333,7 +348,7 @@ class ExportTests(unittest.TestCase):
         root = adapter.active_config_path.parent
         self.assertEqual(root.parts[-3:], ('vendor_containers', 'deepx', 'cmon'))
         self.assertTrue((root / 'app' / 'convert.py').is_file())
-        self.assertTrue((root / 'config.yaml').is_file())
+        self.assertTrue(adapter.config_template_path.is_file())
         volumes = adapter.docker_volumes(Path('.'))
         self.assertEqual(volumes[str(root)]['bind'], '/workspace/cmon')
         self.assertEqual(
@@ -626,11 +641,21 @@ class ExportTests(unittest.TestCase):
 
         repo_root = Path(__file__).resolve().parents[1]
 
-        # 1. DEEPX Dockerfile must not curl unpinned scripts from mutable 'main'
+        # 1. DEEPX Dockerfile must not curl unpinned scripts from mutable 'main' and must pin published dx-com==2.4.0
+        from app.core.image_builder import DEFAULT_DX_COM_VERSION
         deepx_df = (repo_root / 'vendor_containers' / 'deepx' / 'Dockerfile').read_text(encoding='utf-8')
+        deepx_compose = (repo_root / 'vendor_containers' / 'deepx' / 'compose.yaml').read_text(encoding='utf-8')
+        env_example = (repo_root / '.env.example').read_text(encoding='utf-8')
         self.assertNotIn('oneline-install.sh', deepx_df)
-        self.assertIn('ARG DX_COM_VERSION=', deepx_df)
+        self.assertEqual(DEFAULT_DX_COM_VERSION, '2.4.0')
+        self.assertIn('ARG DX_COM_VERSION="2.4.0"', deepx_df)
         self.assertIn('dx-com==${DX_COM_VERSION}', deepx_df)
+        self.assertIn('DX_COM_VERSION: ${DX_COM_VERSION:-2.4.0}', deepx_compose)
+        self.assertIn('DX_COM_VERSION=2.4.0', env_example)
+        self.assertNotIn('2.1.0', deepx_df)
+        self.assertTrue(is_supported_sdk_version('deepx', '2.4.0'))
+        self.assertTrue(is_supported_sdk_version('deepx', '2.3.0'))
+        self.assertFalse(is_supported_sdk_version('deepx', '2.1.0'))
 
         # 2. ImageBuildJob computes and enforces QAIRT_SHA256 before Docker build
         with tempfile.TemporaryDirectory() as folder:
@@ -1439,6 +1464,177 @@ class ExportTests(unittest.TestCase):
         self.assertIn('aria-disabled="true"', disabled_props)
         self.assertIn('tabindex="-1"', disabled_props)
         self.assertEqual(disabled_card.handlers, {})
+
+    def test_f04_f05_f06_scoped_cancellation_restart_finalization_and_primary_artifact_contract(self):
+        from app.core.converter import (
+            _ACTIVE_JOBS,
+            _VENDOR_LOCKS_GUARD,
+            cancel_active_workspace_run,
+            read_active_run_state,
+            reconcile_workspace_active_run,
+            write_active_run_state,
+        )
+        from app.core.history_db import discover_artifacts, get_conversion
+
+        # 1. F06: Companion-only files (.parsed.har or dx_config.json) or partial QAIRT pair (.cpp without .bin)
+        # must NOT satisfy artifact discovery
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon = Path(tmp)
+            out_dir = cmon / 'output'
+            out_dir.mkdir(parents=True)
+
+            # Hailo with only .parsed.har (no .hef) -> empty paths
+            (out_dir / 'net.parsed.har').write_bytes(b'HAR_ONLY')
+            _, hailo_paths = discover_artifacts('hailo', cmon, {'output': {'directory': 'output', 'name': 'net'}})
+            self.assertEqual(hailo_paths, [])
+
+            # DEEPX with only dx_config.json (no .dxnn) -> empty paths
+            (out_dir / 'dx_config.json').write_text('{"inputs": {}}', encoding='utf-8')
+            _, deepx_paths = discover_artifacts('deepx', cmon, {'output': {'directory': 'output', 'name': 'net'}})
+            self.assertEqual(deepx_paths, [])
+
+            # Qualcomm with only .cpp (missing .bin) -> empty paths; adding .bin succeeds
+            (out_dir / 'net.cpp').write_text('// cpp', encoding='utf-8')
+            _, q_partial = discover_artifacts('qualcomm', cmon, {'output': {'directory': 'output', 'name': 'net'}})
+            self.assertEqual(q_partial, [])
+            (out_dir / 'net.bin').write_bytes(b'BIN_WEIGHTS')
+            q_name, q_full = discover_artifacts('qualcomm', cmon, {'output': {'directory': 'output', 'name': 'net'}})
+            self.assertEqual(q_name, 'net (.cpp + .bin)')
+            self.assertEqual(len(q_full), 2)
+
+            # ConversionJob with HailoAdapter fails when only companion .parsed.har exists (no .hef)
+            write_model(cmon / 'models' / 'h.onnx', [tensor_input('images', [1, 3, 16, 16])])
+
+            class LocalHailo(HailoAdapter):
+                @property
+                def active_config_path(self):
+                    return cmon / 'config.yaml'
+
+            har_only_runner = Mock()
+            har_only_runner.container_status.return_value = ('not_found', None)
+            har_only_runner.run_container.return_value = 'hailo-cid'
+            har_only_runner.stream_logs.return_value = [b'parsed only\n']
+            har_only_runner.wait.return_value = 0
+
+            har_only_job = ConversionJob(
+                'hailo',
+                {'model': {'path': 'models/h.onnx'}, 'output': {'directory': 'output', 'name': 'net'}},
+            )
+            har_only_job.start(LocalHailo(), lambda: har_only_runner)
+            self.assertEqual(har_only_job.status, 'failed')
+            self.assertIn('did not produce fresh non-empty output artifacts', har_only_job.error)
+
+        # 2. F04: cancel_active_workspace_run scopes cancellation to the target workspace/vendor only
+        # and fails closed (retaining .active_run.json) if stopping/removing the container fails
+        with tempfile.TemporaryDirectory() as tmp_q, tempfile.TemporaryDirectory() as tmp_h:
+            q_root = Path(tmp_q)
+            h_root = Path(tmp_h)
+            q_job = Mock()
+            q_job._workspace_root = q_root
+            q_job.run_id = 'q_run_1'
+            h_job = Mock()
+            h_job._workspace_root = h_root
+            h_job.run_id = 'h_run_1'
+
+            with _VENDOR_LOCKS_GUARD:
+                _ACTIVE_JOBS['qualcomm'] = q_job
+                _ACTIVE_JOBS['hailo'] = h_job
+            try:
+                write_active_run_state(
+                    q_root,
+                    {'run_id': 'q_run_1', 'vendor_slug': 'qualcomm', 'container_id': 'cid-q', 'status': 'running'},
+                )
+                ok_runner = Mock()
+                cancel_active_workspace_run(q_root, runner_factory=lambda: ok_runner)
+                q_job.cancel.assert_called_once()
+                h_job.cancel.assert_not_called()
+            finally:
+                with _VENDOR_LOCKS_GUARD:
+                    _ACTIVE_JOBS.pop('qualcomm', None)
+                    _ACTIVE_JOBS.pop('hailo', None)
+
+            # Failing stop AND remove keeps .active_run.json intact and raises RuntimeError
+            write_active_run_state(
+                q_root,
+                {'run_id': 'q_run_2', 'vendor_slug': 'qualcomm', 'container_id': 'cid-stuck', 'status': 'running'},
+            )
+            broken_runner = Mock()
+            broken_runner.stop.side_effect = RuntimeError('daemon unreachable')
+            broken_runner.remove.side_effect = RuntimeError('daemon unreachable')
+            broken_runner.container_status.side_effect = RuntimeError('daemon unreachable')
+            with self.assertRaises(RuntimeError):
+                cancel_active_workspace_run(q_root, runner_factory=lambda: broken_runner)
+            retained = read_active_run_state(q_root)
+            self.assertIsNotNone(retained)
+            self.assertEqual(retained['status'], 'unknown')
+
+        # 3. F05: reconcile_workspace_active_run finalizes an exited worker by staging artifacts,
+        # writing run_manifest.json, and recording a SQLite conversion history entry
+        with tempfile.TemporaryDirectory() as rec_tmp:
+            r_root = Path(rec_tmp)
+            run_id = 'reconciled_run_01'
+            job_dir = r_root / 'output' / '.jobs' / run_id
+            job_dir.mkdir(parents=True)
+            model_file = r_root / 'models' / 'm.onnx'
+            write_model(model_file, [tensor_input('images', [1, 3, 16, 16])])
+            out_dir = r_root / 'output'
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / 'rec_net.tflite').write_bytes(b'TFLITE_RECOVERED_ARTIFACT')
+
+            cfg = {
+                'model': {'path': 'models/m.onnx', 'inputs': [{'name': 'images', 'shape': [1, 3, 16, 16], 'dtype': 'float32'}]},
+                'quantization': {'weights_bitwidth': 8, 'act_bitwidth': 8},
+                'output': {'directory': 'output', '_base_directory': 'output', 'name': 'rec_net'},
+            }
+            save_config(cfg, str(job_dir / 'config.yaml'))
+            write_active_run_state(
+                r_root,
+                {
+                    'run_id': run_id,
+                    'vendor_slug': 'nxp',
+                    'container_id': 'exited-nxp-cid',
+                    'job_dir': str(job_dir),
+                    'status': 'running',
+                },
+            )
+            exited_runner = Mock()
+            exited_runner.container_status.return_value = ('exited', 0)
+            state = reconcile_workspace_active_run(r_root, runner=exited_runner)
+            self.assertEqual(state['status'], 'completed')
+            self.assertIsNone(read_active_run_state(r_root))
+            self.assertTrue((job_dir / 'run_manifest.json').is_file())
+            hist_rec = get_conversion(run_id, db_path=r_root / 'history.db')
+            self.assertIsNotNone(hist_rec)
+            self.assertEqual(hist_rec['status'], 'completed')
+            self.assertEqual(hist_rec['artifact_name'], 'rec_net.tflite')
+            self.assertTrue(any(Path(p).is_file() for p in hist_rec['artifact_paths']))
+
+            # Repeated reconciliation is a no-op and does not duplicate or alter history
+            self.assertIsNone(reconcile_workspace_active_run(r_root, runner=exited_runner))
+
+            # A vanished container ('not_found') without confirmed exit code 0 is recorded as 'failed' in history
+            vanished_id = 'vanished_run_02'
+            v_job_dir = r_root / 'output' / '.jobs' / vanished_id
+            v_job_dir.mkdir(parents=True)
+            save_config(cfg, str(v_job_dir / 'config.yaml'))
+            write_active_run_state(
+                r_root,
+                {
+                    'run_id': vanished_id,
+                    'vendor_slug': 'nxp',
+                    'container_id': 'vanished-cid',
+                    'job_dir': str(v_job_dir),
+                    'status': 'running',
+                },
+            )
+            not_found_runner = Mock()
+            not_found_runner.container_status.return_value = ('not_found', None)
+            v_state = reconcile_workspace_active_run(r_root, runner=not_found_runner)
+            self.assertEqual(v_state['status'], 'reaped')
+            v_hist = get_conversion(vanished_id, db_path=r_root / 'history.db')
+            self.assertIsNotNone(v_hist)
+            self.assertEqual(v_hist['status'], 'failed')
+            self.assertEqual(v_hist['artifact_paths'], [])
 
 
 if __name__ == '__main__':

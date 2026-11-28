@@ -86,6 +86,10 @@ class VendorAdapter(ABC):
         """Return `(primary_candidates, companion_candidates)` expected in `out_dir` for `out_name`."""
         return [], []
 
+    def require_all_primary_artifacts(self) -> bool:
+        """Return True if all primary candidate files must be present (e.g. Qualcomm .cpp + .bin pair)."""
+        return False
+
     def format_artifact_name(self, out_name: str, existing_primary: list[Path]) -> str:
         """Return display name for discovered primary artifacts (or expected default filename)."""
         if existing_primary:

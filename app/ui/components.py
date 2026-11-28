@@ -302,6 +302,7 @@ def _render_folder_field(adapter, config: dict, key: str, help_text: str, autosa
         folder_btn.disable()
         staging_dir = dest_dir.parent / f".calibration_staging_{uuid4().hex}"
         backup_dir = dest_dir.parent / f".calibration_backup_{uuid4().hex}"
+        lock_released = False
         try:
             image_files = [
                 f for f in event.files
@@ -370,6 +371,8 @@ def _render_folder_field(adapter, config: dict, key: str, help_text: str, autosa
                 if backup_dir.exists():
                     shutil.rmtree(backup_dir, ignore_errors=True)
 
+            export_lock.release()
+            lock_released = True
             autosave_fn(k, "calibration/")
             dup_note = (
                 f" ({renamed_duplicates} duplicate filename(s) renamed)"
@@ -386,7 +389,8 @@ def _render_folder_field(adapter, config: dict, key: str, help_text: str, autosa
                 shutil.rmtree(staging_dir, ignore_errors=True)
             cal_uploader.reset()
             folder_btn.enable()
-            export_lock.release()
+            if not lock_released:
+                export_lock.release()
 
     cal_uploader = ui_mod.upload(
         multiple=True,
@@ -448,6 +452,7 @@ def _render_file_field(
         file_uploader.disable()
         file_btn.disable()
         tmp_path: Path | None = None
+        lock_released = False
         try:
             if Path(event.file.name).suffix.lower() != ext.lower():
                 raise ValueError(f"Please upload a {ext} file.")
@@ -462,6 +467,8 @@ def _render_file_field(
                 label=f"Uploaded {ext} file",
             )
             tmp_path.replace(dest_path)
+            export_lock.release()
+            lock_released = True
             autosave_fn(k, target_rel)
             if callable(hook):
                 extra_updates = hook(dest_path) or {}
@@ -485,7 +492,8 @@ def _render_file_field(
             file_uploader.reset()
             file_uploader.enable()
             file_btn.enable()
-            export_lock.release()
+            if not lock_released:
+                export_lock.release()
 
     file_uploader = ui_mod.upload(
         label=f"Upload {label}", auto_upload=True, on_upload=upload_single_file

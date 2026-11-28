@@ -26,7 +26,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxrender1 \
     && rm -rf /var/lib/apt/lists/*
 
-ARG DX_COM_VERSION="2.1.0"
+ARG DX_COM_VERSION="2.4.0"
 RUN python3 -m venv /opt/deepx/venv-dx-compiler && \
     /opt/deepx/venv-dx-compiler/bin/pip install --no-cache-dir --upgrade "pip>=26.2" "setuptools==75.8.0" wheel && \
     /opt/deepx/venv-dx-compiler/bin/pip install --no-cache-dir \

@@ -26,9 +26,10 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
 
-      - name: Verify shell script syntax
+      - name: Verify shell script syntax and initialize default workspaces
         run: |
           bash -n setup.sh startapp.sh zip.sh scripts/setup.sh
+          bash setup.sh
 
       - name: Enforce non-zero test discovery and run unittest suite
         env:

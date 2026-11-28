@@ -93,6 +93,9 @@ class QualcommAdapter(VendorAdapter):
         ]
         return primary, []
 
+    def require_all_primary_artifacts(self) -> bool:
+        return True
+
     def format_artifact_name(self, out_name: str, existing_primary: list[Path]) -> str:
         if existing_primary:
             if len(existing_primary) > 1:

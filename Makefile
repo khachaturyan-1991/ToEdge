@@ -34,8 +34,25 @@ build-deepx: setup
 build-onnx: setup
 	docker compose -f vendor_containers/onnx/compose.yaml build onnx
 
-test:
-	docker compose run --rm --no-deps -v "$(PWD)/tests:/workspace/tests:ro" ui python -m unittest discover -s tests -v
+test: setup
+	docker compose run --rm --no-deps \
+		-v "$(PWD)/tests:/workspace/tests:ro" \
+		-v "$(PWD)/scripts:/workspace/scripts:ro" \
+		-v "$(PWD)/Makefile:/workspace/Makefile:ro" \
+		-v "$(PWD)/README.md:/workspace/README.md:ro" \
+		-v "$(PWD)/VERSION:/workspace/VERSION:ro" \
+		-v "$(PWD)/.env.example:/workspace/.env.example:ro" \
+		-v "$(PWD)/startapp.sh:/workspace/startapp.sh:ro" \
+		-v "$(PWD)/setup.sh:/workspace/setup.sh:ro" \
+		-v "$(PWD)/zip.sh:/workspace/zip.sh:ro" \
+		-v "$(PWD)/ARCHITECTURE.md:/workspace/ARCHITECTURE.md:ro" \
+		-v "$(PWD)/description.md:/workspace/description.md:ro" \
+		-v "$(PWD)/THIRD_PARTY_NOTICES.md:/workspace/THIRD_PARTY_NOTICES.md:ro" \
+		-v "$(PWD)/SECURITY.md:/workspace/SECURITY.md:ro" \
+		-v "$(PWD)/SECURITY_AUDIT.md:/workspace/SECURITY_AUDIT.md:ro" \
+		-v "$(PWD)/CONTRIBUTING.md:/workspace/CONTRIBUTING.md:ro" \
+		-v "$(PWD)/CHANGELOG.md:/workspace/CHANGELOG.md:ro" \
+		ui python -B -m unittest discover -s tests -v
 
 audit-deps:
 	python3 scripts/security_audit.py

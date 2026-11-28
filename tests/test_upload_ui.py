@@ -304,8 +304,14 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                         self.assertFalse(h_install_btn.enabled)
 
                         # Uploading Hailo .whl enables Hailo's Install button
+                        whl_buf = _io.BytesIO()
+                        with _zipfile.ZipFile(whl_buf, 'w') as zf:
+                            zf.writestr('hailo_dataflow_compiler-5.3.0.dist-info/WHEEL', 'Wheel-Version: 1.0\n')
+                            zf.writestr('hailo_dataflow_compiler-5.3.0.dist-info/METADATA', 'Name: hailo_dataflow_compiler\n')
+                        valid_whl_bytes = whl_buf.getvalue()
+
                         async def save_hwhl(path):
-                            path.write_bytes(valid_zip_bytes)
+                            path.write_bytes(valid_whl_bytes)
 
                         await install_upload_handlers['Upload Hailo SDK .whl'](
                             SimpleNamespace(
@@ -407,7 +413,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                             if isinstance(e, ui.label)
                         ]
                         self.assertTrue(
-                            any('Export completed (5.25 ms · 190.48 FPS)' in t for t in all_texts),
+                            any('Export completed' in t and '5.25 ms' in t and '190.5 FPS' in t for t in all_texts),
                             f"Terminal export status was overwritten: {all_texts}",
                         )
                         f10_container3.delete()

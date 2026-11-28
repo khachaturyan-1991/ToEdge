@@ -30,6 +30,7 @@ from app.core.history_db import (
 )
 from app.core.model_inputs import inspect_inputs, config_with_inputs, local_model_path
 from app.core.workspace_paths import resolve_cmon_path
+from app.vendors.base import VendorAdapter
 
 _VENDOR_LOCKS_GUARD = Lock()
 _VENDOR_LOCKS: dict[str, Lock] = {}
@@ -48,6 +49,13 @@ def get_export_lock(vendor_slug: str) -> Lock:
             lock = Lock()
             _VENDOR_LOCKS[vendor_slug] = lock
         return lock
+
+
+def is_vendor_export_running(vendor_slug: str) -> bool:
+    """Return True if an active ConversionJob is currently registered and running for `vendor_slug`."""
+    with _VENDOR_LOCKS_GUARD:
+        job = _ACTIVE_JOBS.get(vendor_slug)
+        return job is not None and job.status == "running"
 
 
 def _hardlink_or_copy(src: str | Path, dst: str | Path) -> None:
@@ -512,21 +520,143 @@ def clear_active_run_state(root: Path | None, expected_run_id: str | None = None
 
 
 def _terminate_worker_container(runner, container_id: str | None) -> bool:
-    """Stop and remove `container_id` via `runner`, returning True if cleanup succeeded."""
+    """Stop and remove `container_id` via `runner`, returning True only if stop or remove succeeded (or container is not_found)."""
     if not runner or not container_id:
         return False
     stopped = False
+    removed = False
     if hasattr(runner, "stop") and callable(runner.stop):
         try:
             runner.stop(container_id)
             stopped = True
+        except Exception as exc:
+            if "not found" in str(exc).lower() or "no such container" in str(exc).lower():
+                stopped = True
+    if hasattr(runner, "remove") and callable(runner.remove):
+        try:
+            runner.remove(container_id)
+            removed = True
+        except Exception as exc:
+            if "not found" in str(exc).lower() or "no such container" in str(exc).lower():
+                removed = True
+    if stopped or removed:
+        return True
+    if hasattr(runner, "container_status") and callable(runner.container_status):
+        try:
+            c_status, _ = runner.container_status(container_id)
+            if c_status in ("exited", "dead", "not_found"):
+                return True
         except Exception:
             pass
+    return False
+
+
+def _finalize_reconciled_run(root: Path, state: dict, exit_code: int | None) -> None:
+    """Stage artifacts, write run_manifest.json, and record a history row for a recovered worker run."""
+    run_id = str(state.get("run_id") or "").strip()
+    if not run_id:
+        return
+    vendor_slug = str(state.get("vendor_slug") or "vendor").strip()
+    job_dir_str = state.get("job_dir")
+    job_dir = Path(job_dir_str) if job_dir_str else (root / "output" / ".jobs" / run_id)
+    cfg: dict = {}
+    if (job_dir / "config.yaml").is_file():
+        try:
+            cfg = load_config(job_dir / "config.yaml")
+        except Exception:
+            cfg = {}
+    if not cfg and isinstance(state.get("effective_config"), dict):
+        cfg = dict(state["effective_config"])
+
+    from app.vendors import get_vendor_adapter
+
+    adapter = get_vendor_adapter(vendor_slug)
+    vendor_name = (
+        adapter.card_title
+        if adapter is not None
+        else str(state.get("vendor_name") or vendor_slug.capitalize())
+    )
+
+    raw_model_path = str((cfg.get("model") or {}).get("path") or state.get("model_path") or "").strip()
+    model_file = None
+    if raw_model_path:
+        try:
+            candidate = resolve_cmon_path(root, raw_model_path)
+            if candidate.is_file():
+                model_file = candidate
+        except Exception:
+            pass
+
+    base_out_raw = str((cfg.get("output") or {}).get("_base_directory") or "output")
+    artifact_name = "—"
+    artifact_paths: list[str] = []
+    status = "completed" if exit_code == 0 else "failed"
+    if status == "completed":
+        try:
+            artifact_name, artifact_paths = stage_run_artifacts(
+                vendor_slug,
+                root,
+                cfg,
+                run_id,
+                base_out_dir_raw=base_out_raw,
+                min_mtime_ns=None,
+                allow_preexisting_fallback=True,
+            )
+            if not artifact_paths:
+                status = "failed"
+                artifact_name = "—"
+        except Exception:
+            status = "failed"
+            artifact_name = "—"
+            artifact_paths = []
+
+    state["status"] = status
+    state["artifact_name"] = artifact_name
+    state["artifact_paths"] = artifact_paths
+
     try:
-        runner.remove(container_id)
-        return True
+        root.resolve().relative_to(PROJECT_ROOT.resolve())
+        db_path = None
+    except ValueError:
+        db_path = None if os.environ.get("TOEDGE_HISTORY_DB") else (root / "history.db")
+
+    if job_dir.is_dir():
+        try:
+            manifest = build_run_manifest(
+                run_id=run_id,
+                vendor_slug=vendor_slug,
+                status=status,
+                effective_config=cfg,
+                model_file=model_file,
+                root=root,
+                image_provenance=state.get("image_provenance") or {"image": "", "image_id": None, "repo_digests": [], "labels": {}, "sdk_version": None},
+                artifact_name=artifact_name,
+                artifact_paths=artifact_paths,
+                latency_ms=None,
+                fps=None,
+            )
+            (job_dir / "run_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    try:
+        original_model_name = Path(raw_model_path).name if raw_model_path else "—"
+        io_details = format_io_details(model_file, (cfg.get("model") or {}).get("inputs"))
+        settings_summary = summarize_settings(vendor_slug, cfg)
+        record_conversion(
+            run_id=run_id,
+            vendor_slug=vendor_slug,
+            vendor_name=vendor_name,
+            original_model_name=original_model_name,
+            io_details=io_details,
+            settings_summary=settings_summary,
+            status=status,
+            artifact_name=artifact_name,
+            artifact_paths=artifact_paths,
+            db_path=db_path,
+        )
     except Exception:
-        return stopped
+        pass
 
 
 def reconcile_workspace_active_run(
@@ -539,9 +669,10 @@ def reconcile_workspace_active_run(
     """
     Reconcile any persisted `.active_run.json` in `root`.
 
-    - If `force_cancel=True`, stops and removes the owned container and clears `.active_run.json`.
+    - If `force_cancel=True`, stops and removes the owned container and clears `.active_run.json`
+      only when container termination is confirmed (failing closed if Docker/stop fails).
     - If the container has already exited (`exited`, `dead`, `not_found`), removes the container,
-      updates history if needed, and clears `.active_run.json`.
+      stages artifacts, writes `run_manifest.json`, records history, and clears `.active_run.json`.
     - If the container is still `running` (or its status cannot be verified because Docker is
       unreachable), raises `RuntimeError` to prevent an unsafe retry collision on the same workspace.
     """
@@ -561,7 +692,16 @@ def reconcile_workspace_active_run(
             owns_runner = True
 
         if force_cancel:
-            _terminate_worker_container(active_runner, container_id)
+            if container_id:
+                terminated = _terminate_worker_container(active_runner, container_id)
+                if not terminated:
+                    state["status"] = "unknown"
+                    state["error"] = f"Failed to stop or remove worker container '{container_id}'."
+                    write_active_run_state(root, state)
+                    raise RuntimeError(
+                        f"Could not stop worker container '{container_id}' (run {run_id[:8]}). "
+                        "Active run state preserved to prevent an unsafe retry collision."
+                    )
             clear_active_run_state(root, expected_run_id=run_id)
             state["status"] = "cancelled"
             return state
@@ -586,11 +726,13 @@ def reconcile_workspace_active_run(
                 active_runner.remove(container_id)
             except Exception:
                 pass
+            _finalize_reconciled_run(root, state, exit_code)
             clear_active_run_state(root, expected_run_id=run_id)
-            state["status"] = "completed" if exit_code == 0 else "failed"
             return state
 
         if c_status == "not_found":
+            # An vanished container without a confirmed 0 exit code must be recorded as failed
+            _finalize_reconciled_run(root, state, exit_code if exit_code == 0 and c_status == "exited" else 1)
             clear_active_run_state(root, expected_run_id=run_id)
             state["status"] = "reaped"
             return state
@@ -602,14 +744,11 @@ def reconcile_workspace_active_run(
     except RuntimeError:
         raise
     except Exception as exc:
-        if force_cancel:
-            clear_active_run_state(root, expected_run_id=run_id)
-            state["status"] = "cancelled"
-            return state
         state["status"] = "unknown"
+        state["error"] = format_docker_error(exc)
         write_active_run_state(root, state)
         raise RuntimeError(
-            f"Cannot verify status of previous {vendor_slug} worker '{container_id}' (run {run_id[:8]}): "
+            f"Cannot verify or stop previous {vendor_slug} worker '{container_id}' (run {run_id[:8]}): "
             f"{format_docker_error(exc)}. Reconcile or cancel the active job before retrying."
         ) from exc
     finally:
@@ -620,11 +759,32 @@ def reconcile_workspace_active_run(
                 pass
 
 
-def cancel_active_workspace_run(root: Path, runner_factory=DockerRunner) -> dict | None:
-    """Force-cancel and clean up any active or unknown run persisted in `root`."""
+def cancel_active_workspace_run(
+    root: Path,
+    runner_factory=DockerRunner,
+    *,
+    vendor_slug: str | None = None,
+) -> dict | None:
+    """Force-cancel and clean up only the active or unknown run belonging to `root` (or `vendor_slug`)."""
+    root_resolved = Path(root).resolve()
+    state = read_active_run_state(root)
+    target_slug = vendor_slug or (str(state.get("vendor_slug") or "").strip() if isinstance(state, dict) else "")
+    target_run_id = str(state.get("run_id") or "").strip() if isinstance(state, dict) else ""
+
+    matching_jobs: list[ConversionJob] = []
     with _VENDOR_LOCKS_GUARD:
         for slug, job in list(_ACTIVE_JOBS.items()):
-            job.cancel(runner_factory=runner_factory)
+            job_root = job._workspace_root.resolve() if isinstance(job._workspace_root, Path) else None
+            if (
+                (job_root is not None and job_root == root_resolved)
+                or (target_slug and slug == target_slug)
+                or (target_run_id and job.run_id == target_run_id)
+            ):
+                matching_jobs.append(job)
+
+    for job in matching_jobs:
+        job.cancel(runner_factory=runner_factory)
+
     return reconcile_workspace_active_run(root, runner_factory=runner_factory, force_cancel=True)
 
 
@@ -707,6 +867,7 @@ class ConversionJob:
         cid = self.container_id
         runner = self._active_runner
         owns_runner = False
+        terminated = True
         try:
             if cid:
                 if runner is None:
@@ -715,7 +876,21 @@ class ConversionJob:
                         owns_runner = True
                     except Exception:
                         runner = None
-                _terminate_worker_container(runner, cid)
+                terminated = _terminate_worker_container(runner, cid)
+            if not terminated:
+                self.status = 'unknown'
+                self.error = f"Cancellation requested, but could not confirm worker '{cid}' stopped."
+                if self._workspace_root is not None:
+                    state = read_active_run_state(self._workspace_root) or {
+                        'run_id': self.run_id,
+                        'vendor_slug': self.vendor_slug,
+                        'container_id': cid,
+                        'workspace_root': str(self._workspace_root.resolve()),
+                    }
+                    state['status'] = 'unknown'
+                    state['error'] = self.error
+                    write_active_run_state(self._workspace_root, state)
+                return False
             if self.status in ('pending', 'running', 'unknown'):
                 self.status = 'cancelled'
                 self.error = 'Export cancelled by user.'
@@ -846,13 +1021,18 @@ class ConversionJob:
             active_state = {
                 'run_id': job_id,
                 'vendor_slug': self.vendor_slug,
+                'vendor_name': getattr(adapter, 'card_title', None) or getattr(adapter, 'name', None) or self.vendor_slug.capitalize(),
                 'container_id': self.container_id,
                 'container_name': container_name,
                 'workspace_root': str(root.resolve()),
                 'job_dir': str(job_dir.resolve()),
                 'output_dir': str((root / str(self.config.get('output', {}).get('directory') or 'output')).resolve()),
+                'model_path': str((self.config.get('model') or {}).get('path') or ''),
+                'effective_config': self.config,
+                'image_provenance': self._image_provenance,
                 'status': 'running',
                 'started_at': time.time(),
+                'started_at_ns': start_ns,
                 'timeout_seconds': self.timeout_seconds,
             }
             write_active_run_state(root, active_state)
@@ -871,8 +1051,15 @@ class ConversionJob:
                     break
 
             if self.cancel_requested:
-                _terminate_worker_container(runner, self.container_id)
-                cleaned_up_container = True
+                terminated = _terminate_worker_container(runner, self.container_id)
+                cleaned_up_container = terminated
+                if not terminated:
+                    self.status = 'unknown'
+                    self.error = f"Cancellation requested, but could not confirm worker '{self.container_id}' stopped."
+                    active_state['status'] = 'unknown'
+                    active_state['error'] = self.error
+                    write_active_run_state(root, active_state)
+                    return
                 clear_active_run_state(root, expected_run_id=job_id)
                 self.status = 'cancelled'
                 self.error = 'Export cancelled by user.'
@@ -880,9 +1067,14 @@ class ConversionJob:
 
             if self._timed_out or (self.timeout_seconds and (time.monotonic() - start_mono) > self.timeout_seconds):
                 self._timed_out = True
-                _terminate_worker_container(runner, self.container_id)
-                cleaned_up_container = True
-                clear_active_run_state(root, expected_run_id=job_id)
+                terminated = _terminate_worker_container(runner, self.container_id)
+                cleaned_up_container = terminated
+                if terminated:
+                    clear_active_run_state(root, expected_run_id=job_id)
+                else:
+                    active_state['status'] = 'unknown'
+                    active_state['error'] = f'Export timed out after {self.timeout_seconds:.1f}s and worker could not be stopped.'
+                    write_active_run_state(root, active_state)
                 raise TimeoutError(f'Export timed out after {self.timeout_seconds:.1f}s.')
 
             remaining_timeout = (
@@ -896,24 +1088,40 @@ class ConversionJob:
                 code = runner.wait(self.container_id)
 
             if self.cancel_requested:
-                _terminate_worker_container(runner, self.container_id)
-                cleaned_up_container = True
+                terminated = _terminate_worker_container(runner, self.container_id)
+                cleaned_up_container = terminated
+                if not terminated:
+                    self.status = 'unknown'
+                    self.error = f"Cancellation requested, but could not confirm worker '{self.container_id}' stopped."
+                    active_state['status'] = 'unknown'
+                    active_state['error'] = self.error
+                    write_active_run_state(root, active_state)
+                    return
                 clear_active_run_state(root, expected_run_id=job_id)
                 self.status = 'cancelled'
                 self.error = 'Export cancelled by user.'
                 return
 
             if self._timed_out:
-                _terminate_worker_container(runner, self.container_id)
-                cleaned_up_container = True
-                clear_active_run_state(root, expected_run_id=job_id)
+                terminated = _terminate_worker_container(runner, self.container_id)
+                cleaned_up_container = terminated
+                if terminated:
+                    clear_active_run_state(root, expected_run_id=job_id)
+                else:
+                    active_state['status'] = 'unknown'
+                    active_state['error'] = f'Export timed out after {self.timeout_seconds:.1f}s and worker could not be stopped.'
+                    write_active_run_state(root, active_state)
                 raise TimeoutError(f'Export timed out after {self.timeout_seconds:.1f}s.')
 
             finished = True
             clear_active_run_state(root, expected_run_id=job_id)
             if code:
                 raise RuntimeError(f'Export failed (exit code {code}). See the log below.')
-            require_fresh = isinstance(runner, DockerRunner) or bool(getattr(runner, 'require_artifacts', False))
+            require_fresh = (
+                isinstance(runner, DockerRunner)
+                or (getattr(runner, 'require_artifacts', None) is True)
+                or isinstance(adapter, VendorAdapter)
+            )
             base_out_raw = str((self.config.get('output') or {}).get('_base_directory') or 'output')
             self._staged_artifact_name, self._staged_artifact_paths = stage_run_artifacts(
                 self.vendor_slug,
@@ -921,8 +1129,8 @@ class ConversionJob:
                 self.config,
                 job_id,
                 base_out_dir_raw=base_out_raw,
-                min_mtime_ns=start_ns,
-                allow_preexisting_fallback=not require_fresh,
+                min_mtime_ns=start_ns if isinstance(runner, DockerRunner) else None,
+                allow_preexisting_fallback=not isinstance(runner, DockerRunner),
             )
             if require_fresh and not self._staged_artifact_paths:
                 raise RuntimeError(
@@ -931,19 +1139,39 @@ class ConversionJob:
             self.status = 'completed'
         except Exception as exc:
             if self.cancel_requested:
+                terminated = True
                 if self.container_id and not cleaned_up_container:
-                    _terminate_worker_container(runner, self.container_id)
-                    cleaned_up_container = True
-                clear_active_run_state(root, expected_run_id=job_id)
-                self.status = 'cancelled'
-                self.error = 'Export cancelled by user.'
+                    terminated = _terminate_worker_container(runner, self.container_id)
+                    cleaned_up_container = terminated
+                if terminated:
+                    clear_active_run_state(root, expected_run_id=job_id)
+                    self.status = 'cancelled'
+                    self.error = 'Export cancelled by user.'
+                else:
+                    self.status = 'unknown'
+                    self.error = f"Cancellation requested, but could not confirm worker '{self.container_id}' stopped."
+                    if root is not None:
+                        st = read_active_run_state(root) or {'run_id': job_id, 'vendor_slug': self.vendor_slug, 'container_id': self.container_id}
+                        st['status'] = 'unknown'
+                        st['error'] = self.error
+                        write_active_run_state(root, st)
             elif self._timed_out or isinstance(exc, TimeoutError):
+                terminated = True
                 if self.container_id and not cleaned_up_container:
-                    _terminate_worker_container(runner, self.container_id)
-                    cleaned_up_container = True
-                clear_active_run_state(root, expected_run_id=job_id)
-                self.status = 'failed'
-                self.error = f'Export timed out after {self.timeout_seconds:.1f}s.'
+                    terminated = _terminate_worker_container(runner, self.container_id)
+                    cleaned_up_container = terminated
+                if terminated:
+                    clear_active_run_state(root, expected_run_id=job_id)
+                    self.status = 'failed'
+                    self.error = f'Export timed out after {self.timeout_seconds:.1f}s.'
+                else:
+                    self.status = 'unknown'
+                    self.error = f"Export timed out after {self.timeout_seconds:.1f}s, and worker '{self.container_id}' could not be stopped."
+                    if root is not None:
+                        st = read_active_run_state(root) or {'run_id': job_id, 'vendor_slug': self.vendor_slug, 'container_id': self.container_id}
+                        st['status'] = 'unknown'
+                        st['error'] = self.error
+                        write_active_run_state(root, st)
             elif self.container_id is not None and not finished:
                 # Monitoring failed after container launch without confirmed container exit
                 if root is not None:

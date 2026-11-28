@@ -20,6 +20,7 @@ from app.core.converter import (
     ConversionJob,
     cancel_active_workspace_run,
     get_export_lock,
+    is_vendor_export_running,
     read_active_run_state,
 )
 from app.core.docker_runner import (
@@ -37,6 +38,7 @@ from app.core.history_db import (
 )
 from app.core.workspace_paths import is_approved_artifact_path
 from app.core.image_builder import (
+    DEFAULT_DX_COM_VERSION,
     ImageBuildJob,
     available_disk_gb,
     configure_qaihub_token,
@@ -543,7 +545,9 @@ def install_sdks_page():
                         whl_ver = extract_hailo_wheel_version(hailo_whl_state["name"])
                         target_tag = adapter.image_for_version(whl_ver)
                     elif slug == "deepx":
-                        buildargs["DX_COM_VERSION"] = os.environ.get("DX_COM_VERSION") or "2.1.0"
+                        buildargs["DX_COM_VERSION"] = (
+                            (os.environ.get("DX_COM_VERSION") or "").strip() or DEFAULT_DX_COM_VERSION
+                        )
 
                     install_btn.disable()
                     build_status.set_text(f"Installing {target_tag}…")
@@ -859,7 +863,14 @@ def vendor_config_page(slug: str):
             return None
 
         def _is_export_active() -> bool:
-            return (export_job is not None and export_job.status == "running") or get_export_lock(slug).locked()
+            if export_job is not None and export_job.status == "running":
+                return True
+            if _has_unreconciled_run():
+                return True
+            return is_vendor_export_running(slug)
+
+        def _is_upload_or_export_busy() -> bool:
+            return _is_export_active() or get_export_lock(slug).locked()
 
         def _has_unreconciled_run() -> bool:
             return read_active_run_state(adapter.cmon_dir) is not None
@@ -870,6 +881,12 @@ def vendor_config_page(slug: str):
                 export_button.set_enabled(False)
                 cancel_button.set_visibility(True)
                 export_status.set_text("Exporting…")
+                return
+            if get_export_lock(slug).locked():
+                export_button.props("color=negative")
+                export_button.set_enabled(False)
+                cancel_button.set_visibility(_has_unreconciled_run())
+                export_status.set_text("Preparing inputs…")
                 return
 
             cancel_button.set_visibility(_has_unreconciled_run())
@@ -1195,6 +1212,7 @@ def vendor_config_page(slug: str):
 
             terminal_export_message = None
             export_button.disable()
+            cancel_button.set_visibility(True)
             uploader.disable()
             model_pick_btn.disable()
             log_drawer.set_visibility(True)
@@ -1234,11 +1252,20 @@ def vendor_config_page(slug: str):
 
         async def cancel_export():
             nonlocal terminal_export_message
-            if export_job is not None and export_job.status in ("running", "unknown"):
-                await run.io_bound(export_job.cancel)
-            else:
-                await run.io_bound(cancel_active_workspace_run, adapter.cmon_dir)
-            terminal_export_message = "Export cancelled by user."
+            try:
+                if export_job is not None and export_job.status in ("running", "unknown"):
+                    ok = await run.io_bound(export_job.cancel)
+                    if not ok:
+                        terminal_export_message = export_job.error or "Cancellation failed; worker status is unknown."
+                    else:
+                        terminal_export_message = "Export cancelled by user."
+                else:
+                    await run.io_bound(
+                        lambda: cancel_active_workspace_run(adapter.cmon_dir, vendor_slug=slug)
+                    )
+                    terminal_export_message = "Export cancelled by user."
+            except Exception as exc:
+                terminal_export_message = f"Cancellation failed: {exc}"
             export_status.set_text(terminal_export_message)
             update_export_state(preserve_terminal_status=True)
 

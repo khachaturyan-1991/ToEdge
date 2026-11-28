@@ -431,8 +431,18 @@ def discover_artifacts(
             return False
 
     existing_primary = [p.resolve() for p in primary_candidates if _confined_valid(p)]
-    existing_companion = [p.resolve() for p in companion_candidates if _confined_valid(p)]
-    all_existing = existing_primary + existing_companion
+    adapter = get_vendor_adapter(vendor_slug)
+    require_all_primary = (
+        adapter.require_all_primary_artifacts()
+        if adapter is not None and hasattr(adapter, "require_all_primary_artifacts")
+        else (vendor_slug == "qualcomm")
+    )
+    if not existing_primary or (require_all_primary and len(existing_primary) < len(primary_candidates)):
+        existing_primary = []
+        all_existing: list[Path] = []
+    else:
+        existing_companion = [p.resolve() for p in companion_candidates if _confined_valid(p)]
+        all_existing = existing_primary + existing_companion
     artifact_name = _format_artifact_display_name(vendor_slug, out_name, existing_primary)
     return artifact_name, [str(p) for p in all_existing]
 
