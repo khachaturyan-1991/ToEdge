@@ -178,6 +178,16 @@ class HailoAdapter(VendorAdapter):
                 "section": "Parser",
                 "icon": "account_tree",
             },
+            {
+                "key": "compile.compiler_optimization_level",
+                "label": "Compiler Optimization Level",
+                "type": "select",
+                "options": ["0", "1", "2", "max"],
+                "default": "max",
+                "help": "Compiler search effort (0=first feasible, 1=default, 2/max=exhaustive search for max FPS).",
+                "section": "Compile",
+                "icon": "speed",
+            },
             *self.output_fields(
                 "Directory where compiled artifacts (.har, .hef, logs) are written."
             ),

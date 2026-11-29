@@ -1692,6 +1692,45 @@ class ExportTests(unittest.TestCase):
                 disable_onnx_simplifier=True,
             )
 
+    def test_hailo_compiler_optimization_level_field_and_zero_level_support(self):
+        from app.vendors.hailo import HailoAdapter
+        from vendor_containers.hailo.cmon.app import converter as hailo_conv
+
+        adapter = HailoAdapter()
+        compile_field = next(
+            (f for f in adapter.config_fields if f["key"] == "compile.compiler_optimization_level"),
+            None,
+        )
+        self.assertIsNotNone(compile_field)
+        self.assertEqual(compile_field["type"], "select")
+        self.assertEqual(compile_field["options"], ["0", "1", "2", "max"])
+        self.assertEqual(compile_field["default"], "max")
+        self.assertEqual(compile_field["section"], "Compile")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            har_file = root / "model.optimized.har"
+            har_file.write_bytes(b"har")
+            hef_file = root / "output" / "model.hef"
+            cfg = {
+                "project": {"workdir": str(root)},
+                "compile": {"compiler_optimization_level": 0},
+                "output": {"directory": str(root / "output"), "name": "model"},
+            }
+            fake_runner = Mock()
+            fake_runner.compile.return_value = b"hef"
+            with (
+                patch.object(hailo_conv.Converter, "_configure_sdk_path"),
+                patch.object(hailo_conv.Converter, "profile_har", return_value=(None, None)),
+                patch.object(hailo_conv, "ClientRunner", return_value=fake_runner),
+            ):
+                conv = hailo_conv.Converter(cfg)
+                conv.compile_har(input_har_path=har_file, output_hef_path=hef_file)
+
+            fake_runner.load_model_script.assert_called_once_with(
+                "performance_param(compiler_optimization_level=0)\n"
+            )
+
 
 if __name__ == '__main__':
     unittest.main()

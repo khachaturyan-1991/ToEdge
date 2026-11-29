@@ -494,14 +494,15 @@ class Converter:
         runner = ClientRunner(har=str(input_har_path))
 
         compile_cfg = self.cfg.get("compile", {}) or {}
+        level = compile_cfg.get("compiler_optimization_level")
 
         if compile_cfg.get("model_script"):
             runner.load_model_script(self._read_script(self._resolve(compile_cfg["model_script"])))
 
-        elif compile_cfg.get("compiler_optimization_level"):
+        elif level is not None and str(level).strip() != "":
             runner.load_model_script(
                 "performance_param("
-                f"compiler_optimization_level={compile_cfg['compiler_optimization_level']}"
+                f"compiler_optimization_level={str(level).strip()}"
                 ")\n"
             )
 
