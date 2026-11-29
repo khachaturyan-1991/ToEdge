@@ -12,14 +12,15 @@ Currently implemented NPU export backends:
 
 ## Capabilities
 
-- **Vendor Landing Page (`/`)**: Displays live Docker image readiness badges (`● Ready` or `▲ Not installed`) in the top-right corner of each vendor card (**Qualcomm**, **Qualcomm AI Hub**, **Hailo**, **NXP**). Clicking an unbuilt vendor card routes directly to `/install`.
+- **Vendor Landing Page (`/`)**: Displays live Docker image readiness badges (`● Ready` or `▲ Not installed`) in the top-right corner of each vendor card (**Qualcomm**, **Qualcomm AI Hub**, **Hailo**, **NXP**, **DEEPX**), with full keyboard navigation (`Tab`, `Enter`, `Space`). Clicking an unbuilt vendor card routes directly to `/install`.
 - **In-App SDK Container Installer (`/install`)**:
-  - Displays available host disk space and per-vendor build cards with live streaming build logs.
-  - **Qualcomm**: Accepts an in-browser QAIRT `.zip` upload (`vendor_containers/qualcomm/`) and builds `qairt-local:<version>` derived from the archive filename.
+  - Displays available host disk space and per-vendor build cards with live autoscrolling build logs.
+  - **Qualcomm**: Accepts an in-browser QAIRT `.zip` upload (`vendor_containers/qualcomm/`) and builds `qairt-local:<version>` derived from the archive filename when you click **Install**.
   - **Qualcomm AI Hub**: Builds `qaihub-local:1.0` (`qai-hub`) and configures your masked **AI Hub API Token** inside the persistent `~/.qai_hub` Docker volume (`qaihub_config`) without writing raw tokens to `.env` or `config.yaml`.
-  - **Hailo**: Accepts an in-browser `.whl` upload (`hailo_dataflow_compiler-*.whl` saved into `vendor_containers/hailo/`) and builds `hailo-local:<version>`.
+  - **Hailo**: Accepts an in-browser `.whl` upload (`hailo_dataflow_compiler-*.whl` saved into `vendor_containers/hailo/`) and builds `hailo-local:<version>` when you click **Install**.
   - **NXP**: One-click build for `nxp-local:1.0` (`onnx2tf` + TensorFlow / LiteRT).
   - **DEEPX**: One-click build for `deepx-local:1.0` (`dx-com` / `dxcom`).
+  - **ONNX Utilities**: Optional helper container (`onnx-local:1.0`) providing isolated ONNX graph profiling and `onnxsim` model simplification (with automatic in-process fallback when not installed).
   - **Remove SDKs**: One-click removal of installed vendor Docker images (single version or all versions) to reclaim disk space.
 
 ## Security, Trust Model & Cloud Behavior
@@ -45,7 +46,7 @@ Currently implemented NPU export backends:
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Qualcomm QAIRT** (`qualcomm`) | `qairt-local:2.45` (QAIRT `2.45.0.260326`) | Single static `float32` / `float16` tensor; image folder upload requires 4D batch-1 RGB (`[1,3,H,W]` or `[1,H,W,3]`) | `weights_bitwidth` (`4, 8, 16`), `act_bitwidth` (`8, 16`), `float_bitwidth` (`16, 32`) | `<name>.cpp` + `<name>.bin` (QNN C++ graph & weights; not a compiled SoC context binary) | Orchestration, layout alignment, and `2raw.py` tested in CI; full `qnn-onnx-converter` requires user-supplied `QAIRT_ZIP` |
 | **Qualcomm AI Hub** (`qaihub`) | `qaihub-local:1.0` (`qai-hub==0.28.0`) | Single static `float32` / `float16` tensor | `target.device`, `target.os`, `target.chipset`, `target.runtime` (`qnn_dlc`, `precompiled_qnn_onnx`, `tflite`, `onnx`) | `<name>.dlc`, `<name>.onnx`, or `<name>.tflite` + `qaihub_jobs.json` + cloud profile latency/FPS | Orchestration and response parsing tested in CI; live compilation requires `QAI_HUB_API_TOKEN` and network access |
-| **Hailo DFC** (`hailo`) | `hailo-local:5.3` (Hailo DFC `5.3.0`; `3.x` for Hailo-8) | Single static 4D batch-1 RGB tensor (`[1,3,H,W]` or `[1,H,W,3]`, `float32`/`float16`) | `hardware.hw_arch` (`hailo10h`/`15h`/`15l` on 5.x; `hailo8`/`8l`/`8r` on 3.x), `.alls` script, `optimization_level` (`0–4`), `compression_level` (`0–5`) | `<name>.hef`, `<name>.parsed.har`, `<name>.optimized.har` + DFC HAR profile latency/FPS | UI, `.alls` flavor parsing, and HAR metric extraction tested in CI; full compilation requires user-supplied `HAILO_WHL` |
+| **Hailo DFC** (`hailo`) | `hailo-local:5.3` / `5.5.0` (Hailo DFC `5.3.0` / `5.5.0`; `3.x` for Hailo-8) | Single static 4D batch-1 RGB tensor (`[1,3,H,W]` or `[1,H,W,3]`, `float32`/`float16`) | `hardware.hw_arch` (`hailo10h`/`15h`/`15l` on 5.x; `hailo8`/`8l`/`8r` on 3.x), `.alls` script, `optimization_level` (`0–4`), `compression_level` (`0–5`) | `<name>.hef`, `<name>.parsed.har`, `<name>.optimized.har` + DFC HAR profile latency/FPS | UI, `.alls` flavor parsing, and HAR metric extraction tested in CI; full compilation requires user-supplied `HAILO_WHL` |
 | **NXP eIQ / LiteRT** (`nxp`) | `nxp-local:1.0` (`onnx2tf==1.26.3`, `tensorflow==2.18.0`) | Single static 4D batch-1 RGB tensor (`[1,3,H,W]` or `[1,H,W,3]`, `float32`/`float16`) | `W8/A8` (full INT8 with letterboxed representative dataset) or `W16/A16` (FP16) | `<name>.tflite` (generic TFLite; board-specific Neutron/Vela delegation unverified) | Dataloader, precision validation, and artifact isolation tested in CI; full `onnx2tf` conversion requires `nxp-local:1.0` image |
 | **DEEPX DX-COM** (`deepx`) | `deepx-local:1.0` (`dx-com==2.4.0`) | Single static 4D batch-1 RGB tensor (`[1,3,H,W]` or `[1,H,W,3]`, `float32`/`float16`) | `target.npu` (`DX-M1`), `calibration.method` (`ema`, `minmax`), `calibration.num_samples` (`INT8`) | `<name>.dxnn` + `dx_config.json` | Config generation, stale-output guard, and input preparation tested in CI; full compilation requires `deepx-local:1.0` image |
 - **Hailo Model Script Viewer & Discrete Optimization/Compression Sliders**:
@@ -68,7 +69,7 @@ Multiple inputs are supported for inspection and configuration storage. **Multi-
 - Host resources: at least **8 GB RAM** (16 GB+ recommended for Hailo DFC and NXP TensorFlow/onnx2tf builds/conversions) and **15–30 GB free disk space** per heavy vendor SDK image (`qualcomm`, `hailo`, `nxp`).
 - Internet access for initial UI/Python package builds and `qaihub` cloud jobs.
 - **Qualcomm QAIRT Archive (Private / Not Committed)**: Building `qairt-local:<version>` requires a local QAIRT SDK `.zip` (default `v2.45.0.260326.zip` via `QAIRT_ZIP` in `.env`), uploaded on `/install` or placed in `vendor_containers/qualcomm/` (excluded from Git via `.gitignore`).
-- **Hailo SDK Wheel (Private / Not Committed)**: Building the Hailo container requires `hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl` (or another version via `HAILO_WHL`), uploaded on `/install` or placed in `vendor_containers/hailo/` (excluded from Git via `.gitignore`).
+- **Hailo SDK Wheel (Private / Not Committed)**: Building the Hailo container requires `hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl` or `hailo_dataflow_compiler-5.5.0-py3-none-linux_x86_64.whl` (or another version via `HAILO_WHL`), uploaded on `/install` or placed in `vendor_containers/hailo/` (excluded from Git via `.gitignore`).
 
 ## Quick start
 
@@ -114,17 +115,17 @@ To test the workflow end-to-end in the UI:
 
 ## Upload and export a model
 
-1. On the landing page (`/`), select **Qualcomm**, **Qualcomm AI Hub**, **Hailo**, or **NXP**.
-2. Click **Choose ONNX model** and select a self-contained `.onnx` file. The application saves it under `vendor_containers/<vendor>/cmon/models/<uuid>/` and displays the inspected `Input name`, `Shape`, and `Data type`.
-3. Click **Choose calibration folder** and select a directory containing `.png`, `.jpg`, or `.jpeg` calibration images.
+1. On the landing page (`/`), select **Qualcomm**, **Qualcomm AI Hub**, **Hailo**, **NXP**, or **DEEPX**.
+2. Click **Choose ONNX model** and select a self-contained `.onnx` file. The application saves it under `vendor_containers/<vendor>/cmon/models/<uuid>/` and displays the inspected `Input name`, `Shape`, `Data type`, and ONNX graph profile (parameter count, node breakdown, opset version, and optional `.simplified.onnx` copy).
+3. *(For local quantized backends: Qualcomm, Hailo, NXP, DEEPX)* Click **Choose calibration folder** and select a directory containing `.png`, `.jpg`, or `.jpeg` calibration images.
 4. *(Hailo only)* Click **Choose model script (.alls)** to upload your `.alls` script, expand **View model script** to review it, and adjust the **Optimization Level** (`0–4`) and **Compression Level** (`0–5`) sliders as needed.
 5. Configure quantization precision / target hardware and output directory/name (all changes autosave immediately).
-6. Click **Export** in the sticky bottom bar and click **Export log** to inspect live container output.
-7. Open **History** (`/history`) from the top-right header to review past conversions, download compiled model artifacts to any local directory, or clean up old runs.
+6. Click **Export** in the sticky bottom bar (the autoscrolling **Export log** drawer opens automatically and **Cancel** is available while running).
+7. Open **History** (`/history`) from the top-right header to review past conversions, inspect estimated vs. measured performance metrics, download compiled model artifacts to any local directory, or clean up old runs.
 
 ### Paths and output files
 
-Each vendor's shared data directory maps as follows (`<vendor>` is `qualcomm`, `hailo`, or `nxp`):
+Each vendor's shared data directory maps as follows (`<vendor>` is `qualcomm`, `qaihub`, `hailo`, `nxp`, or `deepx`):
 
 | Host directory | Export-container directory |
 | --- | --- |
@@ -133,32 +134,46 @@ Each vendor's shared data directory maps as follows (`<vendor>` is `qualcomm`, `
 | `vendor_containers/<vendor>/cmon/calibration/` | `/workspace/cmon/calibration/` |
 | `vendor_containers/<vendor>/cmon/output/` | `/workspace/cmon/output/` |
 
-With **Output Directory** set to `output/` and **Output Name** set to `my_model`:
+With **Output Directory** set to `output/` and **Output Name** set to `my_model`, each run isolates its artifacts under `output/runs/<run_id>/` (with an `artifact_manifest.json` and `.jobs/<run_id>/run_manifest.json`) and syncs a latest convenience copy into `output/`:
 
-- **Qualcomm** writes:
+- **Qualcomm (`qualcomm`)** writes:
   ```text
   vendor_containers/qualcomm/cmon/output/
   ├── my_model.cpp
   ├── my_model.bin
-  ├── input_list.txt
-  ├── calibration_raw/
-  └── .jobs/<uuid>/config.yaml
+  ├── runs/<run_id>/{my_model.cpp, my_model.bin, artifact_manifest.json}
+  └── .jobs/<run_id>/{config.yaml, run_manifest.json}
   ```
-- **Hailo** writes:
+- **Qualcomm AI Hub (`qaihub`)** writes:
+  ```text
+  vendor_containers/qaihub/cmon/output/
+  ├── my_model.dlc                    # (or .onnx / .tflite depending on target.runtime)
+  ├── runs/<run_id>/{my_model.dlc, qaihub_jobs.json, artifact_manifest.json}
+  └── .jobs/<run_id>/{config.yaml, run_manifest.json}
+  ```
+- **Hailo (`hailo`)** writes:
   ```text
   vendor_containers/hailo/cmon/output/
+  ├── my_model.hef
   ├── my_model.parsed.har
   ├── my_model.optimized.har
-  ├── my_model.hef
-  ├── hailo_sdk.*.log
-  └── .jobs/<uuid>/config.yaml
+  ├── runs/<run_id>/{my_model.hef, my_model.parsed.har, my_model.optimized.har, artifact_manifest.json}
+  └── .jobs/<run_id>/{config.yaml, run_manifest.json}
   ```
-- **NXP** writes:
+- **NXP (`nxp`)** writes:
   ```text
   vendor_containers/nxp/cmon/output/
   ├── my_model.tflite
-  ├── saved_model/
-  └── .jobs/<uuid>/config.yaml
+  ├── runs/<run_id>/{my_model.tflite, artifact_manifest.json}
+  └── .jobs/<run_id>/{config.yaml, run_manifest.json}
+  ```
+- **DEEPX (`deepx`)** writes:
+  ```text
+  vendor_containers/deepx/cmon/output/
+  ├── my_model.dxnn
+  ├── dx_config.json
+  ├── runs/<run_id>/{my_model.dxnn, dx_config.json, artifact_manifest.json}
+  └── .jobs/<run_id>/{config.yaml, run_manifest.json}
   ```
 
 ## Configuration
@@ -181,16 +196,18 @@ app/
 │   ├── tokens.css                  # Design tokens (Modern Dark Tactile system)
 │   └── style.css                   # Component stylesheet
 ├── core/
-│   ├── calibration_pipeline.py     # Unified letterbox image-to-.npy calibration pipeline
-│   ├── config.py                   # YAML config loader/saver and nested key helpers
-│   ├── converter.py                # ConversionJob worker container lifecycle
-│   ├── docker_runner.py            # Docker socket runner and host bind-mount translation
-│   ├── history_db.py               # SQLite conversion history store (jobs/history.db)
+│   ├── calibration_pipeline.py     # Unified letterbox image-to-.npy calibration pipeline with spec caching
+│   ├── config.py                   # YAML config schema validation, atomic writes, and session conflict merge
+│   ├── converter.py                # ConversionJob worker container lifecycle, deadlines, and restart recovery
+│   ├── docker_runner.py            # Docker socket runner, image reference parsing, and ownership repair
+│   ├── history_db.py               # SQLite conversion history store (jobs/history.db) and per-run artifact staging
 │   ├── image_builder.py            # Non-blocking Docker image builder for /install
 │   ├── model_inputs.py             # ONNX runtime input tensor inspection and validation
 │   ├── onnx_profiler.py            # Containerized ONNX profiler & onnxsim runner
+│   ├── upload_limits.py            # Configurable upload size/count bounds, disk checks, and archive validation
 │   └── workspace_paths.py          # Canonical /workspace/cmon <-> host cmon path resolution
 └── vendors/
+    ├── __init__.py                 # Vendor adapter registry and UI catalog builder
     ├── base.py                     # VendorAdapter abstract base class and shared field builders
     ├── qualcomm.py                 # QualcommAdapter (QAIRT / QNN)
     ├── qaihub.py                   # QaiHubAdapter (Qualcomm AI Hub cloud compile & profile)
@@ -198,6 +215,12 @@ app/
     ├── nxp.py                      # NxpAdapter (NXP eIQ / LiteRT)
     └── deepx.py                    # DeepxAdapter (DEEPX DX-COM / DXNN)
 config_templates/                   # Default YAML templates (qualcomm.yaml, qaihub.yaml, hailo.yaml, nxp.yaml, deepx.yaml)
+scripts/
+├── generate_reference_example.py   # Synthetic 4D RGB ONNX model and calibration dataset generator
+├── publication_audit.py            # Pre-publication working tree and Git history hygiene scanner
+├── security_audit.py               # Dockerfile pip floor, dependency pin, and PyPI advisory auditor
+└── setup.sh                        # Per-vendor SDK preflight and directory setup helper
+tests/                              # Unit test suite (hardware and proprietary SDK independent)
 vendor_containers/
 ├── qualcomm/                       # QAIRT Dockerfile, entrypoint, and cmon/app/convert.py
 ├── qaihub/                         # Qualcomm AI Hub Dockerfile, persistent ~/.qai_hub volume, and cmon/app/convert.py
@@ -205,15 +228,15 @@ vendor_containers/
 ├── nxp/                            # NXP onnx2tf/LiteRT Dockerfile and cmon/app/convert.py
 ├── deepx/                          # DEEPX dx-com Dockerfile and cmon/app/convert.py
 └── onnx/                           # ONNX profiler & onnxsim Dockerfile and cmon/app/profiler.py
-DESIGN.md                           # Modern Dark Tactile design system specification
-ARCHITECTURE.md                     # Historical two-vendor unification proposal
-description.md                      # Historical Phase 1-4 architecture concept
+CHANGELOG.md                        # Release version history
+CONTRIBUTING.md                     # Contributor workflow, safe issue reporting, and release checklist
+SECURITY.md                         # Security policy, trust boundaries, and vulnerability reporting
 SECURITY_AUDIT.md                   # Build-tooling floors, CVE dispositions, and image scan procedure
 THIRD_PARTY_NOTICES.md              # Third-party dependency inventory and vendor SDK redistribution boundaries
+VERSION                             # Current Semantic Version identifier
 Makefile                            # Helper targets (setup, up, down, build-*, test, audit-deps, reference-example)
 setup.sh                            # Workspace directory and config initializer
 startapp.sh                         # One-command setup and UI-only startup script
-zip.sh                              # Repository archiver respecting .gitignore and F16 exclusion boundaries
 ```
 
 ## Development and operation
