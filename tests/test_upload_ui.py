@@ -18,6 +18,10 @@ from app.vendors.qualcomm import QualcommAdapter
 from app.core.config import save_config, load_config
 
 
+async def _flush_nicegui_tasks() -> None:
+    await asyncio.sleep(0.05)
+
+
 def make_png_bytes(width: int = 4, height: int = 4) -> bytes:
     def chunk(tag: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
@@ -58,8 +62,8 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                     multi_handlers.append(kwargs['on_multi_upload'])
                 return real_upload(**kwargs)
 
-            async def direct_io(fn, *args):
-                return fn(*args)
+            async def direct_io(fn, *args, **kwargs):
+                return fn(*args, **kwargs)
 
             info = dict(pages.VENDORS['qualcomm'], adapter=Adapter())
             with patch.object(core, 'loop', asyncio.get_running_loop()), \
@@ -140,6 +144,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse((stale_dir / 'images' / 'corrupt.png').exists())
                 cfg = load_config(str(root / 'config.yaml'))
                 self.assertEqual(cfg['calibration']['directory'], 'calibration/')
+                await _flush_nicegui_tasks()
                 container.delete()
 
         # Verify Hailo UI workflow: ONNX upload -> calibration data.npy compression with model shape -> .alls upload -> Export enabled
@@ -223,6 +228,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(hcfg['optimize']['flavor']['optimization_level'], 3)
                 self.assertEqual(hcfg['optimize']['flavor']['compression_level'], 4)
                 self.assertTrue(hexport.enabled)
+                await _flush_nicegui_tasks()
                 hcontainer.delete()
 
                 # Verify /install renders qaihub card, masked password=True token input, and per-card callback isolation (F04)
@@ -322,6 +328,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                             )
                         )
                         self.assertTrue(h_install_btn.enabled)
+                        await _flush_nicegui_tasks()
                         icontainer.delete()
 
                 # Verify F10: preflight checks (missing calibration, missing SDK image, active export lock)
@@ -407,7 +414,11 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                             if ev.type == 'click'
                         ]
                         self.assertTrue(export_click_listeners)
-                        await export_click_listeners[0](SimpleNamespace())
+                        click_res = export_click_listeners[0](SimpleNamespace())
+                        if asyncio.iscoroutine(click_res) or asyncio.isfuture(click_res):
+                            await click_res
+                        else:
+                            await asyncio.sleep(0.05)
                         all_texts = [
                             e.text for e in f10_client3.elements.values()
                             if isinstance(e, ui.label)
@@ -416,6 +427,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                             any('Export completed' in t and '5.25 ms' in t and '190.5 FPS' in t for t in all_texts),
                             f"Terminal export status was overwritten: {all_texts}",
                         )
+                        await _flush_nicegui_tasks()
                         f10_container3.delete()
 
 

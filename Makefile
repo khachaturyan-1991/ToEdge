@@ -39,6 +39,10 @@ test: setup
 		-v "$(PWD)/tests:/workspace/tests:ro" \
 		-v "$(PWD)/scripts:/workspace/scripts:ro" \
 		-v "$(PWD)/Makefile:/workspace/Makefile:ro" \
+		-v "$(PWD)/compose.yaml:/workspace/compose.yaml:ro" \
+		-v "$(PWD)/Dockerfile.ui:/workspace/Dockerfile.ui:ro" \
+		-v "$(PWD)/.gitignore:/workspace/.gitignore:ro" \
+		-v "$(PWD)/LICENSE:/workspace/LICENSE:ro" \
 		-v "$(PWD)/README.md:/workspace/README.md:ro" \
 		-v "$(PWD)/VERSION:/workspace/VERSION:ro" \
 		-v "$(PWD)/.env.example:/workspace/.env.example:ro" \

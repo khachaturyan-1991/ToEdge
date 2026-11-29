@@ -534,6 +534,9 @@ class ExportTests(unittest.TestCase):
             job_lost_2.start(adapter, lambda: exited_job_runner)
             self.assertIsNotNone(read_active_run_state(root))
 
+            (root / 'output').mkdir(parents=True, exist_ok=True)
+            (root / 'output' / 'model.cpp').write_bytes(b'CPP_RECOVERED')
+            (root / 'output' / 'model.bin').write_bytes(b'BIN_RECOVERED')
             reconcile_runner = Mock()
             reconcile_runner.container_status.return_value = ('exited', 0)
             rec_state = reconcile_workspace_active_run(root, runner=reconcile_runner)

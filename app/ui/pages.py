@@ -818,7 +818,13 @@ def vendor_config_page(slug: str):
         export_job = None
         terminal_export_message: str | None = None
         initial_model_path = str(config.get("model", {}).get("path", "") or "").strip()
-        model_error: str | None = "Inspecting model inputs…" if initial_model_path else None
+        initial_inputs = (config.get("model", {}) or {}).get("inputs") or []
+        if not initial_model_path:
+            model_error: str | None = None
+        elif initial_inputs:
+            model_error = adapter.input_error(initial_inputs)
+        else:
+            model_error = "Inspecting model inputs…"
         model_profile: dict | None = None
         model_revision = 0
 

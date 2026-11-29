@@ -1012,16 +1012,25 @@ class ConversionJob:
                 working_dir='/workspace/cmon',
                 name=container_name,
             )
-            if isinstance(runner, DockerRunner) or getattr(runner, 'supports_labels', False):
+            if isinstance(runner, DockerRunner) or (getattr(runner, 'supports_labels', None) is True):
                 run_kwargs['labels'] = labels
 
             self.container_id = runner.run_container(target_image, **run_kwargs)
+
+            raw_vendor_title = getattr(adapter, 'card_title', None)
+            if not isinstance(raw_vendor_title, str) or not raw_vendor_title.strip():
+                raw_vendor_title = getattr(adapter, 'name', None)
+            vendor_display_name = (
+                raw_vendor_title
+                if isinstance(raw_vendor_title, str) and raw_vendor_title.strip()
+                else self.vendor_slug.capitalize()
+            )
 
             # Persist active run state BEFORE monitoring starts so crashes/restarts can recover ownership
             active_state = {
                 'run_id': job_id,
                 'vendor_slug': self.vendor_slug,
-                'vendor_name': getattr(adapter, 'card_title', None) or getattr(adapter, 'name', None) or self.vendor_slug.capitalize(),
+                'vendor_name': vendor_display_name,
                 'container_id': self.container_id,
                 'container_name': container_name,
                 'workspace_root': str(root.resolve()),
