@@ -34,7 +34,7 @@ When filing an issue or submitting pull requests:
 
 ## Maintainer Release Checklist
 
-Before tagging a new release (`vMAJOR.MINOR.PATCH`) or creating a source bundle (`bash zip.sh`):
+Before tagging a new release (`vMAJOR.MINOR.PATCH`) or creating a source bundle:
 
 1. **Version Bump**:
    - Update [`VERSION`](VERSION) and [`CHANGELOG.md`](CHANGELOG.md) with the target Semantic Version (e.g. `0.1.0`).
@@ -45,4 +45,4 @@ Before tagging a new release (`vMAJOR.MINOR.PATCH`) or creating a source bundle 
 4. **Unit & Reference Tests**:
    - Run `make test` and verify all unit tests pass.
 5. **Clean Source Archive Verification**:
-   - Run `bash zip.sh` and inspect the archive listing to ensure third-party SDK archives, active `vendor_containers/*/cmon/config.yaml`, `models/`, `calibration/`, `output/`, and `jobs/` are excluded.
+   - Run `git archive --format=zip --output=ToEdge-release.zip HEAD` and inspect the archive listing to ensure third-party SDK archives, active `vendor_containers/*/cmon/config.yaml`, `models/`, `calibration/`, `output/`, and `jobs/` are excluded.
