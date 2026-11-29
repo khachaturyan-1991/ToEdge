@@ -1206,6 +1206,30 @@ def vendor_config_page(slug: str):
                 )
             model_details()
 
+        async def _on_simplify_toggle(_e):
+            nonlocal model_profile
+            revision = model_revision
+            value = str(config.get("model", {}).get("path", "") or "").strip()
+            if not value or _is_export_active():
+                return
+            if not bool(simplify_cb.value):
+                if isinstance(model_profile, dict) and model_profile.get("simplified_rel_path"):
+                    model_profile = dict(model_profile)
+                    model_profile["simplified_rel_path"] = None
+                    model_details.refresh()
+                return
+            if value.endswith(".simplified.onnx"):
+                return
+            try:
+                prof_result = await run.io_bound(run_onnx_profiler, adapter.cmon_dir, value, True)
+                if revision == model_revision:
+                    model_profile = prof_result if prof_result.get("ok") else None
+                    model_details.refresh()
+            except Exception:
+                pass
+
+        simplify_cb.on("update:model-value", _on_simplify_toggle)
+
         async def inspect_current_model():
             nonlocal model_error, model_profile
             revision = model_revision

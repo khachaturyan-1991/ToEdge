@@ -1657,6 +1657,41 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(widget.set_value.call_count, 1)
             self.assertEqual(mock_js.call_count, 1)
 
+    def test_hailo_onnx2har_disables_internal_onnx_simplifier_by_default(self):
+        from vendor_containers.hailo.cmon.app import converter as hailo_conv
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            onnx_file = root / "yolov8m_pose.onnx"
+            onnx_file.write_bytes(b"dummy")
+            out_har = root / "output" / "yolov8m_pose.parsed.har"
+
+            cfg = {
+                "project": {"workdir": str(root)},
+                "hardware": {"hw_arch": "hailo10h"},
+                "model": {
+                    "path": str(onnx_file),
+                    "inputs": [{"name": "images", "shape": [1, 3, 640, 640]}],
+                },
+                "output": {"directory": str(root / "output"), "name": "yolov8m_pose"},
+            }
+            fake_runner = Mock()
+            with (
+                patch.object(hailo_conv.Converter, "_configure_sdk_path"),
+                patch.object(hailo_conv, "ClientRunner", return_value=fake_runner),
+            ):
+                conv = hailo_conv.Converter(cfg)
+                conv.onnx2har(onnx_path=onnx_file, output_har_path=out_har)
+
+            fake_runner.translate_onnx_model.assert_called_once_with(
+                str(onnx_file),
+                "yolov8m_pose",
+                start_node_names=["images"],
+                end_node_names=None,
+                net_input_shapes={"images": [1, 3, 640, 640]},
+                disable_onnx_simplifier=True,
+            )
+
 
 if __name__ == '__main__':
     unittest.main()

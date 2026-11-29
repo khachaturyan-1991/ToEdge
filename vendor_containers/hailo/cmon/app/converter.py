@@ -369,6 +369,7 @@ class Converter:
             or parser_cfg.get("net_name")
             or "model"
         )
+        disable_onnx_simplifier = bool(parser_cfg.get("disable_onnx_simplifier", True))
 
         runner.translate_onnx_model(
             str(onnx_path),
@@ -376,6 +377,7 @@ class Converter:
             start_node_names=start_nodes,
             end_node_names=end_nodes,
             net_input_shapes=net_input_shapes,
+            disable_onnx_simplifier=disable_onnx_simplifier,
         )
 
         runner.save_har(str(output_har_path))
