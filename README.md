@@ -4,6 +4,45 @@
 
 Upload a model, prepare calibration data, and configure target hardware from one unified browser interface without manually installing conflicting vendor toolchains. Every conversion is tracked in a built-in history with performance metrics, making it easy to compare targets and download ready-to-run artifacts.
 
+```mermaid
+flowchart LR
+    subgraph IN["Inputs"]
+        ONNX["ONNX Model (.onnx)"]
+        CAL["Calibration Images"]
+        CFG["Target Config / .alls"]
+    end
+
+    subgraph TE["ToEdge Workbench (Web UI)"]
+        UI["Inspect · Configure · Install SDKs"]
+        HIST["History · Metrics · Downloads"]
+    end
+
+    subgraph WK["Isolated Docker Workers"]
+        Q["Qualcomm QAIRT"]
+        QH["Qualcomm AI Hub (Cloud)"]
+        H["Hailo DFC"]
+        N["NXP eIQ / LiteRT"]
+        D["DEEPX DX-COM"]
+    end
+
+    subgraph OUT["Target Artifacts"]
+        OQ[".cpp + .bin"]
+        OQH[".dlc / .onnx / .tflite"]
+        OH[".hef + .har"]
+        ON[".tflite"]
+        OD[".dxnn"]
+    end
+
+    ONNX & CAL & CFG --> UI
+    UI --> Q & QH & H & N & D
+    Q --> OQ
+    QH --> OQH
+    H --> OH
+    N --> ON
+    D --> OD
+    OQ & OQH & OH & ON & OD --> HIST
+```
+
 Currently implemented NPU export backends:
 
 - **Qualcomm QAIRT / QNN** (`qairt-local:<version>`) — converts and quantizes an ONNX model into **QNN `.cpp` model source and `.bin` weight files** via `qnn-onnx-converter` (note: downstream `qnn-model-lib-generator` / `qnn-context-binary-generator` compilation to a target SoC context binary is not invoked by the worker).
