@@ -6,11 +6,20 @@ Upload a model, prepare calibration data, and configure target hardware from one
 
 ```mermaid
 flowchart LR
-    A["<b>Input</b><br/>ONNX Model<br/>+ Calibration"]
-    B["<b>ToEdge</b><br/>Configure & Optimize<br/><i>Qualcomm · Hailo · NXP · DEEPX</i>"]
-    C["<b>Edge Artifacts</b><br/>.hef · .tflite · .dxnn<br/>.dlc · .cpp/.bin"]
+    A("<b>Input</b><br/>ONNX Model<br/>+ Calibration")
+    B("<b>⚡ ToEdge</b><br/>Configure · Quantize · Compile<br/><i>Qualcomm · Hailo · NXP · DEEPX</i>")
+    C("<b>Edge Artifacts</b><br/>.hef · .tflite · .dxnn<br/>.dlc · .cpp/.bin")
 
-    A --> B --> C
+    A ==> B ==> C
+
+    classDef input fill:#1e293b,stroke:#64748b,stroke-width:2px,color:#f8fafc;
+    classDef core fill:#3b5ae0,stroke:#8da4ff,stroke-width:2px,color:#ffffff;
+    classDef output fill:#065f46,stroke:#34d399,stroke-width:2px,color:#ecfdf5;
+
+    class A input;
+    class B core;
+    class C output;
+    linkStyle default stroke:#6b8aff,stroke-width:2px;
 ```
 
 Currently implemented NPU export backends:
