@@ -1632,6 +1632,31 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(v_hist['status'], 'failed')
             self.assertEqual(v_hist['artifact_paths'], [])
 
+    def test_log_textarea_autoscroll_on_new_content(self):
+        from app.ui import pages
+
+        widget = Mock()
+        widget.id = 42
+        widget.value = ""
+
+        def _set_val(v):
+            widget.value = v
+
+        widget.set_value.side_effect = _set_val
+
+        with patch.object(pages.ui, "run_javascript") as mock_js:
+            pages._autoscroll_log_textarea(widget, "Step 1/4: Pulling base image...\n")
+            widget.set_value.assert_called_once_with("Step 1/4: Pulling base image...\n")
+            mock_js.assert_called_once()
+            js_code = mock_js.call_args.args[0]
+            self.assertIn("ta.scrollTop = ta.scrollHeight", js_code)
+            self.assertIn("42", js_code)
+
+            # Calling again with identical text does not re-trigger set_value or scroll JS
+            pages._autoscroll_log_textarea(widget, "Step 1/4: Pulling base image...\n")
+            self.assertEqual(widget.set_value.call_count, 1)
+            self.assertEqual(mock_js.call_count, 1)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -78,6 +78,26 @@ from app.vendors.qaihub import QAIHUB_TOKEN_VOLUME
 VENDORS: dict[str, dict] = build_vendor_registry()
 
 
+def _autoscroll_log_textarea(widget: ui.textarea, text: str) -> None:
+    """Update a log textarea and scroll its native <textarea> to the bottom when new content arrives."""
+    if getattr(widget, "value", None) == text:
+        return
+    widget.set_value(text)
+    wid = getattr(widget, "id", None)
+    if wid is None:
+        return
+    try:
+        ui.run_javascript(
+            f"requestAnimationFrame(() => {{ "
+            f"const root = typeof getHtmlElement === 'function' ? getHtmlElement({wid}) : document.getElementById('c' + {wid}); "
+            f"const ta = root ? (root.tagName === 'TEXTAREA' ? root : root.querySelector('textarea')) : null; "
+            f"if (ta) {{ ta.scrollTop = ta.scrollHeight; }} "
+            f"}});"
+        )
+    except Exception:
+        pass
+
+
 @ui.page("/")
 def landing_page():
     """Vendor selection — the first thing users see."""
@@ -118,7 +138,7 @@ def install_sdks_page():
         def refresh_build_logs():
             for s, job in build_jobs.items():
                 if job is not None and s in log_widgets:
-                    log_widgets[s].set_value("".join(list(job.logs)))
+                    _autoscroll_log_textarea(log_widgets[s], "".join(list(job.logs)))
 
         def _format_ready_pill(repo: str, versions: list[str], fallback_tag: str, ready: bool) -> str:
             if versions:
@@ -428,8 +448,12 @@ def install_sdks_page():
                         if not _can_enable_install():
                             install_btn.disable()
 
-                with ui.expansion("Build log", icon="terminal").classes("w-full q-mt-sm"):
-                    log_widgets[slug] = ui.textarea().props("readonly outlined").classes("w-full")
+                with ui.expansion("Build log", icon="terminal").classes("w-full q-mt-sm") as build_log_expansion:
+                    log_widgets[slug] = (
+                        ui.textarea()
+                        .props("readonly outlined")
+                        .classes("w-full log-output-textarea")
+                    )
 
                 with ui.dialog() as remove_dialog, ui.element("div").classes("tactile-card history-confirm-dialog"):
                     remove_title = ui.label(f"Remove {info['name']} SDK?").style(
@@ -550,6 +574,7 @@ def install_sdks_page():
                         )
 
                     install_btn.disable()
+                    build_log_expansion.set_value(True)
                     build_status.set_text(f"Installing {target_tag}…")
                     build_status.classes(replace="text-sm")
                     job = ImageBuildJob(slug, vendor_dir, target_tag, buildargs=buildargs)
@@ -650,11 +675,16 @@ def install_sdks_page():
                             icon="build",
                         ).props("color=primary")
 
-                with ui.expansion("Build log", icon="terminal").classes("w-full q-mt-sm"):
-                    log_widgets["onnx"] = ui.textarea().props("readonly outlined").classes("w-full")
+                with ui.expansion("Build log", icon="terminal").classes("w-full q-mt-sm") as onnx_log_expansion:
+                    log_widgets["onnx"] = (
+                        ui.textarea()
+                        .props("readonly outlined")
+                        .classes("w-full log-output-textarea")
+                    )
 
                 async def run_onnx_build():
                     onnx_install_btn.disable()
+                    onnx_log_expansion.set_value(True)
                     onnx_build_status.set_text(f"Installing {onnx_tag}…")
                     onnx_build_status.classes(replace="text-sm")
                     job = ImageBuildJob("onnx", onnx_context_dir(), onnx_tag)
@@ -1195,7 +1225,7 @@ def vendor_config_page(slug: str):
 
         def refresh_export():
             if export_job is not None:
-                export_log.set_value("".join(list(export_job.logs)))
+                _autoscroll_log_textarea(export_log, "".join(list(export_job.logs)))
 
         async def export_model():
             nonlocal export_job, terminal_export_message
@@ -1316,7 +1346,11 @@ def vendor_config_page(slug: str):
                 export_button = ui.button("Export", icon="play_arrow", on_click=export_model).props("color=negative")
                 export_button.disable()
             with ui.element("div").classes("export-log-drawer w-full") as log_drawer:
-                export_log = ui.textarea().props("readonly outlined").classes("w-full")
+                export_log = (
+                    ui.textarea()
+                    .props("readonly outlined")
+                    .classes("w-full log-output-textarea")
+                )
             log_drawer.set_visibility(False)
 
         update_export_state()

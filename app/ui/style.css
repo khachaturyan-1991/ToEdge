@@ -222,6 +222,14 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
     border-top: 1px solid var(--border-subtle);
 }
 
+.log-output-textarea textarea {
+    font-family: var(--font-mono) !important;
+    font-size: 0.78rem !important;
+    line-height: 1.45 !important;
+    max-height: 260px !important;
+    overflow-y: auto !important;
+}
+
 /* ── Conversion History Page & Tactile Table ───────────────── */
 .history-toolbar {
     padding: 18px 22px;
