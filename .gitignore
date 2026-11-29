@@ -43,6 +43,9 @@ skills-lock.json
 .agents/
 AGENTS.md
 GEMINI.md
+ARCHITECTURE.md
+DESIGN.md
+description.md
 .pytest_cache/
 .coverage
 htmlcov/

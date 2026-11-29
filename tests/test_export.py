@@ -733,15 +733,11 @@ class ExportTests(unittest.TestCase):
 
         repo_root = Path(__file__).resolve().parents[1]
         readme = (repo_root / 'README.md').read_text(encoding='utf-8')
-        arch = (repo_root / 'ARCHITECTURE.md').read_text(encoding='utf-8')
-        desc = (repo_root / 'description.md').read_text(encoding='utf-8')
 
         # 1. Verify README contains compatibility matrix, reference example section, and accurate NXP per-sample .npy docs
         self.assertIn('## Backend Compatibility & Verification Matrix', readme)
         self.assertIn('## Reproducible Reference Example Workflow', readme)
         self.assertIn('00000.npy', readme)
-        self.assertIn('Historical Proposal', arch)
-        self.assertIn('Historical Roadmap', desc)
 
         # 2. Verify synthetic reference generator creates a valid 4D RGB ONNX model and calibration dataset
         with tempfile.TemporaryDirectory() as tmp:
