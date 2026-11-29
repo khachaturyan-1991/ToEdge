@@ -23,6 +23,8 @@ RUN python -m pip install --upgrade "pip>=26.2" "setuptools==75.8.0" wheel && \
     "onnxsim==0.4.36" && \
     python -m pip check
 
+COPY cmon/app/ /opt/onnx_profiler/app/
+
 WORKDIR /workspace/cmon
 
 CMD ["sleep", "infinity"]

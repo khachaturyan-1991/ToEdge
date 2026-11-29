@@ -1,4 +1,6 @@
-cmon/
+cmon/models/
+cmon/output/
+cmon/calibration/
 __pycache__/
 *.pyc
 .DS_Store

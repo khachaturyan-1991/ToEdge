@@ -100,7 +100,12 @@ def run_onnx_profiler(
     )
 
     container_model_path = f"/workspace/cmon/{rel_path_obj.as_posix()}"
-    command = ["python", "-m", "app.profiler", "--model", container_model_path, "--json"]
+    profiler_script = (
+        "/opt/onnx_profiler/app/profiler.py"
+        if ONNX_PROFILER_APP_DIR.is_dir()
+        else "/workspace/cmon/app/profiler.py"
+    )
+    command = ["python", profiler_script, "--model", container_model_path, "--json"]
     if simplified_rel:
         command.extend(["--simplify-out", f"/workspace/cmon/{simplified_rel}"])
 

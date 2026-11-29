@@ -81,6 +81,7 @@ class OnnxProfilerTests(unittest.TestCase):
             self.assertEqual(res["profile"]["params"]["total_params"], 108)
             self.assertEqual(res["simplified_rel_path"], "models/abc123/test_conv.simplified.onnx")
             cmd = runner.run_container.call_args.kwargs["command"]
+            self.assertIn("/opt/onnx_profiler/app/profiler.py", cmd)
             self.assertIn("--simplify-out", cmd)
             self.assertIn("/workspace/cmon/models/abc123/test_conv.simplified.onnx", cmd)
             runner.remove.assert_called_once_with("onnx-worker-1")
