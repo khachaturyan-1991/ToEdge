@@ -220,10 +220,13 @@ def install_sdks_page():
                                     tmp_dest.replace(dest)
                                     qualcomm_zip_state["name"] = fname
                                     zip_ver = extract_qualcomm_zip_version(fname)
+                                    target_img = adapter.image_for_version(zip_ver)
                                     zip_status.set_text(
-                                        f"Uploaded archive: {fname} → image tag {adapter.image_for_version(zip_ver)}"
+                                        f"Uploaded archive: {fname} → image tag {target_img} (click 'Install' below to build container)"
                                     )
                                     zip_status.classes(replace="text-sm text-positive")
+                                    build_status.set_text(f"Archive ready — click 'Install' to build {target_img}")
+                                    build_status.classes(replace="text-sm text-warning")
                                     install_btn.enable()
                                 except Exception as exc:
                                     zip_status.set_text(f"Archive upload failed: {exc}")
@@ -271,7 +274,10 @@ def install_sdks_page():
                                 else ""
                             )
                             zip_status = ui.label(
-                                f"Detected archive: {qualcomm_zip_state['name']} → image tag {adapter.image_for_version(initial_zip_ver)}"
+                                (
+                                    f"Detected archive: {qualcomm_zip_state['name']} → image tag {adapter.image_for_version(initial_zip_ver)}"
+                                    + ("" if is_ready else " (not built yet — click 'Install' below)")
+                                )
                                 if qualcomm_zip_state["name"]
                                 else "Upload QAIRT SDK .zip (e.g. v2.45.0.260326.zip) to enable installation."
                             ).classes("text-sm")
@@ -312,10 +318,13 @@ def install_sdks_page():
                                     tmp_dest.replace(dest)
                                     hailo_whl_state["name"] = fname
                                     whl_ver = extract_hailo_wheel_version(fname)
+                                    target_img = adapter.image_for_version(whl_ver)
                                     whl_status.set_text(
-                                        f"Uploaded wheel: {fname} → image tag {adapter.image_for_version(whl_ver)}"
+                                        f"Uploaded wheel: {fname} → image tag {target_img} (click 'Install' below to build container)"
                                     )
                                     whl_status.classes(replace="text-sm text-positive")
+                                    build_status.set_text(f"Wheel ready — click 'Install' to build {target_img}")
+                                    build_status.classes(replace="text-sm text-warning")
                                     install_btn.enable()
                                 except Exception as exc:
                                     whl_status.set_text(f"Wheel upload failed: {exc}")
@@ -363,7 +372,10 @@ def install_sdks_page():
                                 else ""
                             )
                             whl_status = ui.label(
-                                f"Detected wheel: {hailo_whl_state['name']} → image tag {adapter.image_for_version(initial_whl_ver)}"
+                                (
+                                    f"Detected wheel: {hailo_whl_state['name']} → image tag {adapter.image_for_version(initial_whl_ver)}"
+                                    + ("" if is_ready else " (not built yet — click 'Install' below)")
+                                )
                                 if hailo_whl_state["name"]
                                 else "Upload hailo_dataflow_compiler-*.whl to enable installation."
                             ).classes("text-sm")

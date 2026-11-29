@@ -33,7 +33,7 @@ DEFAULT_DX_COM_VERSION = "2.4.0"
 SUPPORTED_SDK_VERSIONS: dict[str, tuple[str, ...]] = {
     "qualcomm": ("2.45", "2.45.0.260326"),
     "qaihub": ("1.0", "0.28.0"),
-    "hailo": ("5.3", "5.3.0"),
+    "hailo": ("5.3", "5.3.0", "5.5", "5.5.0"),
     "nxp": ("1.0",),
     "deepx": ("1.0", "2.4.0", "2.3.0"),
 }
@@ -248,13 +248,17 @@ class ImageBuildJob:
             return
 
         client = None
+        dockerignore_path = self.context_dir / ".dockerignore"
+        original_dockerignore: str | None = None
+        modified_dockerignore = False
         try:
             self.status = "running"
             dockerfile = self.context_dir / "Dockerfile"
             if not dockerfile.is_file():
                 raise FileNotFoundError(f"Dockerfile not found at {dockerfile}")
             if "QAIRT_ZIP" in self.buildargs:
-                zip_path = self.context_dir / self.buildargs["QAIRT_ZIP"]
+                zip_name = self.buildargs["QAIRT_ZIP"]
+                zip_path = self.context_dir / zip_name
                 if not zip_path.is_file():
                     raise FileNotFoundError(f"QAIRT_ZIP archive not found at {zip_path}")
                 with zipfile.ZipFile(zip_path, "r") as zf:
@@ -267,13 +271,37 @@ class ImageBuildJob:
                         f"QAIRT_ZIP SHA-256 mismatch: expected {expected_sha}, got {computed_sha}."
                     )
                 self.buildargs["QAIRT_SHA256"] = computed_sha
+                other_zips = [p.name for p in find_qualcomm_zips(self.context_dir) if p.name != zip_name]
+                if other_zips:
+                    original_dockerignore = (
+                        dockerignore_path.read_text(encoding="utf-8")
+                        if dockerignore_path.is_file()
+                        else None
+                    )
+                    base_ignore = (original_dockerignore or "").rstrip("\n")
+                    extra_lines = "\n".join(other_zips)
+                    dockerignore_path.write_text(f"{base_ignore}\n{extra_lines}\n".lstrip("\n"), encoding="utf-8")
+                    modified_dockerignore = True
             if "HAILO_WHL" in self.buildargs:
-                whl_path = self.context_dir / self.buildargs["HAILO_WHL"]
+                whl_name = self.buildargs["HAILO_WHL"]
+                whl_path = self.context_dir / whl_name
                 if not whl_path.is_file():
                     raise FileNotFoundError(f"HAILO_WHL wheel not found at {whl_path}")
                 with zipfile.ZipFile(whl_path, "r") as zf:
                     if not zf.namelist():
                         raise ValueError(f"HAILO_WHL wheel is empty: {whl_path}")
+                other_whls = [p.name for p in find_hailo_wheels(self.context_dir) if p.name != whl_name]
+                if other_whls:
+                    if original_dockerignore is None and dockerignore_path.is_file():
+                        original_dockerignore = dockerignore_path.read_text(encoding="utf-8")
+                    base_ignore = (
+                        dockerignore_path.read_text(encoding="utf-8")
+                        if dockerignore_path.is_file()
+                        else ""
+                    ).rstrip("\n")
+                    extra_lines = "\n".join(other_whls)
+                    dockerignore_path.write_text(f"{base_ignore}\n{extra_lines}\n".lstrip("\n"), encoding="utf-8")
+                    modified_dockerignore = True
 
             platform = os.environ.get("TARGET_PLATFORM") or "linux/amd64"
             self.logs.append(
@@ -311,6 +339,14 @@ class ImageBuildJob:
             self.logs.append(f"\nBuild failed: {self.error}\n")
             self.status = "failed"
         finally:
+            if modified_dockerignore:
+                try:
+                    if original_dockerignore is None:
+                        dockerignore_path.unlink(missing_ok=True)
+                    else:
+                        dockerignore_path.write_text(original_dockerignore, encoding="utf-8")
+                except OSError:
+                    pass
             if client is not None:
                 try:
                     client.close()
