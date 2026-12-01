@@ -10,7 +10,7 @@ Upload a model, prepare calibration data, and configure target hardware from one
 flowchart LR
     A("<b>Input</b><br/>ONNX Model<br/>+ Calibration")
     B("<b>⚡ ToEdge</b><br/>Configure<br/>Quantize<br/>Compile<br/>")
-    C("<b>Edge Artifacts</b><br/>Qualcomm<br/>DeepX<br/>Hailo<br/>NXP<br/>")
+    C("<b>Artifacts for:</b><br/>Qualcomm<br/>DeepX<br/>Hailo<br/>NXP<br/>")
 
     A ==> B ==> C
 
