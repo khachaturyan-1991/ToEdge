@@ -105,11 +105,38 @@ class Converter:
         onnx2tf_cf.download_test_image_data = _offline_test_image_data
         onnx2tf_mod.download_test_image_data = _offline_test_image_data
 
-        onnx2tf.convert(
-            input_onnx_file_path=str(source_path),
-            output_folder_path=str(saved_model_dir),
-            non_verbose=True,
-        )
+        overwrite_shapes: list[str] = []
+        try:
+            import onnx
+
+            onnx_model = onnx.load(str(source_path), load_external_data=False)
+            initializers = {t.name for t in onnx_model.graph.initializer}
+            initializers.update(t.values.name for t in onnx_model.graph.sparse_initializer)
+            for val in onnx_model.graph.input:
+                if val.name in initializers or not val.type.HasField("tensor_type"):
+                    continue
+                tensor = val.type.tensor_type
+                if not tensor.HasField("shape") or not tensor.shape.dim:
+                    continue
+                raw_dims = [
+                    d.dim_value if d.WhichOneof("value") == "dim_value" else (d.dim_param or None)
+                    for d in tensor.shape.dim
+                ]
+                if raw_dims and (raw_dims[0] is None or isinstance(raw_dims[0], str)):
+                    resolved = [1, *[int(d) for d in raw_dims[1:]]]
+                    overwrite_shapes.append(f"{val.name}:{','.join(str(d) for d in resolved)}")
+        except Exception:
+            pass
+
+        convert_kwargs: dict = {
+            "input_onnx_file_path": str(source_path),
+            "output_folder_path": str(saved_model_dir),
+            "non_verbose": True,
+        }
+        if overwrite_shapes:
+            convert_kwargs["overwrite_input_shape"] = overwrite_shapes
+
+        onnx2tf.convert(**convert_kwargs)
         return saved_model_dir
 
     def _output_paths(self) -> tuple[Path, Path]:

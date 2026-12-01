@@ -67,17 +67,44 @@ def ensure_qaihub_token() -> Path:
     return client_ini
 
 
-def _build_input_specs(cfg: dict) -> dict[str, tuple[tuple[int, ...], str]] | None:
+def _build_input_specs(cfg: dict, model_path: Path | None = None) -> dict[str, tuple[tuple[int, ...], str]] | None:
     inputs = (cfg.get("model") or {}).get("inputs") or []
-    if not inputs:
-        return None
     specs: dict[str, tuple[tuple[int, ...], str]] = {}
     for inp in inputs:
         name = str(inp.get("name") or "").strip()
-        shape = inp.get("shape")
+        raw_shape = inp.get("shape")
         dtype = str(inp.get("dtype") or "float32").strip()
-        if name and isinstance(shape, list) and all(isinstance(d, int) and d > 0 for d in shape):
-            specs[name] = (tuple(shape), dtype)
+        if name and isinstance(raw_shape, list) and len(raw_shape) >= 1:
+            dims = list(raw_shape)
+            if dims[0] is None or isinstance(dims[0], str):
+                dims[0] = 1
+            if all(isinstance(d, int) and not isinstance(d, bool) and d > 0 for d in dims):
+                specs[name] = (tuple(dims), dtype)
+    if specs:
+        return specs
+    if model_path is not None and model_path.is_file():
+        import onnx
+        from onnx import TensorProto
+
+        model = onnx.load(str(model_path), load_external_data=False)
+        initializers = {t.name for t in model.graph.initializer}
+        initializers.update(t.values.name for t in model.graph.sparse_initializer)
+        for val in model.graph.input:
+            if val.name in initializers or not val.type.HasField("tensor_type"):
+                continue
+            tensor = val.type.tensor_type
+            if not tensor.HasField("shape") or not tensor.shape.dim:
+                continue
+            dims = [
+                d.dim_value if d.WhichOneof("value") == "dim_value" else None
+                for d in tensor.shape.dim
+            ]
+            if dims and dims[0] is None:
+                dims[0] = 1
+            if all(isinstance(d, int) and d > 0 for d in dims):
+                dt = TensorProto.DataType.Name(tensor.elem_type).lower()
+                dt = {"float": "float32", "double": "float64", "bool": "bool"}.get(dt, dt)
+                specs[val.name] = (tuple(int(d) for d in dims), dt)
     return specs or None
 
 
@@ -181,7 +208,7 @@ def run_qaihub_compile(cfg: dict) -> Path:
         device = hub.Device(name=device_name)
 
     options = f"--target_runtime {runtime}"
-    input_specs = _build_input_specs(cfg)
+    input_specs = _build_input_specs(cfg, model_path=model_path)
     print(
         f"Submitting compile job: model={model_path.name}, device={device_name!r}, "
         f"os={device_os or 'default'}, chipset={chipset or 'auto'}, options={options!r}",

@@ -82,7 +82,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                     if type(e) is ui.input and e._props.get('readonly')
                 ]
                 self.assertEqual(len(empty_readonly), 0)
-                for specs, enabled in (([('image', [1, 3, 8, 8])], True), ([('image', [1, 3]), ('mask', [1, 3])], False), ([('dynamic', ['batch', 3])], False), ([('image', [1, 3, 8, 8])], True)):
+                for specs, enabled in (([('image', [1, 3, 8, 8])], True), ([('image', [1, 3]), ('mask', [1, 3])], False), ([('dynamic', [1, 'channels'])], False), ([('dyn_batch', ['batch', 3, 8, 8])], True), ([('image', [1, 3, 8, 8])], True)):
                     values = [helper.make_tensor_value_info(name, TensorProto.FLOAT, shape) for name, shape in specs]
                     payload = helper.make_model(helper.make_graph([], 'test', values, [values[0]])).SerializeToString()
 

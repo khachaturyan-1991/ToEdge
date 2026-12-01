@@ -361,8 +361,24 @@ class Converter:
         if len(model_inputs) == 1:
             inp = model_inputs[0]
             if inp.get("name") and inp.get("shape"):
+                norm_shape = list(inp["shape"])
+                if norm_shape[0] is None or isinstance(norm_shape[0], str):
+                    norm_shape[0] = 1
                 start_nodes = [inp["name"]]
-                net_input_shapes = {inp["name"]: inp["shape"]}
+                net_input_shapes = {inp["name"]: norm_shape}
+        elif not net_input_shapes:
+            onnx_model = onnx.load(str(onnx_path), load_external_data=False)
+            initializers = {t.name for t in onnx_model.graph.initializer}
+            runtime_inputs = [v for v in onnx_model.graph.input if v.name not in initializers and v.type.HasField("tensor_type")]
+            if len(runtime_inputs) == 1 and runtime_inputs[0].type.tensor_type.HasField("shape"):
+                dims = [
+                    d.dim_value if d.WhichOneof("value") == "dim_value" else (d.dim_param or None)
+                    for d in runtime_inputs[0].type.tensor_type.shape.dim
+                ]
+                if dims and (dims[0] is None or isinstance(dims[0], str)):
+                    norm_shape = [1, *[int(d) for d in dims[1:]]]
+                    start_nodes = [runtime_inputs[0].name]
+                    net_input_shapes = {runtime_inputs[0].name: norm_shape}
 
         net_name = (
             self.cfg.get("output", {}).get("name")

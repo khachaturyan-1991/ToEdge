@@ -32,7 +32,9 @@ def main():
     files = sorted(resolve_path(directory).glob('*.npy'))
     if not files:
         raise ValueError(f'No .npy calibration files found in {directory}')
-    shape = calibration['input_shape']
+    shape = list(calibration['input_shape'])
+    if shape and (shape[0] is None or isinstance(shape[0], str)):
+        shape[0] = 1
     if not isinstance(shape, list) or not shape or any(type(n) is not int or n <= 0 for n in shape):
         raise ValueError('Input shape must be a list of positive integers')
     dtype = calibration['dtype']

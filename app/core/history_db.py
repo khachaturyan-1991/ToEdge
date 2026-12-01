@@ -14,6 +14,7 @@ from uuid import uuid4
 import onnx
 from onnx import TensorProto
 
+from app.core.model_inputs import normalize_inputs_batch
 from app.core.workspace_paths import (
     is_approved_artifact_path,
     resolve_cmon_path,
@@ -316,7 +317,7 @@ def delete_conversions(
 def format_io_details(model_file: Path | None, inputs: list[dict] | None = None) -> str:
     """Build a human-readable summary of input and output tensors from an ONNX model."""
     in_parts: list[str] = []
-    for t in inputs or []:
+    for t in normalize_inputs_batch(inputs or []):
         name = t.get("name", "?")
         shape = t.get("shape")
         dtype = t.get("dtype", "?")

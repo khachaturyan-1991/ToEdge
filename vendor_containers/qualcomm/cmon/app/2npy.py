@@ -200,6 +200,8 @@ def _inspect_model_shape_dtype(model_path: Path) -> tuple[list[int], str]:
         dim.dim_value if dim.WhichOneof("value") == "dim_value" else None
         for dim in tensor.shape.dim
     ]
+    if shape and shape[0] is None:
+        shape[0] = 1
     return shape, dtype
 
 

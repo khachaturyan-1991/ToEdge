@@ -995,7 +995,16 @@ def vendor_config_page(slug: str):
             if has_model:
                 tensors = config.get("model", {}).get("inputs", [])
                 rows = [
-                    [("Input name", t["name"]), ("Shape", json.dumps(t["shape"])), ("Data type", t["dtype"])]
+                    [
+                        ("Input name", t["name"]),
+                        (
+                            "Shape",
+                            f"dynamic batch -> {json.dumps(t['shape'])}"
+                            if t.get("dynamic_batch")
+                            else json.dumps(t["shape"]),
+                        ),
+                        ("Data type", t["dtype"]),
+                    ]
                     for t in tensors
                 ] or [[("Input name", ""), ("Shape", ""), ("Data type", "")]]
                 for row_fields in rows:

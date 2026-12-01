@@ -11,7 +11,7 @@ from typing import Literal
 import numpy as np
 from PIL import Image
 
-from app.core.model_inputs import extract_shape_hw_and_layout, inspect_inputs
+from app.core.model_inputs import extract_shape_hw_and_layout, inspect_inputs, resolve_effective_shape
 from app.core.workspace_paths import resolve_cmon_path
 
 ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg"}
@@ -125,7 +125,7 @@ def resolve_target_hw_dtype_and_layout(
     if dtype not in ("float32", "float16"):
         raise ValueError(f"Expected float32 or float16 input dtype; got {dtype}")
 
-    target_h, target_w, layout = extract_shape_hw_and_layout(shape)
+    target_h, target_w, layout = extract_shape_hw_and_layout(resolve_effective_shape(shape))
     return target_h, target_w, dtype, layout  # type: ignore[return-value]
 
 
@@ -389,14 +389,15 @@ def generate_synthetic_calibration_dataset(
     """
     if isinstance(num_samples, bool) or not isinstance(num_samples, int) or num_samples <= 0:
         raise ValueError(f"num_samples must be a positive integer; got {num_samples!r}")
+    eff_shape = resolve_effective_shape(shape)
     if (
-        not isinstance(shape, (list, tuple))
-        or not shape
-        or any(isinstance(d, bool) or not isinstance(d, int) or d <= 0 for d in shape)
+        not isinstance(eff_shape, (list, tuple))
+        or not eff_shape
+        or any(isinstance(d, bool) or not isinstance(d, int) or d <= 0 for d in eff_shape)
     ):
-        raise ValueError(f"Expected static positive integer input shape; got {shape!r}")
+        raise ValueError(f"Expected static positive integer input shape (dynamic axis 0 allowed); got {shape!r}")
 
-    dims = [int(d) for d in shape]
+    dims = [int(d) for d in eff_shape]
     target_h: int | None = None
     target_w: int | None = None
     effective_layout: InputLayout = "NHWC" if layout == "NHWC" else "NCHW"

@@ -120,6 +120,58 @@ class CalibrationTests(unittest.TestCase):
             # Top row is letterbox pad (114 / 255.0)
             self.assertAlmostEqual(float(samples[0][0][0, 0, 0, 0]), 114.0 / 255.0, places=4)
 
+    def test_dynamic_batch_calibration_resolution_and_generation(self):
+        import onnx
+        from onnx import TensorProto, helper
+
+        for dyn_shape in ([None, 3, 10, 12], ["batch", 3, 10, 12]):
+            with self.subTest(dyn_shape=dyn_shape), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                model_path = root / "models" / "dyn.onnx"
+                model_path.parent.mkdir(parents=True)
+                inp = helper.make_tensor_value_info("images", TensorProto.FLOAT, dyn_shape)
+                out = helper.make_tensor_value_info("out", TensorProto.FLOAT, dyn_shape)
+                onnx.save(
+                    helper.make_model(helper.make_graph([helper.make_node("Identity", ["images"], ["out"])], "dyn", [inp], [out])),
+                    str(model_path),
+                )
+
+                h, w, dtype, layout = resolve_target_hw_dtype_and_layout(
+                    {"model": {"path": "models/dyn.onnx"}},
+                    root,
+                )
+                self.assertEqual((h, w, dtype, layout), (10, 12, "float32", "NCHW"))
+
+                # Uploaded image pipeline generates [1, 3, 10, 12]
+                cal_dir = root / "calibration"
+                imgs_dir = cal_dir / "images"
+                imgs_dir.mkdir(parents=True)
+                (imgs_dir / "img.png").write_bytes(_make_png(12, 10))
+                count = generate_calibration_dataset(
+                    images_dir=imgs_dir,
+                    output_dir=cal_dir,
+                    target_h=h,
+                    target_w=w,
+                    dtype=dtype,
+                    layout=layout,
+                )
+                self.assertEqual(count, 1)
+                self.assertEqual(np.load(cal_dir / "00000.npy").shape, (1, 3, 10, 12))
+
+                # Synthetic pipeline also generates batch-1 tensors from dynamic axis 0
+                synth_dir = root / "synth_cal"
+                scount = generate_synthetic_calibration_dataset(
+                    output_dir=synth_dir,
+                    shape=dyn_shape,
+                    dtype="float32",
+                    fmt="individual_nchw_float",
+                    num_samples=4,
+                    seed=42,
+                    layout="NCHW",
+                )
+                self.assertEqual(scount, 4)
+                self.assertEqual(np.load(synth_dir / "00000.npy").shape, (1, 3, 10, 12))
+
     def test_synthetic_calibration_dataset_all_vendors_nchw_nhwc_and_determinism(self):
         from vendor_containers.deepx.cmon.app.convert import _prepare_calibration_images
         from vendor_containers.nxp.cmon.app.dataloader import create_representative_dataset

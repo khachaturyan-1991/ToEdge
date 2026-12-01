@@ -26,6 +26,37 @@ def resolve_path(value):
     return ROOT / path
 
 
+def _dynamic_batch_input_dims(model_path: Path, cfg: dict) -> list[tuple[str, list[int]]]:
+    """Return `(input_name, batch1_shape)` pairs for any runtime ONNX input with dynamic axis 0."""
+    import onnx
+
+    onnx_model = onnx.load(str(model_path), load_external_data=False)
+    initializers = {t.name for t in onnx_model.graph.initializer}
+    initializers.update(t.values.name for t in onnx_model.graph.sparse_initializer)
+    cfg_inputs = {
+        str(inp.get("name")): inp
+        for inp in ((cfg.get("model") or {}).get("inputs") or [])
+        if isinstance(inp, dict) and inp.get("name")
+    }
+    specs: list[tuple[str, list[int]]] = []
+    for val in onnx_model.graph.input:
+        if val.name in initializers or not val.type.HasField("tensor_type"):
+            continue
+        tensor = val.type.tensor_type
+        if not tensor.HasField("shape") or not tensor.shape.dim:
+            continue
+        raw_dims = [
+            d.dim_value if d.WhichOneof("value") == "dim_value" else (d.dim_param or None)
+            for d in tensor.shape.dim
+        ]
+        axis0_dynamic = raw_dims[0] is None or isinstance(raw_dims[0], str)
+        cfg_entry = cfg_inputs.get(val.name) or {}
+        if axis0_dynamic or cfg_entry.get("dynamic_batch") is True:
+            resolved = [1, *[int(d) for d in raw_dims[1:]]]
+            specs.append((val.name, resolved))
+    return specs
+
+
 def run(command):
     print("\n$ " + " ".join(map(str, command)), flush=True)
     subprocess.run(command, cwd=ROOT, check=True)
@@ -117,6 +148,8 @@ def main():
         str(quant["float_bitwidth"]),
         "--output_path", str(output_cpp),
     ]
+    for inp_name, inp_shape in _dynamic_batch_input_dims(model, cfg):
+        command.extend(["--input_dim", inp_name, ",".join(str(d) for d in inp_shape)])
 
     run(command)
 

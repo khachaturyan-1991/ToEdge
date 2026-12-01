@@ -42,18 +42,21 @@ def _inspect_model_hw(model_path: Path) -> tuple[int, int]:
 
 
 def _shape_to_hw(shape: list | tuple | None) -> tuple[int, int]:
-    """Extract (target_height, target_width) from NCHW [1, 3, H, W] or NHWC [1, H, W, 3]."""
+    """Extract (target_height, target_width) from NCHW [1, 3, H, W] or NHWC [1, H, W, 3] (dynamic axis 0 allowed)."""
+    if not isinstance(shape, (list, tuple)) or len(shape) != 4:
+        raise ValueError(f"Expected static 4D input shape [1, 3, H, W] or [1, H, W, 3]; got {shape}")
+    dims = list(shape)
+    if dims[0] is None or isinstance(dims[0], str):
+        dims[0] = 1
     if (
-        not isinstance(shape, (list, tuple))
-        or len(shape) != 4
-        or shape[0] != 1
-        or not all(type(x) is int and x > 0 for x in shape)
+        dims[0] != 1
+        or not all(type(x) is int and x > 0 for x in dims)
     ):
         raise ValueError(f"Expected static 4D input shape [1, 3, H, W] or [1, H, W, 3]; got {shape}")
-    if shape[1] == 3:
-        return int(shape[2]), int(shape[3])
-    if shape[3] == 3:
-        return int(shape[1]), int(shape[2])
+    if dims[1] == 3:
+        return int(dims[2]), int(dims[3])
+    if dims[3] == 3:
+        return int(dims[1]), int(dims[2])
     raise ValueError(f"Expected 3-channel RGB input shape; got {shape}")
 
 

@@ -1991,6 +1991,133 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(snap_cfg["calibration"]["num_samples"], 32)
             self.assertEqual(snap_cfg["output"]["name"], "model")
 
+    def test_dynamic_batch_pinning_across_config_and_all_five_vendor_workers(self):
+        from types import SimpleNamespace
+        from app.core.config import load_config
+        from app.core.history_db import get_conversion
+        from app.vendors.deepx import DeepxAdapter
+        from app.vendors.hailo import HailoAdapter
+        from app.vendors.nxp import NxpAdapter
+        from app.vendors.qaihub import QaiHubAdapter
+        from app.vendors.qualcomm import QualcommAdapter
+        from vendor_containers.deepx.cmon.app.convert import run_deepx_compile
+        from vendor_containers.hailo.cmon.app import converter as hailo_conv
+        from vendor_containers.qaihub.cmon.app.convert import _build_input_specs
+        from vendor_containers.qualcomm.cmon.app.convert import _dynamic_batch_input_dims
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dyn_model = root / "models" / "dyn_batch.onnx"
+            write_model(dyn_model, [tensor_input("images", ["batch", 3, 32, 32], TensorProto.FLOAT)])
+
+            # 1. ConversionJob records concrete [1, 3, 32, 32] in snapshot config.yaml and history.db
+            for slug, adapter_cls, out_files, extra_cfg in (
+                ("qualcomm", QualcommAdapter, ["model.cpp", "model.bin"], {}),
+                ("hailo", HailoAdapter, ["model.hef"], {"hardware": {"hw_arch": "hailo10h"}}),
+                ("nxp", NxpAdapter, ["model.tflite"], {}),
+                ("deepx", DeepxAdapter, ["model.dxnn"], {"target": {"npu": "DX-M1"}}),
+                ("qaihub", QaiHubAdapter, ["model.dlc"], {"target": {"device": "Samsung Galaxy S24 (Family)"}}),
+            ):
+                with self.subTest(worker_job=slug), tempfile.TemporaryDirectory() as vtmp:
+                    vcmon = Path(vtmp)
+
+                    class DynAdapter(adapter_cls):
+                        @property
+                        def active_config_path(self):
+                            return vcmon / "config.yaml"
+
+                    write_model(vcmon / "models" / "dyn.onnx", [tensor_input("images", ["N", 3, 32, 32], TensorProto.FLOAT)])
+                    (vcmon / "output").mkdir(parents=True, exist_ok=True)
+                    for fname in out_files:
+                        (vcmon / "output" / fname).write_bytes(b"ARTIFACT")
+
+                    runner = Mock()
+                    runner.run_container.return_value = f"{slug}-cid"
+                    runner.stream_logs.return_value = [b"ok\n"]
+                    runner.wait.return_value = 0
+
+                    job = ConversionJob(slug, {"model": {"path": "models/dyn.onnx"}, "output": {"directory": "output", "name": "model"}, **extra_cfg})
+                    job.start(DynAdapter(), lambda r=runner: r)
+                    self.assertEqual(job.status, "completed", job.error)
+                    snap = load_config(str(job._job_dir / "config.yaml"))
+                    self.assertEqual(snap["model"]["inputs"][0]["shape"], [1, 3, 32, 32])
+                    self.assertTrue(snap["model"]["inputs"][0]["dynamic_batch"])
+                    if slug != "qaihub":
+                        self.assertEqual(snap["calibration"]["input_shape"], [1, 3, 32, 32])
+                    rec = get_conversion(job.run_id, db_path=vcmon / "history.db")
+                    self.assertIsNotNone(rec)
+                    self.assertIn("images [1, 3, 32, 32] float32", rec["io_details"])
+
+            # 2. Qualcomm worker extracts --input_dim images 1,3,32,32
+            q_dims = _dynamic_batch_input_dims(dyn_model, {"model": {"inputs": [{"name": "images", "shape": [1, 3, 32, 32], "dynamic_batch": True}]}})
+            self.assertEqual(q_dims, [("images", [1, 3, 32, 32])])
+
+            # 3. Qualcomm AI Hub _build_input_specs resolves dynamic batch to (1, 3, 32, 32)
+            self.assertEqual(
+                _build_input_specs({"model": {"inputs": [{"name": "images", "shape": [None, 3, 32, 32], "dtype": "float32"}]}}),
+                {"images": ((1, 3, 32, 32), "float32")},
+            )
+            self.assertEqual(
+                _build_input_specs({}, model_path=dyn_model),
+                {"images": ((1, 3, 32, 32), "float32")},
+            )
+
+            # 4. Hailo onnx2har passes net_input_shapes={"images": [1, 3, 32, 32]} even without config inputs
+            fake_runner = Mock()
+            with (
+                patch.object(hailo_conv.Converter, "_configure_sdk_path"),
+                patch.object(hailo_conv, "ClientRunner", return_value=fake_runner),
+            ):
+                hconv = hailo_conv.Converter({"project": {"workdir": str(root)}, "hardware": {"hw_arch": "hailo10h"}, "output": {"directory": str(root / "out_h"), "name": "dyn"}})
+                hconv.onnx2har(onnx_path=dyn_model, output_har_path=root / "out_h" / "dyn.parsed.har")
+            self.assertEqual(fake_runner.translate_onnx_model.call_args.kwargs["net_input_shapes"], {"images": [1, 3, 32, 32]})
+
+            # 5. NXP _prepare_saved_model passes overwrite_input_shape=["images:1,3,32,32"] to onnx2tf.convert
+            fake_tf = SimpleNamespace(DType=object, float16="f16", float32="f32", int8="i8")
+            fake_onnx2tf_cf = SimpleNamespace(download_test_image_data=None)
+            fake_onnx2tf_mod = SimpleNamespace(download_test_image_data=None)
+            fake_onnx2tf = Mock()
+            fake_onnx2tf.onnx2tf = fake_onnx2tf_mod
+            fake_onnx2tf.utils = SimpleNamespace(common_functions=fake_onnx2tf_cf)
+            from vendor_containers.nxp.cmon.app import dataloader as nxp_dataloader
+
+            with patch.dict("sys.modules", {
+                "tensorflow": fake_tf,
+                "dataloader": nxp_dataloader,
+                "onnx2tf": fake_onnx2tf,
+                "onnx2tf.onnx2tf": fake_onnx2tf_mod,
+                "onnx2tf.utils": fake_onnx2tf.utils,
+                "onnx2tf.utils.common_functions": fake_onnx2tf_cf,
+            }):
+                from vendor_containers.nxp.cmon.app.converter import Converter as NxpConverter
+
+                nxp_conv = NxpConverter({"model": {"path": str(dyn_model)}, "quantization": {"weights_bitwidth": 16, "act_bitwidth": 16}})
+                nxp_conv._prepare_saved_model(root / "nxp_out")
+            fake_onnx2tf.convert.assert_called_once()
+            self.assertEqual(fake_onnx2tf.convert.call_args.kwargs["overwrite_input_shape"], ["images:1,3,32,32"])
+
+            # 6. DEEPX freezes batch=1 on a temp ONNX copy before invoking dxcom
+            dx_cal = root / "dx_cal"
+            dx_cal.mkdir()
+            from PIL import Image
+            Image.new("RGB", (32, 32), (10, 20, 30)).save(dx_cal / "00000.png")
+            dx_out = root / "dx_out"
+            dx_out.mkdir()
+            (dx_out / ".batch1_dyn_batch.dxnn").write_bytes(b"DXNN")
+            with patch("vendor_containers.deepx.cmon.app.convert.subprocess.run") as mock_dx_run:
+                mock_dx_run.return_value = Mock(returncode=0)
+                run_deepx_compile({
+                    "model": {"path": str(dyn_model)},
+                    "target": {"npu": "DX-M1"},
+                    "calibration": {"directory": str(dx_cal), "method": "ema", "num_samples": 1},
+                    "output": {"directory": str(dx_out), "name": "model"},
+                })
+            dx_cmd = mock_dx_run.call_args.args[0]
+            frozen_onnx = Path(dx_cmd[dx_cmd.index("-m") + 1])
+            self.assertTrue(frozen_onnx.name.startswith(".batch1_"))
+            frozen_model = onnx.load(str(frozen_onnx), load_external_data=False)
+            self.assertEqual(frozen_model.graph.input[0].type.tensor_type.shape.dim[0].dim_value, 1)
+
 
 if __name__ == '__main__':
     unittest.main()

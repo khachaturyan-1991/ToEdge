@@ -65,15 +65,19 @@ def _extract_input_spec(cfg: dict, model_path: Path) -> tuple[str, list[int], in
         for inp in model.graph.input:
             if inp.name in initializer_names:
                 continue
-            dims = [
+            raw_dims = [
                 int(d.dim_value)
-                for d in inp.type.tensor_type.shape.dim
                 if d.WhichOneof("value") == "dim_value" and d.dim_value > 0
+                else (d.dim_param or None)
+                for d in inp.type.tensor_type.shape.dim
             ]
-            if len(dims) == 4:
-                name = inp.name
-                shape = dims
-                break
+            if len(raw_dims) == 4:
+                if raw_dims[0] is None or isinstance(raw_dims[0], str):
+                    raw_dims[0] = 1
+                if all(isinstance(d, int) and d > 0 for d in raw_dims):
+                    name = inp.name
+                    shape = [int(d) for d in raw_dims]
+                    break
 
     if not name or len(shape) != 4:
         raise ValueError(
@@ -248,6 +252,29 @@ def run_deepx_compile(cfg: dict) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     input_name, input_shape, height, width = _extract_input_spec(cfg, model_path)
+
+    # Freeze dynamic batch (axis 0) to 1 on a temporary ONNX copy if the graph has dynamic axis 0
+    compile_model_path = model_path
+    try:
+        onnx_model = onnx.load(str(model_path), load_external_data=False)
+        initializers = {t.name for t in onnx_model.graph.initializer}
+        modified_batch = False
+        for inp in onnx_model.graph.input:
+            if inp.name in initializers or not inp.type.HasField("tensor_type"):
+                continue
+            tensor = inp.type.tensor_type
+            if tensor.HasField("shape") and len(tensor.shape.dim) > 0:
+                d0 = tensor.shape.dim[0]
+                if d0.WhichOneof("value") != "dim_value" or d0.dim_value <= 0:
+                    d0.Clear()
+                    d0.dim_value = 1
+                    modified_batch = True
+        if modified_batch:
+            compile_model_path = out_dir / f".batch1_{model_path.name}"
+            onnx.save(onnx_model, str(compile_model_path))
+    except Exception:
+        compile_model_path = model_path
+
     dataset_dir, available_count = _prepare_calibration_images(cal_dir, out_dir, height, width)
     cal_num = min(requested_num, available_count)
 
@@ -282,7 +309,7 @@ def run_deepx_compile(cfg: dict) -> Path:
     cmd = [
         dxcom_bin,
         "-m",
-        str(model_path),
+        str(compile_model_path),
         "-c",
         str(dx_config_path),
         "-o",

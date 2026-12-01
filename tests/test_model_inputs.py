@@ -6,7 +6,14 @@ from unittest.mock import Mock
 import onnx
 from onnx import helper, TensorProto
 
-from app.core.model_inputs import inspect_inputs, config_with_inputs, static_input_error
+from app.core.model_inputs import (
+    config_with_inputs,
+    extract_shape_hw_and_layout,
+    inspect_inputs,
+    normalize_inputs_batch,
+    resolve_effective_shape,
+    static_input_error,
+)
 from app.core.converter import ConversionJob
 from app.vendors.qualcomm import QualcommAdapter
 from app.core.config import save_config, load_config
@@ -43,12 +50,35 @@ class InputTests(unittest.TestCase):
         self.assertIsNone(QualcommAdapter().input_error(inputs))
 
     def test_dynamic_unknown_zero_and_unknown_rank(self):
-        for shape in (['batch', 3], [None, 3], [0, 3], None):
-            with self.subTest(shape=shape):
-                inputs = self.model([('x', TensorProto.FLOAT, shape)])
-                self.assertEqual(inputs[0]['shape'], shape)
-                self.assertTrue(static_input_error(inputs))
-                self.assertTrue(QualcommAdapter().input_error(inputs))
+        # Dynamic axis 0 resolves to batch 1 and passes static validation
+        for raw_shape in ([None, 3, 64, 64], ['N', 3, 64, 64]):
+            with self.subTest(dynamic_batch_shape=raw_shape):
+                inputs = self.model([('x', TensorProto.FLOAT, raw_shape)])
+                self.assertEqual(inputs[0]['shape'], [1, 3, 64, 64])
+                self.assertTrue(inputs[0].get('dynamic_batch'))
+                self.assertIsNone(static_input_error(inputs))
+                self.assertIsNone(QualcommAdapter().input_error(inputs))
+                self.assertEqual(extract_shape_hw_and_layout(raw_shape), (64, 64, 'NCHW'))
+
+        # Static batch > 1 is preserved without setting dynamic_batch
+        static_4 = self.model([('x', TensorProto.FLOAT, [4, 3, 64, 64])])
+        self.assertEqual(static_4[0]['shape'], [4, 3, 64, 64])
+        self.assertNotIn('dynamic_batch', static_4[0])
+
+        # Helper direct checks
+        self.assertEqual(resolve_effective_shape(['batch', 3, 224, 224]), [1, 3, 224, 224])
+        self.assertEqual(resolve_effective_shape([None, 3, 224, 224]), [1, 3, 224, 224])
+        self.assertEqual(resolve_effective_shape([4, 3, 224, 224]), [4, 3, 224, 224])
+        normed = normalize_inputs_batch([{'name': 'x', 'shape': ['N', 3, 64, 64], 'dtype': 'float32'}])
+        self.assertEqual(normed[0]['shape'], [1, 3, 64, 64])
+        self.assertTrue(normed[0]['dynamic_batch'])
+
+        # Dynamic spatial/channel dims, zero/negative dims, scalar, and unknown rank still fail
+        for bad_shape in ([1, 3, -1, 64], [1, 'C', 64, 64], [0, 3, 64, 64], [-1, 3, 64, 64], [], None):
+            with self.subTest(bad_shape=bad_shape):
+                bad_inputs = [{'name': 'x', 'shape': bad_shape, 'dtype': 'float32'}]
+                self.assertTrue(static_input_error(bad_inputs))
+                self.assertTrue(QualcommAdapter().input_error(bad_inputs))
 
     def test_initializer_is_not_runtime_input(self):
         weight = helper.make_tensor('weight', TensorProto.FLOAT, [1], [1])
@@ -61,7 +91,7 @@ class InputTests(unittest.TestCase):
             inspect_inputs(self.path)
 
     def test_backend_reinspects_and_blocks_before_docker(self):
-        for specs in ([('x', TensorProto.FLOAT, ['batch', 3])], [('x', TensorProto.FLOAT, [1]), ('y', TensorProto.FLOAT, [1])]):
+        for specs in ([('x', TensorProto.FLOAT, [1, 'channels'])], [('x', TensorProto.FLOAT, [1]), ('y', TensorProto.FLOAT, [1])]):
             self.model(specs)
             adapter = Mock(active_config_path=self.root / 'config.yaml')
             adapter.input_error.side_effect = QualcommAdapter().input_error
