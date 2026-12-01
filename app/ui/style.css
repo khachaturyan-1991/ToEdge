@@ -89,6 +89,12 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
     border-color: rgba(248, 113, 113, 0.28);
 }
 
+.save-indicator.warning {
+    background: var(--status-warning-bg);
+    color: var(--status-warning);
+    border-color: rgba(251, 191, 36, 0.34);
+}
+
 /* ── Page container ────────────────────────────────────────── */
 .page-container {
     width: 100%;

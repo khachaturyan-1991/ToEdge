@@ -138,6 +138,7 @@ class HailoAdapter(VendorAdapter):
                 "type": "file",
                 "accept": ".alls",
                 "dest": "model_script.alls",
+                "optional": True,
                 "on_upload": self.apply_alls_flavor,
                 "help": "Upload a Hailo model script (.alls) for optimization and quantization (default script applies standard [0, 255] RGB normalization).",
                 "section": "Calibration",
@@ -207,6 +208,17 @@ class HailoAdapter(VendorAdapter):
         if isinstance(config.get("inputs"), dict) and isinstance(config["inputs"].get("calibration"), dict):
             config["inputs"]["calibration"]["path"] = "calibration/data.npy"
         return super().prepare_calibration(config, dest_dir=dest_dir)
+
+    def prepare_synthetic_calibration(
+        self,
+        config: dict,
+        dest_dir: Path | None = None,
+        inputs: list[dict] | None = None,
+        seed: int = 42,
+    ) -> int:
+        if isinstance(config.get("inputs"), dict) and isinstance(config["inputs"].get("calibration"), dict):
+            config["inputs"]["calibration"]["path"] = "calibration/data.npy"
+        return super().prepare_synthetic_calibration(config, dest_dir=dest_dir, inputs=inputs, seed=seed)
 
     def docker_image(self) -> str:
         return os.environ.get("HAILO_IMAGE") or "hailo-local:5.3"

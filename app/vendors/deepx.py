@@ -41,6 +41,10 @@ class DeepxAdapter(VendorAdapter):
         return "Compiles and quantizes an ONNX model into a DEEPX .dxnn NPU binary in the configured output directory."
 
     @property
+    def requires_calibration_pngs(self) -> bool:
+        return True
+
+    @property
     def config_fields(self) -> list[dict]:
         return [
             {

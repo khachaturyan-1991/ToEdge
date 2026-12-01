@@ -8,13 +8,15 @@ from typing import Literal
 
 from app.core.calibration_pipeline import (
     CalibrationFormat,
+    DEFAULT_SYNTHETIC_SAMPLES,
     generate_calibration_dataset,
+    generate_synthetic_calibration_dataset,
     resolve_target_hw_and_dtype,
     resolve_target_hw_dtype_and_layout,
 )
 from app.core.config import get_nested, set_nested
 from app.core.docker_runner import format_image_reference, parse_image_repo_and_version
-from app.core.model_inputs import config_with_inputs
+from app.core.model_inputs import config_with_inputs, extract_shape_hw_and_layout, inspect_inputs
 from app.core.workspace_paths import resolve_cmon_path, validate_output_name
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -122,6 +124,16 @@ class VendorAdapter(ABC):
         return 100
 
     @property
+    def uses_local_calibration(self) -> bool:
+        """Return True if this vendor worker consumes a local calibration dataset."""
+        return any(f.get("key") == "calibration.directory" for f in self.config_fields)
+
+    @property
+    def requires_calibration_pngs(self) -> bool:
+        """Return True if synthetic calibration should also emit `(W, H)` `.png` images alongside `.npy`."""
+        return False
+
+    @property
     @abstractmethod
     def config_fields(self) -> list[dict]:
         """Return an ordered list of field descriptors for the UI."""
@@ -182,12 +194,60 @@ class VendorAdapter(ABC):
             layout=layout,
         )
 
+    def prepare_synthetic_calibration(
+        self,
+        config: dict,
+        dest_dir: Path | None = None,
+        inputs: list[dict] | None = None,
+        seed: int = 42,
+    ) -> int:
+        """Generate a deterministic synthetic calibration dataset matching the ONNX input tensor."""
+        cal_dir = dest_dir or (self.cmon_dir / "calibration")
+        resolved_inputs = inputs
+        if not resolved_inputs:
+            model_cfg = (config or {}).get("model") or {}
+            if model_cfg.get("inputs"):
+                resolved_inputs = list(model_cfg["inputs"])
+            elif model_cfg.get("path"):
+                model_file = resolve_cmon_path(self.cmon_dir, str(model_cfg["path"]))
+                resolved_inputs = inspect_inputs(model_file)
+        if not resolved_inputs:
+            raise ValueError("Cannot generate synthetic calibration without an inspected ONNX input tensor.")
+
+        inp = resolved_inputs[0]
+        shape = inp["shape"]
+        dtype = inp.get("dtype", "float32")
+        try:
+            _, _, layout = extract_shape_hw_and_layout(shape)
+        except ValueError:
+            layout = "NCHW"
+
+        raw_num = ((config or {}).get("calibration") or {}).get("num_samples")
+        try:
+            num_samples = int(raw_num) if raw_num is not None else DEFAULT_SYNTHETIC_SAMPLES
+        except (TypeError, ValueError):
+            num_samples = DEFAULT_SYNTHETIC_SAMPLES
+        num_samples = max(1, min(num_samples, self.max_calibration_samples))
+
+        return generate_synthetic_calibration_dataset(
+            output_dir=cal_dir,
+            shape=shape,
+            dtype=dtype,
+            fmt=self.calibration_format,
+            num_samples=num_samples,
+            seed=seed,
+            layout=layout,  # type: ignore[arg-type]
+            write_pngs=self.requires_calibration_pngs,
+        )
+
     @staticmethod
     def calibration_folder_field(help_text: str) -> dict:
         return {
             "key": "calibration.directory",
             "label": "Calibration Directory",
             "type": "folder",
+            "optional": True,
+            "default": "calibration/",
             "help": help_text,
             "section": "Calibration",
             "icon": "tune",
@@ -201,6 +261,7 @@ class VendorAdapter(ABC):
                 "label": "Weights Bitwidth",
                 "type": "select",
                 "options": [4, 8, 16],
+                "default": 8,
                 "help": "Bit-width for weight quantization.",
                 "section": "Quantization",
                 "icon": "compress",
@@ -210,6 +271,7 @@ class VendorAdapter(ABC):
                 "label": "Activation Bitwidth",
                 "type": "select",
                 "options": [8, 16],
+                "default": 8,
                 "help": "Bit-width for activation quantization.",
                 "section": "Quantization",
                 "icon": "compress",
@@ -219,6 +281,7 @@ class VendorAdapter(ABC):
                 "label": "Float Fallback Bitwidth",
                 "type": "select",
                 "options": [16, 32],
+                "default": 16,
                 "help": "Bit-width for layers kept in floating point.",
                 "section": "Quantization",
                 "icon": "compress",
@@ -232,6 +295,7 @@ class VendorAdapter(ABC):
                 "key": "output.directory",
                 "label": "Output Directory",
                 "type": "text",
+                "default": "output/",
                 "help": dir_help,
                 "section": "Output",
                 "icon": "folder_open",
@@ -240,6 +304,7 @@ class VendorAdapter(ABC):
                 "key": "output.name",
                 "label": "Output Name",
                 "type": "text",
+                "default": "model",
                 "help": "Base filename for the generated model.",
                 "section": "Output",
                 "icon": "folder_open",

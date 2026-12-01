@@ -358,6 +358,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                     f10_info = dict(pages.VENDORS['qualcomm'], adapter=F10Qualcomm())
                     sdk_state = {'err': "Vendor Docker image 'qairt-local:2.45' is not built yet."}
 
+                    # 1. Missing SDK image disables Export even with a valid ONNX model
                     with patch.dict(pages.VENDORS, qualcomm=f10_info), \
                          patch.object(pages, 'check_vendor_image', side_effect=lambda _img: sdk_state['err']):
                         with ui.column() as f10_container:
@@ -367,16 +368,30 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                             e for e in f10_client.elements.values()
                             if isinstance(e, ui.button) and e.text == 'Export'
                         )
-                        # 1. Missing calibration files disables Export with actionable message
                         self.assertFalse(f10_export_btn.enabled)
-                        status_labels = [
-                            e for e in f10_client.elements.values()
-                            if isinstance(e, ui.label) and 'calibration' in (e.text or '').lower()
-                        ]
-                        self.assertTrue(any('Upload a calibration image folder' in e.text for e in status_labels))
                         f10_container.delete()
 
-                    # 2. Populate calibration tensor; missing SDK image still disables Export
+                    # 2. With SDK ready and empty calibration/, Export IS enabled and shows synthetic calibration warning badge
+                    sdk_state['err'] = None
+                    with patch.dict(pages.VENDORS, qualcomm=f10_info), \
+                         patch.object(pages, 'check_vendor_image', side_effect=lambda _img: sdk_state['err']):
+                        with ui.column() as f10_container_synth:
+                            pages.vendor_config_page('qualcomm')
+                        f10_client_synth = f10_container_synth.client
+                        f10_export_synth = next(
+                            e for e in f10_client_synth.elements.values()
+                            if isinstance(e, ui.button) and e.text == 'Export'
+                        )
+                        self.assertTrue(f10_export_synth.enabled)
+                        synth_badges = [
+                            e for e in f10_client_synth.elements.values()
+                            if isinstance(e, ui.label) and 'Synthetic calibration — accuracy degraded' in (e.text or '')
+                        ]
+                        self.assertTrue(synth_badges and synth_badges[0].visible)
+                        f10_container_synth.delete()
+
+                    # 3. Populate user calibration tensor; missing SDK image still disables Export
+                    sdk_state['err'] = "Vendor Docker image 'qairt-local:2.45' is not built yet."
                     (f10_root / 'calibration' / '00000.npy').write_bytes(b'NPY_DATA')
                     with patch.dict(pages.VENDORS, qualcomm=f10_info), \
                          patch.object(pages, 'check_vendor_image', side_effect=lambda _img: sdk_state['err']):
@@ -390,7 +405,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                         self.assertFalse(f10_export_btn2.enabled)
                         f10_container2.delete()
 
-                    # 3. With SDK ready and calibration present, running export preserves final terminal message
+                    # 4. With SDK ready and calibration present, warning badge is hidden and running export preserves final terminal message
                     sdk_state['err'] = None
                     def fake_job_start(self_job, _adp):
                         self_job.status = 'completed'
@@ -429,6 +444,92 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                         )
                         await _flush_nicegui_tasks()
                         f10_container3.delete()
+
+                # Verify all 4 local vendors allow Export with ONLY an .onnx file uploaded
+                # and /history displays the synthetic calibration warning badge
+                from app.core.calibration_pipeline import SYNTHETIC_CALIBRATION_BADGE
+                from app.core.history_db import list_conversions, record_conversion
+                from app.vendors.deepx import DeepxAdapter
+                from app.vendors.nxp import NxpAdapter
+
+                for slug, adapter_cls in (
+                    ('qualcomm', QualcommAdapter),
+                    ('hailo', HailoAdapter),
+                    ('nxp', NxpAdapter),
+                    ('deepx', DeepxAdapter),
+                ):
+                    with tempfile.TemporaryDirectory() as only_onnx_tmp:
+                        ocmon = Path(only_onnx_tmp)
+
+                        class OnlyOnnxAdapter(adapter_cls):
+                            @property
+                            def active_config_path(self):
+                                return ocmon / 'config.yaml'
+
+                        oadapter = OnlyOnnxAdapter()
+                        vinfo_only = helper.make_tensor_value_info('images', TensorProto.FLOAT, [1, 3, 32, 32])
+                        omodel = ocmon / 'models' / 'only.onnx'
+                        omodel.parent.mkdir(parents=True, exist_ok=True)
+                        onnx.save(helper.make_model(helper.make_graph([], 'net', [vinfo_only], [vinfo_only])), str(omodel))
+                        save_config(
+                            {
+                                'model': {
+                                    'path': 'models/only.onnx',
+                                    'inputs': [{'name': 'images', 'shape': [1, 3, 32, 32], 'dtype': 'float32'}],
+                                },
+                                'output': {'directory': 'output/', 'name': 'model'},
+                            },
+                            str(ocmon / 'config.yaml'),
+                        )
+                        oinfo = dict(pages.VENDORS[slug], adapter=oadapter, enabled=True)
+                        with patch.dict(pages.VENDORS, **{slug: oinfo}), \
+                             patch.object(pages, 'check_vendor_image', return_value=None):
+                            with ui.column() as ocol:
+                                pages.vendor_config_page(slug)
+                            oexport = next(
+                                e for e in ocol.client.elements.values()
+                                if isinstance(e, ui.button) and e.text == 'Export'
+                            )
+                            self.assertTrue(oexport.enabled, f'Export disabled for {slug} with only .onnx')
+                            obadges = [
+                                e for e in ocol.client.elements.values()
+                                if isinstance(e, ui.label) and SYNTHETIC_CALIBRATION_BADGE in (e.text or '')
+                            ]
+                            self.assertTrue(obadges and obadges[0].visible)
+                            await _flush_nicegui_tasks()
+                            ocol.delete()
+
+                with tempfile.TemporaryDirectory() as htmp:
+                    hdb = Path(htmp) / 'history.db'
+                    record_conversion(
+                        run_id='synth_hist_1',
+                        vendor_slug='qualcomm',
+                        vendor_name='Qualcomm',
+                        original_model_name='net.onnx',
+                        io_details='in: images [1, 3, 32, 32] float32',
+                        settings_summary='W8/A8',
+                        status='completed',
+                        artifact_name='model (.cpp + .bin)',
+                        artifact_paths=[],
+                        calibration_source='synthetic',
+                        db_path=hdb,
+                    )
+                    with patch.object(
+                        pages,
+                        'list_conversions',
+                        side_effect=lambda vendor_slug=None, search=None: list_conversions(vendor_slug=vendor_slug, search=search, db_path=hdb),
+                    ):
+                        with ui.column() as hpage_col:
+                            pages.history_page()
+                        htable = next(
+                            e for e in hpage_col.client.elements.values()
+                            if isinstance(e, ui.table)
+                        )
+                        self.assertEqual(len(htable.rows), 1)
+                        self.assertEqual(htable.rows[0]['calibration_source'], 'synthetic')
+                        self.assertEqual(htable.rows[0]['calibration_warning_badge'], SYNTHETIC_CALIBRATION_BADGE)
+                        await _flush_nicegui_tasks()
+                        hpage_col.delete()
 
 
 if __name__ == '__main__':

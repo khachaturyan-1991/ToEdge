@@ -14,7 +14,11 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from nicegui import app, ui, run
 import tempfile
 
-from app.core.calibration_pipeline import ALLOWED_IMAGE_EXTS
+from app.core.calibration_pipeline import (
+    ALLOWED_IMAGE_EXTS,
+    SYNTHETIC_CALIBRATION_BADGE,
+    detect_calibration_source,
+)
 from app.core.config import get_nested, load_config, save_config, set_nested
 from app.core.converter import (
     ConversionJob,
@@ -30,6 +34,7 @@ from app.core.docker_runner import (
     remove_vendor_images,
 )
 from app.core.history_db import (
+    PROJECT_ROOT,
     delete_conversions,
     format_performance_summary,
     get_conversion,
@@ -844,26 +849,34 @@ def vendor_config_page(slug: str):
             return len(missing_required_labels()) == 0
 
         def _has_calibration_data() -> bool:
-            has_cal_field = any(f.get("key") == "calibration.directory" for f in adapter.config_fields)
-            if not has_cal_field:
+            if not getattr(adapter, "uses_local_calibration", True):
                 return True
             raw_cal = str(get_nested(config, "calibration.directory") or "calibration/").strip() or "calibration/"
             try:
                 cal_dir = local_model_path(adapter.cmon_dir, raw_cal)
             except ValueError:
                 return False
-            if not cal_dir.is_dir():
+            return detect_calibration_source(cal_dir) == "uploaded"
+
+        def _should_show_synthetic_badge() -> bool:
+            if not getattr(adapter, "uses_local_calibration", True):
                 return False
-            if any(p.is_file() and p.stat().st_size > 0 for p in cal_dir.glob("*.npy")):
+            if _has_calibration_data():
+                return bool(
+                    export_job is not None
+                    and export_job.status == "running"
+                    and getattr(export_job, "calibration_source", None) == "synthetic"
+                )
+            if export_job is not None and getattr(export_job, "calibration_source", None) == "synthetic":
                 return True
-            images_dir = cal_dir / "images"
-            for candidate_dir in (images_dir, cal_dir):
-                if candidate_dir.is_dir() and any(
-                    p.is_file() and p.suffix.lower() in ALLOWED_IMAGE_EXTS
-                    for p in candidate_dir.iterdir()
-                ):
-                    return True
-            return False
+            current_path = str(config.get("model", {}).get("path", "") or "").strip()
+            if not current_path or model_error is not None:
+                return False
+            try:
+                model_file = local_model_path(adapter.cmon_dir, current_path)
+            except ValueError:
+                return False
+            return model_file.is_file()
 
         def _has_required_model_script() -> bool:
             has_script_field = any(f.get("key") == "optimize.model_script" for f in adapter.config_fields)
@@ -871,12 +884,17 @@ def vendor_config_page(slug: str):
                 return True
             raw_script = str(get_nested(config, "optimize.model_script") or "").strip()
             if not raw_script:
-                return False
+                return True
             try:
                 script_path = local_model_path(adapter.cmon_dir, raw_script)
             except ValueError:
                 return False
-            return script_path.is_file() and script_path.stat().st_size > 0
+            if script_path.is_file() and script_path.stat().st_size > 0:
+                return True
+            if raw_script == "model_script.alls":
+                default_alls = PROJECT_ROOT / "vendor_containers" / "hailo" / "cmon" / "model_script.alls"
+                return default_alls.is_file() and default_alls.stat().st_size > 0
+            return False
 
         def get_preflight_error() -> str | None:
             current_path = str(config.get("model", {}).get("path", "") or "").strip()
@@ -900,8 +918,6 @@ def vendor_config_page(slug: str):
             )
             if cfg_err:
                 return cfg_err
-            if not _has_calibration_data():
-                return "Upload a calibration image folder to enable export."
             if not _has_required_model_script():
                 return "Upload a Hailo model script (.alls) to enable export."
             selected_ver = str(config.get("docker_version") or "").strip() or active_docker_ver
@@ -924,6 +940,7 @@ def vendor_config_page(slug: str):
             return read_active_run_state(adapter.cmon_dir) is not None
 
         def update_export_state(preserve_terminal_status: bool = False):
+            calibration_badge.set_visibility(_should_show_synthetic_badge())
             if _is_export_active():
                 export_button.props("color=negative")
                 export_button.set_enabled(False)
@@ -1372,6 +1389,12 @@ def vendor_config_page(slug: str):
         with ui.element("div").classes("sticky-export-bar"):
             with ui.row().classes("items-center justify-between w-full gap-3"):
                 with ui.column().classes("gap-1 flex-1"):
+                    calibration_badge = (
+                        ui.label(f"▲ {SYNTHETIC_CALIBRATION_BADGE}")
+                        .classes("save-indicator warning calibration-warning-badge")
+                        .style("margin-bottom:0; width:fit-content;")
+                    )
+                    calibration_badge.set_visibility(False)
                     export_status = ui.label("").classes("text-sm")
                     ui.label(adapter.export_hint).classes("export-hint-text")
                 ui.button(
@@ -1600,6 +1623,9 @@ def history_page():
                     <span :class="props.row.status === 'completed' ? 'save-indicator saved history-status-pill' : 'save-indicator missing history-status-pill'">
                         {{ props.row.status === 'completed' ? '● Completed' : '▲ Failed' }}
                     </span>
+                    <span v-if="props.row.calibration_warning_badge" class="save-indicator warning history-status-pill">
+                        ▲ {{ props.row.calibration_warning_badge }}
+                    </span>
                 </div>
             </q-td>
             """,
@@ -1665,6 +1691,8 @@ def history_page():
                 prov_tag = "Measured" if src == "measured" else "Estimated" if src == "estimated" else ""
                 if meta.get("device"):
                     prov_tag = f"{prov_tag} · {meta['device']}".strip(" ·")
+                cal_src = str(r.get("calibration_source") or "").strip().lower()
+                cal_badge = SYNTHETIC_CALIBRATION_BADGE if cal_src == "synthetic" else ""
                 rows.append(
                     {
                         **r,
@@ -1672,6 +1700,7 @@ def history_page():
                         "io_lines": io_lines,
                         "can_download": r.get("status") == "completed" and has_files,
                         "metric_provenance_label": prov_tag,
+                        "calibration_warning_badge": cal_badge,
                     }
                 )
             history_table.rows = rows

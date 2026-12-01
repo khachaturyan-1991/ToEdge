@@ -58,6 +58,10 @@ class QaiHubAdapter(VendorAdapter):
         return "Submits and downloads compiled/profiled artifacts from Qualcomm AI Hub into the configured output directory."
 
     @property
+    def uses_local_calibration(self) -> bool:
+        return False
+
+    @property
     def config_fields(self) -> list[dict]:
         return [
             {

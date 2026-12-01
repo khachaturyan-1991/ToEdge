@@ -12,6 +12,12 @@ from threading import Lock, Timer
 import time
 from uuid import uuid4
 
+from app.core.calibration_pipeline import (
+    DEFAULT_SYNTHETIC_SAMPLES,
+    SYNTHETIC_CALIBRATION_BADGE,
+    detect_calibration_source,
+    generate_synthetic_calibration_dataset,
+)
 from app.core.config import load_config, save_config
 from app.core.docker_runner import (
     DockerRunner,
@@ -28,7 +34,12 @@ from app.core.history_db import (
     stage_run_artifacts,
     summarize_settings,
 )
-from app.core.model_inputs import inspect_inputs, config_with_inputs, local_model_path
+from app.core.model_inputs import (
+    config_with_inputs,
+    extract_shape_hw_and_layout,
+    inspect_inputs,
+    local_model_path,
+)
 from app.core.workspace_paths import resolve_cmon_path
 from app.vendors.base import VendorAdapter
 
@@ -107,6 +118,10 @@ def snapshot_job_inputs(config: dict, root: Path, job_dir: Path) -> dict:
             raw_script = str(sec["model_script"]).strip()
             if raw_script:
                 src_script = resolve_cmon_path(root, raw_script)
+                if not src_script.is_file() and raw_script == "model_script.alls":
+                    bundled_alls = PROJECT_ROOT / "vendor_containers" / "hailo" / "cmon" / "model_script.alls"
+                    if bundled_alls.is_file():
+                        src_script = bundled_alls
                 if src_script.is_file():
                     dst_script = job_dir / f"{section_key}_{src_script.name}"
                     _hardlink_or_copy(src_script, dst_script)
@@ -359,15 +374,22 @@ def build_run_manifest(
     fps: float | None,
     metric_source: str | None = None,
     metric_meta: dict | None = None,
+    calibration_source: str | None = None,
 ) -> dict:
     """Construct a per-run provenance manifest capturing toolchain, input hashes, and effective config."""
     cal_sha = None
     script_sha = None
+    resolved_cal_source = str(calibration_source).strip().lower() if calibration_source else None
     if root is not None:
         cal_raw = str((effective_config.get("calibration") or {}).get("directory") or "").strip()
         if cal_raw:
             try:
-                cal_sha = _compute_dir_sha256(resolve_cmon_path(root, cal_raw))
+                cal_path = resolve_cmon_path(root, cal_raw)
+                cal_sha = _compute_dir_sha256(cal_path)
+                if resolved_cal_source is None:
+                    detected = detect_calibration_source(cal_path)
+                    if detected in ("uploaded", "synthetic"):
+                        resolved_cal_source = detected
             except Exception:
                 pass
         opt_script = str((effective_config.get("optimize") or {}).get("model_script") or "").strip()
@@ -384,10 +406,12 @@ def build_run_manifest(
         "recorded_at_unix": time.time(),
         "git_revision": _get_git_revision(),
         "docker": image_provenance,
+        "calibration_source": resolved_cal_source,
         "inputs": {
             "model_path": str((effective_config.get("model") or {}).get("path") or ""),
             "model_sha256": _compute_file_sha256(model_file),
             "calibration_sha256": cal_sha,
+            "calibration_source": resolved_cal_source,
             "model_script_sha256": script_sha,
         },
         "effective_config": effective_config,
@@ -620,6 +644,12 @@ def _finalize_reconciled_run(root: Path, state: dict, exit_code: int | None) -> 
     except ValueError:
         db_path = None if os.environ.get("TOEDGE_HISTORY_DB") else (root / "history.db")
 
+    cal_source_rec = str(state.get("calibration_source") or "").strip().lower() or None
+    if cal_source_rec is None and (job_dir / "calibration").is_dir():
+        detected = detect_calibration_source(job_dir / "calibration")
+        if detected in ("uploaded", "synthetic"):
+            cal_source_rec = detected
+
     if job_dir.is_dir():
         try:
             manifest = build_run_manifest(
@@ -634,6 +664,7 @@ def _finalize_reconciled_run(root: Path, state: dict, exit_code: int | None) -> 
                 artifact_paths=artifact_paths,
                 latency_ms=None,
                 fps=None,
+                calibration_source=cal_source_rec,
             )
             (job_dir / "run_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         except Exception:
@@ -653,6 +684,7 @@ def _finalize_reconciled_run(root: Path, state: dict, exit_code: int | None) -> 
             status=status,
             artifact_name=artifact_name,
             artifact_paths=artifact_paths,
+            calibration_source=cal_source_rec,
             db_path=db_path,
         )
     except Exception:
@@ -843,6 +875,7 @@ class ConversionJob:
         self.fps: float | None = None
         self.metric_source: str | None = None
         self.metric_meta: dict = {}
+        self.calibration_source: str | None = None
         self.cancel_requested: bool = False
         self._timed_out: bool = False
         self._active_runner = None
@@ -959,7 +992,113 @@ class ConversionJob:
             job_dir = root / 'output' / '.jobs' / job_id
             job_dir.mkdir(parents=True)
             self._job_dir = job_dir
+
+            from app.vendors import get_vendor_adapter
+
+            real_adapter = (
+                adapter
+                if isinstance(adapter, VendorAdapter)
+                else get_vendor_adapter(self.vendor_slug)
+            )
+            uses_local_cal = (
+                real_adapter.uses_local_calibration
+                if real_adapter is not None
+                else (self.vendor_slug in ('qualcomm', 'hailo', 'nxp', 'deepx'))
+            )
+
+            cal_source: str = 'none'
+            if uses_local_cal:
+                raw_cal_dir = (
+                    str((self.config.get('calibration') or {}).get('directory') or 'calibration/').strip()
+                    or 'calibration/'
+                )
+                src_cal = resolve_cmon_path(root, raw_cal_dir)
+                cal_source = detect_calibration_source(src_cal)
+                if (
+                    cal_source != 'uploaded'
+                    and isinstance(self.config.get('inputs'), dict)
+                    and isinstance(self.config['inputs'].get('calibration'), dict)
+                ):
+                    raw_cal_path = str(self.config['inputs']['calibration'].get('path') or '').strip()
+                    if raw_cal_path:
+                        src_cal_file = resolve_cmon_path(root, raw_cal_path)
+                        if (
+                            src_cal_file.is_file()
+                            and src_cal_file.stat().st_size > 0
+                            and detect_calibration_source(src_cal_file.parent) != 'synthetic'
+                        ):
+                            cal_source = 'uploaded'
+
             self.config = snapshot_job_inputs(self.config, root, job_dir)
+
+            if uses_local_cal:
+                dst_cal = job_dir / 'calibration'
+                if cal_source == 'uploaded':
+                    self.calibration_source = 'uploaded'
+                    if (
+                        real_adapter is not None
+                        and (dst_cal / 'images').is_dir()
+                        and not any(dst_cal.glob('*.npy'))
+                    ):
+                        real_adapter.prepare_calibration(self.config, dest_dir=dst_cal)
+                    if dst_cal.is_dir():
+                        rel_cal = dst_cal.relative_to(root).as_posix()
+                        self.config.setdefault('calibration', {})['directory'] = rel_cal
+                        if self.vendor_slug == 'hailo' and (dst_cal / 'data.npy').is_file():
+                            inputs_cal = self.config.setdefault('inputs', {}).setdefault('calibration', {})
+                            inputs_cal['mode'] = 'npy'
+                            inputs_cal['path'] = f'{rel_cal}/data.npy'
+                else:
+                    if dst_cal.is_dir():
+                        shutil.rmtree(dst_cal)
+                    cal_fmt = (
+                        real_adapter.calibration_format
+                        if real_adapter is not None
+                        else ('stacked_nhwc_uint8' if self.vendor_slug == 'hailo' else 'individual_nchw_float')
+                    )
+                    write_pngs = (
+                        real_adapter.requires_calibration_pngs
+                        if real_adapter is not None
+                        else (self.vendor_slug == 'deepx')
+                    )
+                    max_samples = real_adapter.max_calibration_samples if real_adapter is not None else 1024
+                    raw_num = (self.config.get('calibration') or {}).get('num_samples')
+                    try:
+                        num_samples = int(raw_num) if raw_num is not None else DEFAULT_SYNTHETIC_SAMPLES
+                    except (TypeError, ValueError):
+                        num_samples = DEFAULT_SYNTHETIC_SAMPLES
+                    num_samples = max(1, min(num_samples, max_samples))
+                    inp0 = inputs[0]
+                    try:
+                        _, _, layout = extract_shape_hw_and_layout(inp0['shape'])
+                    except ValueError:
+                        layout = 'NCHW'
+                    generated_count = generate_synthetic_calibration_dataset(
+                        output_dir=dst_cal,
+                        shape=inp0['shape'],
+                        dtype=inp0.get('dtype', 'float32'),
+                        fmt=cal_fmt,
+                        num_samples=num_samples,
+                        seed=42,
+                        layout=layout,  # type: ignore[arg-type]
+                        write_pngs=write_pngs,
+                    )
+                    rel_cal = dst_cal.relative_to(root).as_posix()
+                    self.config.setdefault('calibration', {})['directory'] = rel_cal
+                    if self.vendor_slug == 'hailo' or (
+                        isinstance(self.config.get('inputs'), dict)
+                        and isinstance(self.config['inputs'].get('calibration'), dict)
+                    ):
+                        inputs_cal = self.config.setdefault('inputs', {}).setdefault('calibration', {})
+                        inputs_cal['mode'] = 'npy'
+                        inputs_cal['path'] = f'{rel_cal}/data.npy'
+                    self.calibration_source = 'synthetic'
+                    self.logs.append(
+                        f'Warning: {SYNTHETIC_CALIBRATION_BADGE} — generated {generated_count} synthetic calibration sample(s).\n'
+                    )
+            else:
+                self.calibration_source = None
+
             snapshot = job_dir / 'config.yaml'
             save_config(self.config, str(snapshot))
             protected_jobs, protected_models, _ = collect_protected_workspace_subdirs(
@@ -1039,6 +1178,7 @@ class ConversionJob:
                 'model_path': str((self.config.get('model') or {}).get('path') or ''),
                 'effective_config': self.config,
                 'image_provenance': self._image_provenance,
+                'calibration_source': self.calibration_source,
                 'status': 'running',
                 'started_at': time.time(),
                 'started_at_ns': start_ns,
@@ -1285,6 +1425,7 @@ class ConversionJob:
                     fps=fps,
                     metric_source=metric_source,
                     metric_meta=metric_meta,
+                    calibration_source=self.calibration_source,
                 )
                 (self._job_dir / 'run_manifest.json').write_text(
                     json.dumps(manifest, indent=2),
@@ -1304,6 +1445,7 @@ class ConversionJob:
                 latency_ms=latency_ms,
                 metric_source=metric_source,
                 metric_meta=metric_meta,
+                calibration_source=self.calibration_source,
                 db_path=db_path,
             )
         except Exception:

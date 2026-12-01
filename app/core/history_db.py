@@ -56,7 +56,8 @@ def init_db(db_path: Path | str | None = None) -> Path:
                 fps REAL,
                 latency_ms REAL,
                 metric_source TEXT,
-                metric_meta TEXT
+                metric_meta TEXT,
+                calibration_source TEXT
             )
             """
         )
@@ -71,6 +72,8 @@ def init_db(db_path: Path | str | None = None) -> Path:
             conn.execute("ALTER TABLE conversions ADD COLUMN metric_source TEXT")
         if "metric_meta" not in existing_cols:
             conn.execute("ALTER TABLE conversions ADD COLUMN metric_meta TEXT")
+        if "calibration_source" not in existing_cols:
+            conn.execute("ALTER TABLE conversions ADD COLUMN calibration_source TEXT")
         conn.commit()
     return target
 
@@ -115,6 +118,7 @@ def record_conversion(
     latency_ms: float | None = None,
     metric_source: str | None = None,
     metric_meta: dict | None = None,
+    calibration_source: str | None = None,
     run_id: str | None = None,
     created_at: str | None = None,
     db_path: Path | str | None = None,
@@ -128,6 +132,7 @@ def record_conversion(
     lat_val = float(latency_ms) if latency_ms is not None else None
     meta_dict = dict(metric_meta) if isinstance(metric_meta, dict) else {}
     src_val = str(metric_source or meta_dict.get("source") or "").strip().lower() or None
+    cal_src_val = str(calibration_source or "").strip().lower() or None
     if src_val and (fps_val is not None or lat_val is not None):
         meta_dict.setdefault("source", src_val)
         meta_dict.setdefault("units", {"latency": "ms", "throughput": "fps"})
@@ -138,8 +143,8 @@ def record_conversion(
             INSERT OR REPLACE INTO conversions (
                 id, created_at, vendor_slug, vendor_name, original_model_name,
                 io_details, settings_summary, status, artifact_name, artifact_paths,
-                fps, latency_ms, metric_source, metric_meta
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                fps, latency_ms, metric_source, metric_meta, calibration_source
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 rec_id,
@@ -156,6 +161,7 @@ def record_conversion(
                 lat_val,
                 src_val,
                 meta_json,
+                cal_src_val,
             ),
         )
         conn.commit()
@@ -174,6 +180,7 @@ def record_conversion(
         "latency_ms": lat_val,
         "metric_source": src_val,
         "metric_meta": meta_dict,
+        "calibration_source": cal_src_val,
     }
 
 
@@ -187,6 +194,9 @@ def _row_to_dict(row: sqlite3.Row) -> dict:
     data["fps"] = float(data["fps"]) if data.get("fps") is not None else None
     data["latency_ms"] = float(data["latency_ms"]) if data.get("latency_ms") is not None else None
     data["metric_source"] = str(data["metric_source"]).strip() if data.get("metric_source") else None
+    data["calibration_source"] = (
+        str(data["calibration_source"]).strip().lower() if data.get("calibration_source") else None
+    )
     try:
         raw_meta = json.loads(data.get("metric_meta") or "{}")
         data["metric_meta"] = raw_meta if isinstance(raw_meta, dict) else {}
@@ -218,10 +228,11 @@ def list_conversions(
             "LOWER(io_details) LIKE ? OR "
             "LOWER(vendor_name) LIKE ? OR "
             "LOWER(settings_summary) LIKE ? OR "
-            "LOWER(artifact_name) LIKE ?"
+            "LOWER(artifact_name) LIKE ? OR "
+            "LOWER(COALESCE(calibration_source, '')) LIKE ?"
             ")"
         )
-        params.extend([pattern] * 5)
+        params.extend([pattern] * 6)
 
     if clauses:
         query += " WHERE " + " AND ".join(clauses)

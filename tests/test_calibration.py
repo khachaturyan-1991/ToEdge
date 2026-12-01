@@ -1,3 +1,4 @@
+import json
 import struct
 import subprocess
 import sys
@@ -6,10 +7,14 @@ import unittest
 import zlib
 from pathlib import Path
 import numpy as np
+from PIL import Image
 import yaml
 
 from app.core.calibration_pipeline import (
+    CALIBRATION_SPEC_FILENAME,
+    detect_calibration_source,
     generate_calibration_dataset,
+    generate_synthetic_calibration_dataset,
     resolve_target_hw_dtype_and_layout,
 )
 from app.core.model_inputs import extract_shape_hw_and_layout
@@ -114,6 +119,128 @@ class CalibrationTests(unittest.TestCase):
             self.assertEqual(samples[0][0].shape, (1, 8, 10, 3))
             # Top row is letterbox pad (114 / 255.0)
             self.assertAlmostEqual(float(samples[0][0][0, 0, 0, 0]), 114.0 / 255.0, places=4)
+
+    def test_synthetic_calibration_dataset_all_vendors_nchw_nhwc_and_determinism(self):
+        from vendor_containers.deepx.cmon.app.convert import _prepare_calibration_images
+        from vendor_containers.nxp.cmon.app.dataloader import create_representative_dataset
+
+        for input_shape, expected_layout in (([1, 3, 12, 16], "NCHW"), ([1, 12, 16, 3], "NHWC")):
+            for dtype in ("float32", "float16"):
+                # 1. Qualcomm & NXP: 00000.npy .. {N-1:05d}.npy in [0.0, 1.0) matching shape and dtype
+                with self.subTest(vendor="qualcomm_nxp", layout=expected_layout, dtype=dtype), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    cal_dir = root / "calibration"
+                    count = generate_synthetic_calibration_dataset(
+                        output_dir=cal_dir,
+                        shape=input_shape,
+                        dtype=dtype,
+                        fmt="individual_nchw_float",
+                        num_samples=6,
+                        seed=42,
+                        layout=expected_layout,
+                        write_pngs=False,
+                    )
+                    self.assertEqual(count, 6)
+                    self.assertEqual(detect_calibration_source(cal_dir), "synthetic")
+                    spec = json.loads((cal_dir / CALIBRATION_SPEC_FILENAME).read_text(encoding="utf-8"))
+                    self.assertEqual(spec["source"], "synthetic")
+
+                    npy_files = sorted(cal_dir.glob("*.npy"))
+                    self.assertEqual([p.name for p in npy_files], [f"{i:05d}.npy" for i in range(6)])
+                    arr0 = np.load(npy_files[0])
+                    self.assertEqual(arr0.shape, tuple(input_shape))
+                    self.assertEqual(arr0.dtype, np.dtype(dtype))
+                    self.assertTrue(np.all((arr0 >= 0.0) & (arr0 < 1.0)))
+
+                    # Determinism check with identical seed
+                    cal_dir_2 = root / "calibration_repeat"
+                    generate_synthetic_calibration_dataset(
+                        output_dir=cal_dir_2,
+                        shape=input_shape,
+                        dtype=dtype,
+                        fmt="individual_nchw_float",
+                        num_samples=6,
+                        seed=42,
+                        layout=expected_layout,
+                    )
+                    self.assertTrue(np.array_equal(arr0, np.load(cal_dir_2 / "00000.npy")))
+
+                    # Qualcomm 2raw.py compatibility
+                    q_cfg = root / "q_config.yaml"
+                    q_cfg.write_text(
+                        yaml.safe_dump(
+                            {
+                                "calibration": {
+                                    "directory": str(cal_dir),
+                                    "input_shape": input_shape,
+                                    "dtype": dtype,
+                                },
+                                "output": {"directory": str(root / "q_out")},
+                            }
+                        )
+                    )
+                    res = subprocess.run([sys.executable, str(SCRIPT), "--config", str(q_cfg)], capture_output=True, text=True)
+                    self.assertEqual(res.returncode, 0, res.stderr)
+
+                    # NXP representative dataset compatibility
+                    nxp_gen = create_representative_dataset(
+                        {"calibration": {"directory": str(cal_dir), "input_shape": input_shape}}
+                    )
+                    nxp_samples = list(nxp_gen())
+                    self.assertEqual(len(nxp_samples), 6)
+                    self.assertEqual(nxp_samples[0][0].shape, (1, 12, 16, 3))
+
+                # 2. Hailo: stacked data.npy with shape [N, H, W, 3] and uint8 values in 0..255
+                with self.subTest(vendor="hailo", layout=expected_layout, dtype=dtype), tempfile.TemporaryDirectory() as tmp:
+                    cal_dir = Path(tmp) / "calibration"
+                    count = generate_synthetic_calibration_dataset(
+                        output_dir=cal_dir,
+                        shape=input_shape,
+                        dtype=dtype,
+                        fmt="stacked_nhwc_uint8",
+                        num_samples=8,
+                        seed=42,
+                        layout=expected_layout,
+                    )
+                    self.assertEqual(count, 8)
+                    self.assertEqual(detect_calibration_source(cal_dir), "synthetic")
+                    spec = json.loads((cal_dir / CALIBRATION_SPEC_FILENAME).read_text(encoding="utf-8"))
+                    self.assertEqual(spec["source"], "synthetic")
+                    stacked = np.load(cal_dir / "data.npy")
+                    self.assertEqual(stacked.shape, (8, 12, 16, 3))
+                    self.assertEqual(stacked.dtype, np.uint8)
+                    self.assertTrue(np.all((stacked >= 0) & (stacked <= 255)))
+
+                # 3. DEEPX: per-sample .npy tensors AND synthetic (W, H) .png images in calibration/
+                with self.subTest(vendor="deepx", layout=expected_layout, dtype=dtype), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    cal_dir = root / "calibration"
+                    count = generate_synthetic_calibration_dataset(
+                        output_dir=cal_dir,
+                        shape=input_shape,
+                        dtype=dtype,
+                        fmt="individual_nchw_float",
+                        num_samples=5,
+                        seed=42,
+                        layout=expected_layout,
+                        write_pngs=True,
+                    )
+                    self.assertEqual(count, 5)
+                    self.assertEqual(detect_calibration_source(cal_dir), "synthetic")
+                    spec = json.loads((cal_dir / CALIBRATION_SPEC_FILENAME).read_text(encoding="utf-8"))
+                    self.assertEqual(spec["source"], "synthetic")
+
+                    npy_files = sorted(cal_dir.glob("*.npy"))
+                    png_files = sorted(cal_dir.glob("*.png"))
+                    self.assertEqual(len(npy_files), 5)
+                    self.assertEqual(len(png_files), 5)
+                    self.assertEqual(np.load(npy_files[0]).shape, tuple(input_shape))
+                    with Image.open(png_files[0]) as im:
+                        self.assertEqual(im.size, (16, 12))  # (W, H)
+
+                    dx_dir, dx_count = _prepare_calibration_images(cal_dir, root / "dx_out", height=12, width=16)
+                    self.assertEqual(dx_count, 5)
+                    self.assertTrue((dx_dir / "00000.png").is_file())
 
 
 if __name__ == '__main__':

@@ -10,7 +10,11 @@ from uuid import uuid4
 
 from nicegui import ui, run as ng_run
 
-from app.core.calibration_pipeline import ALLOWED_IMAGE_EXTS, deduplicate_image_filename
+from app.core.calibration_pipeline import (
+    ALLOWED_IMAGE_EXTS,
+    deduplicate_image_filename,
+    detect_calibration_source,
+)
 from app.core.config import get_nested, set_nested
 from app.core.converter import get_export_lock
 from app.core.docker_runner import check_vendor_image
@@ -281,13 +285,17 @@ def _render_slider_field(
 
 def _render_folder_field(adapter, config: dict, key: str, help_text: str, autosave_fn, ui_mod, run_mod) -> None:
     cal_dir = adapter.cmon_dir / "calibration"
+    cal_src = detect_calibration_source(cal_dir)
     existing_count = len(list(cal_dir.glob("*.npy"))) if cal_dir.is_dir() else 0
-    if (cal_dir / "data.npy").is_file():
-        cal_status_text = "Calibration dataset ready (calibration/data.npy)"
-    elif existing_count:
-        cal_status_text = f"{existing_count} .npy file(s) in calibration/"
+    if cal_src == "uploaded":
+        if (cal_dir / "data.npy").is_file():
+            cal_status_text = "Calibration dataset ready (calibration/data.npy)"
+        elif existing_count:
+            cal_status_text = f"{existing_count} .npy file(s) in calibration/"
+        else:
+            cal_status_text = "Calibration images ready in calibration/images/"
     else:
-        cal_status_text = "No calibration files uploaded yet."
+        cal_status_text = "No calibration folder uploaded (synthetic calibration will be generated automatically)."
 
     async def upload_calibration_folder(event, k=key, dest_dir=cal_dir):
         export_lock = get_export_lock(adapter.slug)

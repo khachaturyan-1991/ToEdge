@@ -37,6 +37,8 @@
     --accent-subtle:          rgba(107, 138, 255, 0.14);
     --status-positive:        #34d399;
     --status-positive-bg:     rgba(52, 211, 153, 0.12);
+    --status-warning:         #fbbf24;
+    --status-warning-bg:      rgba(251, 191, 36, 0.14);
     --status-negative:        #f87171;
     --status-negative-bg:     rgba(248, 113, 113, 0.12);
 
@@ -104,6 +106,8 @@ body.light-mode {
     --accent:                 #4f6ef7;
     --accent-hover:           #3b5ae0;
     --accent-subtle:          rgba(79, 110, 247, 0.10);
+    --status-warning:         #b45309;
+    --status-warning-bg:      rgba(245, 158, 11, 0.14);
 
     --highlight-inner:        inset 0 1px 0 rgba(255, 255, 255, 0.85);
     --highlight-inner-strong: inset 0 1px 0 rgba(255, 255, 255, 1);

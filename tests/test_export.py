@@ -1734,6 +1734,143 @@ class ExportTests(unittest.TestCase):
                 "performance_param(compiler_optimization_level=0)\n"
             )
 
+    def test_synthetic_calibration_auto_generation_manifest_and_ui_export_validation(self):
+        import json
+        from PIL import Image
+        import numpy as np
+        from app.core.calibration_pipeline import SYNTHETIC_CALIBRATION_BADGE
+        from app.core.history_db import get_conversion, list_conversions
+        from app.vendors.deepx import DeepxAdapter
+        from app.vendors.hailo import HailoAdapter
+        from app.vendors.nxp import NxpAdapter
+        from app.vendors.qaihub import QaiHubAdapter
+        from app.vendors.qualcomm import QualcommAdapter
+
+        vendor_specs = [
+            ("qualcomm", QualcommAdapter, ["model.cpp", "model.bin"]),
+            ("hailo", HailoAdapter, ["model.hef"]),
+            ("nxp", NxpAdapter, ["model.tflite"]),
+            ("deepx", DeepxAdapter, ["model.dxnn"]),
+        ]
+
+        # 1. ConversionJob automatically generates synthetic calibration for NCHW & NHWC inputs
+        # across all 4 local vendors when only an .onnx file is uploaded, and records calibration_source="synthetic"
+        for slug, adapter_cls, expected_outputs in vendor_specs:
+            for shape, layout_name in (([1, 3, 16, 20], "NCHW"), ([1, 16, 20, 3], "NHWC")):
+                with self.subTest(vendor=slug, layout=layout_name), tempfile.TemporaryDirectory() as tmp:
+                    cmon = Path(tmp)
+
+                    class LocalAdapter(adapter_cls):
+                        @property
+                        def active_config_path(self):
+                            return cmon / "config.yaml"
+
+                    adapter = LocalAdapter()
+                    self.assertTrue(adapter.uses_local_calibration)
+                    write_model(cmon / "models" / "net.onnx", [tensor_input("images", shape, TensorProto.FLOAT)])
+                    out_dir = cmon / "output"
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    for fname in expected_outputs:
+                        (out_dir / fname).write_bytes(b"COMPILED_ARTIFACT")
+
+                    runner = Mock()
+                    runner.run_container.return_value = f"{slug}-cid"
+                    runner.stream_logs.return_value = [b"ok\n"]
+                    runner.wait.return_value = 0
+
+                    cfg = {"model": {"path": "models/net.onnx"}, "output": {"directory": "output", "name": "model"}}
+                    job = ConversionJob(slug, cfg)
+                    job.start(adapter, lambda r=runner: r)
+
+                    self.assertEqual(job.status, "completed", job.error)
+                    self.assertEqual(job.calibration_source, "synthetic")
+                    self.assertIn(SYNTHETIC_CALIBRATION_BADGE, "".join(job.logs))
+                    job_cal = job._job_dir / "calibration"
+                    self.assertTrue(job_cal.is_dir())
+                    if slug == "hailo":
+                        stacked = np.load(job_cal / "data.npy")
+                        self.assertEqual(stacked.shape, (32, 16, 20, 3))
+                        self.assertEqual(stacked.dtype, np.uint8)
+                    elif slug == "deepx":
+                        self.assertEqual(len(list(job_cal.glob("*.npy"))), 32)
+                        pngs = sorted(job_cal.glob("*.png"))
+                        self.assertEqual(len(pngs), 32)
+                        with Image.open(pngs[0]) as im:
+                            self.assertEqual(im.size, (20, 16))
+                    else:
+                        npys = sorted(job_cal.glob("*.npy"))
+                        self.assertEqual(len(npys), 32)
+                        self.assertEqual(np.load(npys[0]).shape, tuple(shape))
+
+                    manifest = json.loads((job._job_dir / "run_manifest.json").read_text(encoding="utf-8"))
+                    self.assertEqual(manifest["calibration_source"], "synthetic")
+                    self.assertEqual(manifest["inputs"]["calibration_source"], "synthetic")
+
+                    rec = get_conversion(job.run_id, db_path=cmon / "history.db")
+                    self.assertIsNotNone(rec)
+                    self.assertEqual(rec["calibration_source"], "synthetic")
+                    self.assertEqual(len(list_conversions(search="synthetic", db_path=cmon / "history.db")), 1)
+
+        # 2. QAI Hub skips synthetic calibration generation completely
+        with tempfile.TemporaryDirectory() as qtmp:
+            qcmon = Path(qtmp)
+
+            class LocalQaiHub(QaiHubAdapter):
+                @property
+                def active_config_path(self):
+                    return qcmon / "config.yaml"
+
+            qadapter = LocalQaiHub()
+            self.assertFalse(qadapter.uses_local_calibration)
+            write_model(qcmon / "models" / "net.onnx", [tensor_input("images", [1, 3, 16, 20], TensorProto.FLOAT)])
+            (qcmon / "output").mkdir(parents=True, exist_ok=True)
+            (qcmon / "output" / "model.dlc").write_bytes(b"DLC")
+            qrunner = Mock()
+            qrunner.run_container.return_value = "qaihub-cid"
+            qrunner.stream_logs.return_value = [b"ok\n"]
+            qrunner.wait.return_value = 0
+
+            qjob = ConversionJob("qaihub", {"model": {"path": "models/net.onnx"}, "output": {"directory": "output", "name": "model"}})
+            qjob.start(qadapter, lambda: qrunner)
+            self.assertEqual(qjob.status, "completed", qjob.error)
+            self.assertIsNone(qjob.calibration_source)
+            self.assertFalse((qjob._job_dir / "calibration").exists())
+            qmanifest = json.loads((qjob._job_dir / "run_manifest.json").read_text(encoding="utf-8"))
+            self.assertIsNone(qmanifest["calibration_source"])
+
+        # 3. Uploaded calibration records calibration_source="uploaded"
+        with tempfile.TemporaryDirectory() as utmp:
+            ucmon = Path(utmp)
+
+            class UploadedNxp(NxpAdapter):
+                @property
+                def active_config_path(self):
+                    return ucmon / "config.yaml"
+
+            uadapter = UploadedNxp()
+            write_model(ucmon / "models" / "net.onnx", [tensor_input("images", [1, 3, 16, 20], TensorProto.FLOAT)])
+            ucal = ucmon / "calibration"
+            ucal.mkdir(parents=True)
+            np.save(ucal / "00000.npy", np.zeros((1, 3, 16, 20), dtype=np.float32))
+            (ucmon / "output").mkdir(parents=True, exist_ok=True)
+            (ucmon / "output" / "model.tflite").write_bytes(b"TFLITE")
+            urunner = Mock()
+            urunner.run_container.return_value = "nxp-cid"
+            urunner.stream_logs.return_value = [b"ok\n"]
+            urunner.wait.return_value = 0
+
+            ujob = ConversionJob("nxp", {"model": {"path": "models/net.onnx"}, "calibration": {"directory": "calibration/"}, "output": {"directory": "output", "name": "model"}})
+            ujob.start(uadapter, lambda: urunner)
+            self.assertEqual(ujob.status, "completed", ujob.error)
+            self.assertEqual(ujob.calibration_source, "uploaded")
+            umanifest = json.loads((ujob._job_dir / "run_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(umanifest["calibration_source"], "uploaded")
+
+        # 4. Verify UI source wires SYNTHETIC_CALIBRATION_BADGE in both vendor status bar and /history table
+        pages_src = (Path(__file__).resolve().parent.parent / "app" / "ui" / "pages.py").read_text(encoding="utf-8")
+        self.assertIn("SYNTHETIC_CALIBRATION_BADGE", pages_src)
+        self.assertIn("calibration_warning_badge", pages_src)
+
 
 if __name__ == '__main__':
     unittest.main()

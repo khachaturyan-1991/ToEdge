@@ -16,8 +16,11 @@ from app.core.workspace_paths import resolve_cmon_path
 
 ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg"}
 CalibrationFormat = Literal["individual_nchw_float", "individual_nhwc_float", "stacked_nhwc_uint8"]
+CalibrationSource = Literal["uploaded", "synthetic", "none"]
 InputLayout = Literal["NCHW", "NHWC"]
 CALIBRATION_SPEC_FILENAME = ".calibration_spec.json"
+DEFAULT_SYNTHETIC_SAMPLES = 32
+SYNTHETIC_CALIBRATION_BADGE = "Synthetic calibration — accuracy degraded"
 
 
 def deduplicate_image_filename(raw_name: str, seen_lower: set[str]) -> tuple[str, bool]:
@@ -187,6 +190,8 @@ def _has_cached_calibration_outputs(
         return False
     if not isinstance(meta, dict):
         return False
+    if meta.get("source") not in (None, "uploaded"):
+        return False
     if meta.get("spec_hash") != spec_hash or int(meta.get("sample_count", -1)) != expected_count:
         return False
     if fmt == "stacked_nhwc_uint8":
@@ -194,6 +199,51 @@ def _has_cached_calibration_outputs(
         return data_file.is_file() and data_file.stat().st_size > 0
     npy_files = [p for p in output_dir.glob("*.npy") if p.is_file() and p.stat().st_size > 0]
     return len(npy_files) == expected_count
+
+
+def detect_calibration_source(cal_dir: Path | None) -> CalibrationSource:
+    """
+    Inspect `cal_dir` and return `'uploaded'`, `'synthetic'`, or `'none'`.
+
+    - Returns `'uploaded'` when user images exist under `cal_dir/images` or non-synthetic
+      `.npy` / image files exist in `cal_dir`.
+    - Returns `'synthetic'` when `.calibration_spec.json` marks `"source": "synthetic"`
+      and no user images exist in `cal_dir/images`.
+    - Returns `'none'` otherwise.
+    """
+    if cal_dir is None or not cal_dir.is_dir():
+        return "none"
+
+    images_dir = cal_dir / "images"
+    if images_dir.is_dir() and any(
+        p.is_file() and p.suffix.lower() in ALLOWED_IMAGE_EXTS and p.stat().st_size > 0
+        for p in images_dir.iterdir()
+    ):
+        return "uploaded"
+
+    spec_file = cal_dir / CALIBRATION_SPEC_FILENAME
+    spec_source: str | None = None
+    if spec_file.is_file():
+        try:
+            meta = json.loads(spec_file.read_text(encoding="utf-8"))
+            if isinstance(meta, dict) and isinstance(meta.get("source"), str):
+                spec_source = meta["source"].strip().lower()
+        except (OSError, json.JSONDecodeError):
+            spec_source = None
+
+    has_npy = any(p.is_file() and p.stat().st_size > 0 for p in cal_dir.glob("*.npy"))
+    has_top_imgs = any(
+        p.is_file() and p.suffix.lower() in ALLOWED_IMAGE_EXTS and p.stat().st_size > 0
+        for p in cal_dir.iterdir()
+    )
+
+    if spec_source == "synthetic":
+        return "synthetic" if (has_npy or has_top_imgs) else "none"
+
+    if has_npy or has_top_imgs:
+        return "uploaded"
+
+    return "none"
 
 
 def generate_calibration_dataset(
@@ -295,6 +345,7 @@ def generate_calibration_dataset(
         spec_file.write_text(
             json.dumps(
                 {
+                    "source": "uploaded",
                     "spec_hash": spec_hash,
                     "sample_count": sample_count,
                     "target_h": target_h,
@@ -310,3 +361,148 @@ def generate_calibration_dataset(
     except OSError:
         pass
     return sample_count
+
+
+def generate_synthetic_calibration_dataset(
+    output_dir: Path,
+    shape: list[int] | tuple[int, ...],
+    dtype: str = "float32",
+    fmt: CalibrationFormat = "individual_nchw_float",
+    num_samples: int = DEFAULT_SYNTHETIC_SAMPLES,
+    seed: int = 42,
+    layout: InputLayout = "NCHW",
+    write_pngs: bool = False,
+) -> int:
+    """
+    Deterministically synthesize calibration data matching the ONNX input tensor `shape` and `dtype`
+    using `np.random.default_rng(seed)` when the user has not uploaded a calibration folder.
+
+    - `qualcomm` & `nxp` (`individual_nchw_float` / `individual_nhwc_float`):
+      writes `00000.npy` .. `{N-1:05d}.npy` in `[0.0, 1.0)` matching `[1, 3, H, W]` or `[1, H, W, 3]`
+      (or general static `shape`) and `float32`/`float16`.
+    - `hailo` (`stacked_nhwc_uint8`):
+      writes stacked `data.npy` with shape `[N, H, W, 3]` and `uint8` values in `0..255`.
+    - `deepx` (`write_pngs=True`):
+      writes per-sample `.npy` tensors AND synthetic `(W, H)` `.png` images in `output_dir`
+      so `dxcom`'s `default_loader` can consume them directly.
+    - Writes `"source": "synthetic"` in `.calibration_spec.json`.
+    """
+    if isinstance(num_samples, bool) or not isinstance(num_samples, int) or num_samples <= 0:
+        raise ValueError(f"num_samples must be a positive integer; got {num_samples!r}")
+    if (
+        not isinstance(shape, (list, tuple))
+        or not shape
+        or any(isinstance(d, bool) or not isinstance(d, int) or d <= 0 for d in shape)
+    ):
+        raise ValueError(f"Expected static positive integer input shape; got {shape!r}")
+
+    dims = [int(d) for d in shape]
+    target_h: int | None = None
+    target_w: int | None = None
+    effective_layout: InputLayout = "NHWC" if layout == "NHWC" else "NCHW"
+
+    if len(dims) == 4 and dims[0] == 1 and (dims[1] == 3 or dims[3] == 3):
+        if dims[1] == 3 and dims[3] != 3:
+            target_h, target_w, effective_layout = dims[2], dims[3], "NCHW"
+        elif dims[3] == 3 and dims[1] != 3:
+            target_h, target_w, effective_layout = dims[1], dims[2], "NHWC"
+        else:
+            target_h, target_w = (dims[1], dims[2]) if effective_layout == "NHWC" else (dims[2], dims[3])
+    elif fmt in ("stacked_nhwc_uint8", "individual_nhwc_float") or write_pngs:
+        h_val, w_val, inferred = extract_shape_hw_and_layout(dims)
+        target_h, target_w = h_val, w_val
+        effective_layout = "NHWC" if inferred == "NHWC" else "NCHW"
+
+    if fmt == "stacked_nhwc_uint8":
+        if dtype not in ("float32", "float16", "uint8"):
+            raise ValueError(f"Unsupported input dtype for stacked_nhwc_uint8 calibration: {dtype!r}")
+    else:
+        if dtype not in ("float32", "float16"):
+            raise ValueError(f"Expected float32 or float16 input dtype; got {dtype!r}")
+
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for stale_npy in output_dir.glob("*.npy"):
+        stale_npy.unlink()
+    for stale_png in output_dir.glob("*.png"):
+        stale_png.unlink()
+
+    rng = np.random.default_rng(seed)
+
+    if fmt == "stacked_nhwc_uint8":
+        assert target_h is not None and target_w is not None
+        out_path = output_dir / "data.npy"
+        open_memmap = getattr(getattr(np, "lib", None), "format", None)
+        if open_memmap is not None and hasattr(open_memmap, "open_memmap"):
+            dataset = np.lib.format.open_memmap(
+                str(out_path),
+                mode="w+",
+                dtype=np.uint8,
+                shape=(num_samples, target_h, target_w, 3),
+            )
+            for index in range(num_samples):
+                sample_u8 = rng.integers(0, 256, size=(target_h, target_w, 3), dtype=np.uint8)
+                dataset[index] = sample_u8
+                if write_pngs:
+                    Image.fromarray(sample_u8, mode="RGB").save(output_dir / f"{index:05d}.png")
+            if hasattr(dataset, "flush"):
+                dataset.flush()
+            del dataset
+        else:
+            dataset = rng.integers(0, 256, size=(num_samples, target_h, target_w, 3), dtype=np.uint8)
+            np.save(out_path, dataset)
+            if write_pngs:
+                for index in range(num_samples):
+                    Image.fromarray(dataset[index], mode="RGB").save(output_dir / f"{index:05d}.png")
+    elif fmt in ("individual_nchw_float", "individual_nhwc_float"):
+        np_dtype = np.float16 if dtype == "float16" else np.float32
+        max_fp16_lt_one = np.nextafter(np.float16(1.0), np.float16(0.0))
+        if target_h is not None and target_w is not None:
+            use_nhwc = (effective_layout == "NHWC") or (fmt == "individual_nhwc_float")
+            tensor_shape: tuple[int, ...] = (
+                (1, target_h, target_w, 3) if use_nhwc else (1, 3, target_h, target_w)
+            )
+        else:
+            use_nhwc = False
+            tensor_shape = tuple(dims)
+
+        for index in range(num_samples):
+            sample_f32 = rng.random(tensor_shape, dtype=np.float32)
+            if np_dtype == np.float16:
+                tensor = np.minimum(sample_f32.astype(np.float16), max_fp16_lt_one)
+            else:
+                tensor = sample_f32
+            np.save(output_dir / f"{index:05d}.npy", np.ascontiguousarray(tensor))
+            if write_pngs:
+                assert target_h is not None and target_w is not None
+                hwc = sample_f32[0] if use_nhwc else np.transpose(sample_f32[0], (1, 2, 0))
+                rgb_u8 = np.clip(np.round(hwc * 255.0), 0, 255).astype(np.uint8)
+                Image.fromarray(rgb_u8, mode="RGB").save(output_dir / f"{index:05d}.png")
+    else:
+        raise ValueError(f"Unsupported calibration format: {fmt!r}")
+
+    spec_file = output_dir / CALIBRATION_SPEC_FILENAME
+    try:
+        spec_file.write_text(
+            json.dumps(
+                {
+                    "source": "synthetic",
+                    "sample_count": num_samples,
+                    "shape": dims,
+                    "target_h": target_h,
+                    "target_w": target_w,
+                    "dtype": "uint8" if fmt == "stacked_nhwc_uint8" else dtype,
+                    "model_dtype": dtype,
+                    "fmt": fmt,
+                    "layout": effective_layout,
+                    "seed": int(seed),
+                    "write_pngs": bool(write_pngs),
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+    return num_samples
