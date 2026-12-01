@@ -4,6 +4,8 @@
 
 Upload a model, prepare calibration data, and configure target hardware from one unified browser interface without manually installing conflicting vendor toolchains. Every conversion is tracked in a built-in history with performance metrics, making it easy to compare targets and download ready-to-run artifacts.
 
+![ToEdge Vendor Selection UI](docs/assets/ui-overview.png)
+
 ```mermaid
 flowchart LR
     A("<b>Input</b><br/>ONNX Model<br/>+ Calibration")
@@ -90,6 +92,15 @@ Multiple inputs are supported for inspection and configuration storage. **Multi-
 - Internet access for initial UI/Python package builds and `qaihub` cloud jobs.
 - **Qualcomm QAIRT Archive (Private / Not Committed)**: Building `qairt-local:<version>` requires a local QAIRT SDK `.zip` (default `v2.45.0.260326.zip` via `QAIRT_ZIP` in `.env`), uploaded on `/install` or placed in `vendor_containers/qualcomm/` (excluded from Git via `.gitignore`).
 - **Hailo SDK Wheel (Private / Not Committed)**: Building the Hailo container requires `hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl` or `hailo_dataflow_compiler-5.5.0-py3-none-linux_x86_64.whl` (or another version via `HAILO_WHL`), uploaded on `/install` or placed in `vendor_containers/hailo/` (excluded from Git via `.gitignore`).
+
+#### Obtaining Vendor SDKs
+| Vendor | Required Input | Where to Get It |
+| ------ | ------ | ------ |
+| **Qualcomm QAIRT** | QAIRT `.zip` (e.g. `v2.45.0.260326.zip`) | [Qualcomm AI Runtime SDK](https://www.qualcomm.com/developer/software/qualcomm-ai-runtime-sdk-qairt) or [Qualcomm Package Manager](https://qpm.qualcomm.com) (Qualcomm ID required) → upload on `/install`. |
+| **Qualcomm AI Hub** | API Token | Sign in at [aihub.qualcomm.com](https://aihub.qualcomm.com) → **Account → Settings → API Token** → paste on `/install`. |
+| **Hailo DFC** | `hailo_dataflow_compiler-*.whl` | [Hailo Developer Zone](https://hailo.ai/developer-zone/software-downloads/) (account required; 5.x for Hailo-10/15, 3.x for Hailo-8) → upload on `/install`. |
+| **NXP eIQ / LiteRT** | None | One-click build on `/install`. |
+| **DEEPX DX-COM** | None | One-click build on `/install` (pulls `dx-com` from PyPI). |
 
 ## Quick start
 
@@ -235,6 +246,7 @@ app/
     ├── nxp.py                      # NxpAdapter (NXP eIQ / LiteRT)
     └── deepx.py                    # DeepxAdapter (DEEPX DX-COM / DXNN)
 config_templates/                   # Default YAML templates (qualcomm.yaml, qaihub.yaml, hailo.yaml, nxp.yaml, deepx.yaml)
+docs/assets/ui-overview.png         # Landing page vendor selection UI screenshot
 scripts/
 ├── generate_reference_example.py   # Synthetic 4D RGB ONNX model and calibration dataset generator
 ├── publication_audit.py            # Pre-publication working tree and Git history hygiene scanner
