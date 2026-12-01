@@ -9,8 +9,8 @@ Upload a model, prepare calibration data, and configure target hardware from one
 ```mermaid
 flowchart LR
     A("<b>Input</b><br/>ONNX Model<br/>+ Calibration")
-    B("<b>⚡ ToEdge</b><br/>Configure · Quantize · Compile<br/><i>Qualcomm · Hailo · NXP · DEEPX</i>")
-    C("<b>Edge Artifacts</b><br/>.hef · .tflite · .dxnn<br/>.dlc · .cpp/.bin")
+    B("<b>⚡ ToEdge</b><br/>Configure<br/>Quantize<br/>Compile<br/><i>Qualcomm<br/>Hailo<br/>NXP<br/>DEEPX</i>")
+    C("<b>Edge Artifacts</b><br/>.hef<br/>.tflite<br/>.dxnn<br/>.dlc<br/>.cpp/.bin")
 
     A ==> B ==> C
 
