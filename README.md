@@ -128,20 +128,20 @@ examples/reference/
 To test the workflow end-to-end in the UI:
 1. Run `bash startapp.sh` and open `http://127.0.0.1:8080`.
 2. Select an installed vendor card (or build one on `http://127.0.0.1:8080/install`).
-3. Click **Choose ONNX model** and upload `examples/reference/reference_cnn.onnx` (verifies `images [1, 3, 32, 32] float32`).
-4. Click **Choose calibration folder** and select `examples/reference/calibration_images/` (converts all 4 images into letterboxed `.npy` calibration tensors).
-5. *(Hailo only)* Click **Choose model script (.alls)** and upload `examples/reference/reference_alls.alls`.
-6. Click **Export**. On completion, artifacts are isolated under `vendor_containers/<vendor>/cmon/output/runs/<run_id>/` alongside `artifact_manifest.json` and `vendor_containers/<vendor>/cmon/output/.jobs/<run_id>/run_manifest.json`.
+3. Click **Choose ONNX model** and upload `examples/reference/reference_cnn.onnx` (verifies `images [1, 3, 32, 32] float32`), and confirm or select the target device where applicable (**Hailo**, **Qualcomm AI Hub**, or **DEEPX**).
+4. *(Optional)* For a quick convertibility check, click **Export** right away—synthetic calibration data (`32` deterministic samples) and all **Advanced** settings (`Default`) are applied automatically. Or, for realistic quantization accuracy, click **Choose calibration folder** and select `examples/reference/calibration_images/`.
+5. *(Optional, Hailo)* Expand **Advanced** if you want to upload `examples/reference/reference_alls.alls` via **Choose model script (.alls)** or customize optimization/compiler levels.
+6. On completion, artifacts are isolated under `vendor_containers/<vendor>/cmon/output/runs/<run_id>/` alongside `artifact_manifest.json` and `vendor_containers/<vendor>/cmon/output/.jobs/<run_id>/run_manifest.json`.
 
 ## Upload and export a model
 
 1. On the landing page (`/`), select **Qualcomm**, **Qualcomm AI Hub**, **Hailo**, **NXP**, or **DEEPX**.
 2. Click **Choose ONNX model** and select a self-contained `.onnx` file. The application saves it under `vendor_containers/<vendor>/cmon/models/<uuid>/` and displays the inspected `Input name`, `Shape`, `Data type`, and ONNX graph profile (parameter count, node breakdown, opset version, and optional `.simplified.onnx` copy).
-3. *(For local quantized backends: Qualcomm, Hailo, NXP, DEEPX)* Click **Choose calibration folder** and select a directory containing `.png`, `.jpg`, or `.jpeg` calibration images.
-4. *(Hailo only)* Click **Choose model script (.alls)** to upload your `.alls` script, expand **View model script** to review it, and adjust the **Optimization Level** (`0–4`) and **Compression Level** (`0–5`) sliders as needed.
-5. Configure quantization precision / target hardware and output directory/name (all changes autosave immediately).
+3. Select the mandatory target device where applicable (**Target Chip Architecture** on Hailo, **Target Device** on Qualcomm AI Hub, **Target NPU** on DEEPX; each comes pre-selected with a default). For a minimal convertibility test (checking whether your model compiles for a target device), uploading an `.onnx` model and selecting the target device is all that is required.
+4. *(Optional)* Click **Choose calibration folder** (on Qualcomm, Hailo, NXP, or DEEPX) to upload a directory of `.png`, `.jpg`, or `.jpeg` calibration images. If omitted, ToEdge automatically generates a deterministic synthetic calibration dataset matching the model's input shape/dtype and displays a **`Synthetic calibration — accuracy degraded`** warning badge in the UI and `/history`.
+5. *(Optional)* Expand the collapsible **Advanced** panel (collapsed by default with a `Default` / `<N> modified` indicator pill) to customize quantization precision/bitwidths, Hailo `.alls` model scripts, optimization/compression/compiler levels, parser `End Node Names`, calibration method/samples, SDK container version, or output directory/name. Unless modified, all advanced fields use their template defaults (`config_templates/<vendor>.yaml`), and all changes autosave immediately.
 6. Click **Export** in the sticky bottom bar (the autoscrolling **Export log** drawer opens automatically and **Cancel** is available while running).
-7. Open **History** (`/history`) from the top-right header to review past conversions, inspect estimated vs. measured performance metrics, download compiled model artifacts to any local directory, or clean up old runs.
+7. Open **History** (`/history`) from the top-right header to review past conversions, inspect estimated vs. measured performance metrics and calibration provenance, download compiled model artifacts to any local directory, or clean up old runs.
 
 ### Paths and output files
 
