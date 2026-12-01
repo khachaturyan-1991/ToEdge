@@ -370,8 +370,9 @@ class ExportTests(unittest.TestCase):
         qai_keys = {f['key'] for f in qai.config_fields}
         self.assertNotIn('calibration.directory', qai_keys)
         self.assertNotIn('quantization.weights_bitwidth', qai_keys)
-        self.assertIsNone(qai.config_error({'target': {'runtime': 'qnn_dlc'}}))
-        self.assertIsNotNone(qai.config_error({'target': {'runtime': 'invalid_rt'}}))
+        self.assertIsNone(qai.config_error({'target': {'device': 'Samsung Galaxy S24 (Family)', 'runtime': 'qnn_dlc'}}))
+        self.assertIsNotNone(qai.config_error({'target': {'device': '', 'runtime': 'qnn_dlc'}}))
+        self.assertIsNotNone(qai.config_error({'target': {'device': 'Samsung Galaxy S24 (Family)', 'runtime': 'invalid_rt'}}))
 
         # 2. NxpAdapter rejects 4-bit weights and mismatched W8/A16 or W16/A8 combinations
         nxp = NxpAdapter()
@@ -1517,7 +1518,11 @@ class ExportTests(unittest.TestCase):
 
             har_only_job = ConversionJob(
                 'hailo',
-                {'model': {'path': 'models/h.onnx'}, 'output': {'directory': 'output', 'name': 'net'}},
+                {
+                    'model': {'path': 'models/h.onnx'},
+                    'hardware': {'hw_arch': 'hailo10h'},
+                    'output': {'directory': 'output', 'name': 'net'},
+                },
             )
             har_only_job.start(LocalHailo(), lambda: har_only_runner)
             self.assertEqual(har_only_job.status, 'failed')
@@ -1779,6 +1784,10 @@ class ExportTests(unittest.TestCase):
                     runner.wait.return_value = 0
 
                     cfg = {"model": {"path": "models/net.onnx"}, "output": {"directory": "output", "name": "model"}}
+                    if slug == "hailo":
+                        cfg["hardware"] = {"hw_arch": "hailo10h"}
+                    elif slug == "deepx":
+                        cfg["target"] = {"npu": "DX-M1"}
                     job = ConversionJob(slug, cfg)
                     job.start(adapter, lambda r=runner: r)
 
@@ -1830,7 +1839,14 @@ class ExportTests(unittest.TestCase):
             qrunner.stream_logs.return_value = [b"ok\n"]
             qrunner.wait.return_value = 0
 
-            qjob = ConversionJob("qaihub", {"model": {"path": "models/net.onnx"}, "output": {"directory": "output", "name": "model"}})
+            qjob = ConversionJob(
+                "qaihub",
+                {
+                    "model": {"path": "models/net.onnx"},
+                    "target": {"device": "Samsung Galaxy S24 (Family)"},
+                    "output": {"directory": "output", "name": "model"},
+                },
+            )
             qjob.start(qadapter, lambda: qrunner)
             self.assertEqual(qjob.status, "completed", qjob.error)
             self.assertIsNone(qjob.calibration_source)
@@ -1870,6 +1886,110 @@ class ExportTests(unittest.TestCase):
         pages_src = (Path(__file__).resolve().parent.parent / "app" / "ui" / "pages.py").read_text(encoding="utf-8")
         self.assertIn("SYNTHETIC_CALIBRATION_BADGE", pages_src)
         self.assertIn("calibration_warning_badge", pages_src)
+
+    def test_minimal_top_fields_mandatory_device_and_advanced_defaults(self):
+        from app.core.config import load_config
+        from app.vendors.deepx import DeepxAdapter
+        from app.vendors.hailo import HailoAdapter
+        from app.vendors.nxp import NxpAdapter
+        from app.vendors.qaihub import QaiHubAdapter
+        from app.vendors.qualcomm import QualcommAdapter
+
+        adapters = {
+            "qualcomm": QualcommAdapter(),
+            "qaihub": QaiHubAdapter(),
+            "hailo": HailoAdapter(),
+            "nxp": NxpAdapter(),
+            "deepx": DeepxAdapter(),
+        }
+        expected_top = {
+            "qualcomm": ["calibration.directory"],
+            "qaihub": ["target.device"],
+            "hailo": ["hardware.hw_arch", "calibration.directory"],
+            "nxp": ["calibration.directory"],
+            "deepx": ["target.npu", "calibration.directory"],
+        }
+        expected_required = {
+            "qualcomm": [],
+            "qaihub": ["target.device"],
+            "hailo": ["hardware.hw_arch"],
+            "nxp": [],
+            "deepx": ["target.npu"],
+        }
+
+        for slug, adp in adapters.items():
+            top_keys = [f["key"] for f in adp.config_fields if not f.get("advanced", False)]
+            adv_keys = [f["key"] for f in adp.config_fields if f.get("advanced", False)]
+            req_keys = [f["key"] for f in adp.config_fields if f.get("required", False)]
+            self.assertEqual(top_keys, expected_top[slug], f"Unexpected top fields for {slug}")
+            self.assertEqual(req_keys, expected_required[slug], f"Unexpected required fields for {slug}")
+            self.assertIn("output.directory", adv_keys)
+            self.assertIn("output.name", adv_keys)
+            if "calibration.directory" in top_keys:
+                cal_field = next(f for f in adp.config_fields if f["key"] == "calibration.directory")
+                self.assertIn("synthetic", cal_field["help"].lower())
+
+        # Empty target device blocks config_error() and ConversionJob.start() before launching Docker
+        for slug, adp_cls, empty_cfg in (
+            ("hailo", HailoAdapter, {"hardware": {"hw_arch": ""}}),
+            ("qaihub", QaiHubAdapter, {"target": {"device": ""}}),
+            ("deepx", DeepxAdapter, {"target": {"npu": ""}}),
+        ):
+            adp_inst = adp_cls()
+            self.assertIsNotNone(adp_inst.config_error(empty_cfg))
+            self.assertFalse(adp_inst.has_advanced_config_error(empty_cfg))
+
+            with tempfile.TemporaryDirectory() as tmp:
+                cmon = Path(tmp)
+
+                class EmptyDevAdapter(adp_cls):
+                    @property
+                    def active_config_path(self):
+                        return cmon / "config.yaml"
+
+                write_model(cmon / "models" / "net.onnx", [tensor_input("images", [1, 3, 32, 32], TensorProto.FLOAT)])
+                runner_factory = Mock()
+                job_cfg = {"model": {"path": "models/net.onnx"}, **empty_cfg}
+                job = ConversionJob(slug, job_cfg)
+                job.start(EmptyDevAdapter(), runner_factory)
+                self.assertEqual(job.status, "failed")
+                runner_factory.assert_not_called()
+
+        # Advanced config_error() is detected as an advanced error, and count_modified_advanced_fields tracks diffs
+        nxp_adp = NxpAdapter()
+        self.assertEqual(nxp_adp.count_modified_advanced_fields(nxp_adp.load_template_defaults()), 0)
+        self.assertEqual(
+            nxp_adp.count_modified_advanced_fields(
+                {"quantization": {"weights_bitwidth": 16, "act_bitwidth": 16}, "output": {"directory": "output/", "name": "custom"}}
+            ),
+            3,
+        )
+        self.assertTrue(nxp_adp.has_advanced_config_error({"quantization": {"weights_bitwidth": 8, "act_bitwidth": 16}}))
+
+        # Exporting without specifying advanced fields populates template defaults into snapshot config.yaml
+        with tempfile.TemporaryDirectory() as dtmp:
+            dcmon = Path(dtmp)
+
+            class MinimalDeepx(DeepxAdapter):
+                @property
+                def active_config_path(self):
+                    return dcmon / "config.yaml"
+
+            write_model(dcmon / "models" / "net.onnx", [tensor_input("images", [1, 3, 32, 32], TensorProto.FLOAT)])
+            (dcmon / "output").mkdir(parents=True, exist_ok=True)
+            (dcmon / "output" / "model.dxnn").write_bytes(b"DXNN")
+            drunner = Mock()
+            drunner.run_container.return_value = "dx-cid"
+            drunner.stream_logs.return_value = [b"ok\n"]
+            drunner.wait.return_value = 0
+
+            djob = ConversionJob("deepx", {"model": {"path": "models/net.onnx"}, "target": {"npu": "DX-M1"}})
+            djob.start(MinimalDeepx(), lambda: drunner)
+            self.assertEqual(djob.status, "completed", djob.error)
+            snap_cfg = load_config(str(djob._job_dir / "config.yaml"))
+            self.assertEqual(snap_cfg["calibration"]["method"], "ema")
+            self.assertEqual(snap_cfg["calibration"]["num_samples"], 32)
+            self.assertEqual(snap_cfg["output"]["name"], "model")
 
 
 if __name__ == '__main__':

@@ -700,6 +700,37 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
     border-color: var(--border-hover);
 }
 
+.advanced-expansion {
+    margin-bottom: 20px;
+}
+
+.advanced-expansion > .q-expansion-item__container > .q-item {
+    padding: 14px 22px;
+}
+
+.advanced-expansion > .q-expansion-item__container > .q-expansion-item__content {
+    padding: 4px 20px 8px;
+}
+
+.advanced-header-icon {
+    font-size: 1.2rem;
+    color: var(--accent);
+}
+
+.advanced-header-title {
+    font-size: 0.92rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-primary);
+}
+
+.advanced-status-pill {
+    margin-bottom: 0 !important;
+    padding: 3px 10px !important;
+    font-size: 0.72rem !important;
+}
+
 /* ── Pill / Rounded Tactile Buttons ────────────────────────── */
 .q-btn:not(.q-btn--round) {
     border-radius: var(--radius-pill) !important;

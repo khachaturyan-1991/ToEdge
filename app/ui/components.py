@@ -120,112 +120,210 @@ def render_config_form(
     autosave_fn,
     ui_mod=ui,
     run_mod=ng_run,
-) -> dict[str, Callable[[list, object], None]]:
-    """Build sectioned configuration controls from adapter.config_fields and return select option updaters."""
-    current_section = None
-    section_container = None
+    extra_advanced_renderer: Callable[[], None] | None = None,
+) -> dict[str, Callable]:
+    """
+    Build sectioned configuration controls from `adapter.config_fields`:
+    renders non-advanced fields in the visible top section first, followed by all
+    `'advanced': True` fields inside a single collapsible `'Advanced'` expansion
+    (`value=False` by default, or auto-opened if `config_error()` flags an advanced setting).
+    """
     slider_updaters: dict[str, Callable[[int], None]] = {}
-    select_updaters: dict[str, Callable[[list, object], None]] = {}
+    select_updaters: dict[str, Callable] = {}
     active_docker_ver = str(config.get("docker_version") or "").strip() or None
-    for field in adapter.config_fields:
-        section = field.get("section", "General")
-        if section != current_section:
-            if current_section is not None and section_container is not None:
-                section_container.__exit__(None, None, None)
-            current_section = section
-            section_container = ui_mod.element("div").classes("config-section")
-            section_container.__enter__()
-            icon = field.get("icon", "settings")
-            ui_mod.html(
-                f'<div class="config-section-title">'
-                f'<span class="material-icons">{icon}</span>'
-                f"{section}</div>"
+
+    if hasattr(adapter, "apply_config_defaults") and callable(adapter.apply_config_defaults):
+        adapter.apply_config_defaults(config, docker_version=active_docker_ver)
+
+    adv_expansion_ref: dict[str, object] = {"expansion": None, "pill": None}
+
+    def _compute_adv_pill() -> tuple[str, str]:
+        mod_count = (
+            adapter.count_modified_advanced_fields(config)
+            if hasattr(adapter, "count_modified_advanced_fields") and callable(adapter.count_modified_advanced_fields)
+            else 0
+        )
+        if mod_count <= 0:
+            return "Default", "save-indicator saved advanced-status-pill"
+        return f"{mod_count} modified", "save-indicator saving advanced-status-pill"
+
+    def _refresh_advanced_state() -> None:
+        pill = adv_expansion_ref["pill"]
+        exp = adv_expansion_ref["expansion"]
+        if pill is not None:
+            txt, cls = _compute_adv_pill()
+            pill.set_text(txt)
+            pill.classes(replace=cls)
+        if (
+            exp is not None
+            and hasattr(adapter, "has_advanced_config_error")
+            and callable(adapter.has_advanced_config_error)
+            and adapter.has_advanced_config_error(config)
+        ):
+            if hasattr(exp, "open") and callable(exp.open):
+                exp.open()
+            else:
+                exp.value = True
+
+    def wrapped_autosave(k: str, v: object) -> None:
+        autosave_fn(k, v)
+        _refresh_advanced_state()
+
+    def _render_fields_list(fields: list[dict]) -> None:
+        current_section = None
+        section_container = None
+        for field in fields:
+            section = field.get("section", "General")
+            if section != current_section:
+                if current_section is not None and section_container is not None:
+                    section_container.__exit__(None, None, None)
+                current_section = section
+                section_container = ui_mod.element("div").classes("config-section")
+                section_container.__enter__()
+                icon = field.get("icon", "settings")
+                ui_mod.html(
+                    f'<div class="config-section-title">'
+                    f'<span class="material-icons">{icon}</span>'
+                    f"{section}</div>"
+                )
+
+            key = field["key"]
+            has_explicit = (
+                adapter._has_explicit_key(config, key)
+                if hasattr(adapter, "_has_explicit_key") and callable(adapter._has_explicit_key)
+                else True
             )
+            current_value = get_nested(config, key)
+            if current_value is None and not has_explicit:
+                default_val = (
+                    adapter.default_for_field(field, docker_version=active_docker_ver)
+                    if hasattr(adapter, "default_for_field") and callable(adapter.default_for_field)
+                    else field.get("default")
+                )
+                if default_val is not None:
+                    current_value = default_val
+                    set_nested(config, key, current_value)
 
-        key = field["key"]
-        current_value = get_nested(config, key)
-        if current_value is None and "default" in field:
-            current_value = field["default"]
-            set_nested(config, key, current_value)
-        ftype = field["type"]
-        label = field["label"]
-        help_text = field.get("help", "")
-        input_id = f"config-{key.replace('.', '-')}"
+            ftype = field["type"]
+            label = field["label"]
+            help_text = field.get("help", "")
+            input_id = f"config-{key.replace('.', '-')}"
 
-        with ui_mod.element("div").classes("config-field"):
-            with ui_mod.element("label").props(f'for="{input_id}"').classes("config-field-label"):
-                ui_mod.label(label)
-            with ui_mod.element("div").classes("config-field-control"):
-                if ftype == "text":
-                    if isinstance(current_value, list):
-                        display_value = json.dumps(current_value) if current_value else ""
+            with ui_mod.element("div").classes("config-field"):
+                with ui_mod.element("label").props(f'for="{input_id}"').classes("config-field-label"):
+                    ui_mod.label(label)
+                with ui_mod.element("div").classes("config-field-control"):
+                    if ftype == "text":
+                        if isinstance(current_value, list):
+                            display_value = json.dumps(current_value) if current_value else ""
+                        else:
+                            display_value = str(current_value) if current_value is not None else ""
+                        control = ui_mod.input(value=display_value)
+                    elif ftype == "number":
+                        control = ui_mod.number(value=current_value or 0)
+                    elif ftype == "select":
+                        if isinstance(current_value, dict):
+                            current_value = current_value.get("label") or current_value.get("value")
+                        options_fn = field.get("options_for_version")
+                        if callable(options_fn):
+                            options = list(options_fn(active_docker_ver))
+                        else:
+                            options = list(field.get("options", []))
+                        is_explicit_empty = has_explicit and (
+                            current_value is None
+                            or (isinstance(current_value, str) and not current_value.strip())
+                        )
+                        if options and current_value not in options and not is_explicit_empty:
+                            current_value = options[0]
+                            set_nested(config, key, current_value)
+                        select_opts = options
+                        select_val = current_value if current_value in options else None
+                        control = ui_mod.select(options=select_opts, value=select_val)
+
+                        def _update_select(new_opts: list, new_val: object, ctrl=control):
+                            ctrl.options = list(new_opts)
+                            ctrl.value = new_val if new_val in new_opts else None
+                            ctrl.update()
+
+                        select_updaters[key] = _update_select
+                    elif ftype == "slider":
+                        _render_slider_field(
+                            key,
+                            current_value,
+                            field,
+                            help_text,
+                            wrapped_autosave,
+                            slider_updaters,
+                            ui_mod,
+                        )
+                        continue
+                    elif ftype == "folder":
+                        _render_folder_field(adapter, config, key, help_text, wrapped_autosave, ui_mod, run_mod)
+                        continue
+                    elif ftype == "file":
+                        _render_file_field(
+                            adapter,
+                            key,
+                            label,
+                            current_value,
+                            field,
+                            help_text,
+                            wrapped_autosave,
+                            slider_updaters,
+                            ui_mod,
+                        )
+                        continue
                     else:
-                        display_value = str(current_value) if current_value is not None else ""
-                    control = ui_mod.input(value=display_value)
-                elif ftype == "number":
-                    control = ui_mod.number(value=current_value or 0)
-                elif ftype == "select":
-                    if isinstance(current_value, dict):
-                        current_value = current_value.get("label") or current_value.get("value")
-                    options_fn = field.get("options_for_version")
-                    if callable(options_fn):
-                        options = list(options_fn(active_docker_ver))
+                        continue
+
+                    control.props(f'outlined dense input-id="{input_id}"').classes("w-full")
+                    if ftype == "select":
+                        control.on(
+                            "update:model-value",
+                            lambda _e, k=key, ctrl=control: wrapped_autosave(
+                                k, "" if ctrl.value is None else ctrl.value
+                            ),
+                        )
                     else:
-                        options = list(field.get("options", []))
-                    if options and current_value not in options:
-                        current_value = options[0]
-                        set_nested(config, key, current_value)
-                    control = ui_mod.select(options=options, value=current_value)
+                        control.on("update:model-value", lambda e, k=key: wrapped_autosave(k, e.args))
+                    if help_text:
+                        ui_mod.label(help_text).classes("config-field-help")
 
-                    def _update_select(new_opts: list, new_val: object, ctrl=control):
-                        ctrl.options = list(new_opts)
-                        ctrl.value = new_val
-                        ctrl.update()
+        if current_section is not None and section_container is not None:
+            section_container.__exit__(None, None, None)
 
-                    select_updaters[key] = _update_select
-                elif ftype == "slider":
-                    _render_slider_field(
-                        key,
-                        current_value,
-                        field,
-                        help_text,
-                        autosave_fn,
-                        slider_updaters,
-                        ui_mod,
-                    )
-                    continue
-                elif ftype == "folder":
-                    _render_folder_field(adapter, config, key, help_text, autosave_fn, ui_mod, run_mod)
-                    continue
-                elif ftype == "file":
-                    _render_file_field(
-                        adapter,
-                        key,
-                        label,
-                        current_value,
-                        field,
-                        help_text,
-                        autosave_fn,
-                        slider_updaters,
-                        ui_mod,
-                    )
-                    continue
-                else:
-                    continue
+    basic_fields = [f for f in adapter.config_fields if not f.get("advanced", False)]
+    advanced_fields = [f for f in adapter.config_fields if f.get("advanced", False)]
 
-                control.props(f'outlined dense input-id="{input_id}"').classes("w-full")
-                if ftype == "select":
-                    control.on(
-                        "update:model-value",
-                        lambda _e, k=key, ctrl=control: autosave_fn(k, ctrl.value),
-                    )
-                else:
-                    control.on("update:model-value", lambda e, k=key: autosave_fn(k, e.args))
-                if help_text:
-                    ui_mod.label(help_text).classes("config-field-help")
+    _render_fields_list(basic_fields)
 
-    if current_section is not None and section_container is not None:
-        section_container.__exit__(None, None, None)
+    if advanced_fields or extra_advanced_renderer is not None:
+        initial_open = (
+            adapter.has_advanced_config_error(config)
+            if hasattr(adapter, "has_advanced_config_error") and callable(adapter.has_advanced_config_error)
+            else False
+        )
+        pill_text, pill_cls = _compute_adv_pill()
+        with ui_mod.expansion("Advanced", icon="tune", value=bool(initial_open)).classes(
+            "w-full advanced-expansion"
+        ) as adv_expansion:
+            adv_expansion_ref["expansion"] = adv_expansion
+            if hasattr(adv_expansion, "add_slot"):
+                with adv_expansion.add_slot("header"):
+                    with ui_mod.row().classes("items-center justify-between w-full q-pr-sm"):
+                        with ui_mod.row().classes("items-center gap-2"):
+                            ui_mod.icon("tune").classes("advanced-header-icon")
+                            ui_mod.label("Advanced").classes("advanced-header-title")
+                        adv_expansion_ref["pill"] = ui_mod.label(pill_text).classes(pill_cls)
+            else:
+                adv_expansion_ref["pill"] = ui_mod.label(pill_text).classes(pill_cls)
+
+            if extra_advanced_renderer is not None:
+                extra_advanced_renderer()
+            _render_fields_list(advanced_fields)
+
+    select_updaters["__refresh_advanced_state__"] = _refresh_advanced_state
+    select_updaters["__advanced_expansion__"] = adv_expansion_ref["expansion"]
     return select_updaters
 
 

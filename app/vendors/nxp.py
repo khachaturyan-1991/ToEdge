@@ -38,7 +38,7 @@ class NxpAdapter(VendorAdapter):
     def config_fields(self) -> list[dict]:
         return [
             self.calibration_folder_field(
-                "Select a folder containing .png, .jpg, or .jpeg calibration images for TFLite INT8 quantization."
+                "Optional folder of .png, .jpg, or .jpeg calibration images (synthetic calibration data is generated automatically if no folder is uploaded)."
             ),
             {
                 "key": "quantization.weights_bitwidth",
@@ -46,6 +46,8 @@ class NxpAdapter(VendorAdapter):
                 "type": "select",
                 "options": [8, 16],
                 "default": 8,
+                "required": False,
+                "advanced": True,
                 "help": "Bit-width for weight quantization (8 for INT8, 16 for FP16; must match Activation Bitwidth).",
                 "section": "Quantization",
                 "icon": "compress",
@@ -56,12 +58,15 @@ class NxpAdapter(VendorAdapter):
                 "type": "select",
                 "options": [8, 16],
                 "default": 8,
+                "required": False,
+                "advanced": True,
                 "help": "Bit-width for activation quantization (8 for INT8, 16 for FP16; must match Weights Bitwidth).",
                 "section": "Quantization",
                 "icon": "compress",
             },
             *self.output_fields(
-                "Directory where compiled .tflite and SavedModel artifacts are written."
+                "Directory where compiled .tflite and SavedModel artifacts are written.",
+                advanced=True,
             ),
         ]
 

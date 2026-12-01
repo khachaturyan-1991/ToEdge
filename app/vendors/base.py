@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from copy import deepcopy
 from pathlib import Path
 from typing import Literal
 
@@ -14,7 +15,7 @@ from app.core.calibration_pipeline import (
     resolve_target_hw_and_dtype,
     resolve_target_hw_dtype_and_layout,
 )
-from app.core.config import get_nested, set_nested
+from app.core.config import get_nested, load_config, set_nested
 from app.core.docker_runner import format_image_reference, parse_image_repo_and_version
 from app.core.model_inputs import config_with_inputs, extract_shape_hw_and_layout, inspect_inputs
 from app.core.workspace_paths import resolve_cmon_path, validate_output_name
@@ -246,6 +247,8 @@ class VendorAdapter(ABC):
             "key": "calibration.directory",
             "label": "Calibration Directory",
             "type": "folder",
+            "advanced": False,
+            "required": False,
             "optional": True,
             "default": "calibration/",
             "help": help_text,
@@ -254,7 +257,7 @@ class VendorAdapter(ABC):
         }
 
     @staticmethod
-    def quantization_fields() -> list[dict]:
+    def quantization_fields(advanced: bool = True) -> list[dict]:
         return [
             {
                 "key": "quantization.weights_bitwidth",
@@ -262,6 +265,8 @@ class VendorAdapter(ABC):
                 "type": "select",
                 "options": [4, 8, 16],
                 "default": 8,
+                "advanced": advanced,
+                "required": False,
                 "help": "Bit-width for weight quantization.",
                 "section": "Quantization",
                 "icon": "compress",
@@ -272,6 +277,8 @@ class VendorAdapter(ABC):
                 "type": "select",
                 "options": [8, 16],
                 "default": 8,
+                "advanced": advanced,
+                "required": False,
                 "help": "Bit-width for activation quantization.",
                 "section": "Quantization",
                 "icon": "compress",
@@ -282,6 +289,8 @@ class VendorAdapter(ABC):
                 "type": "select",
                 "options": [16, 32],
                 "default": 16,
+                "advanced": advanced,
+                "required": False,
                 "help": "Bit-width for layers kept in floating point.",
                 "section": "Quantization",
                 "icon": "compress",
@@ -289,13 +298,18 @@ class VendorAdapter(ABC):
         ]
 
     @staticmethod
-    def output_fields(dir_help: str = "Directory where compiled artifacts are written.") -> list[dict]:
+    def output_fields(
+        dir_help: str = "Directory where compiled artifacts are written.",
+        advanced: bool = True,
+    ) -> list[dict]:
         return [
             {
                 "key": "output.directory",
                 "label": "Output Directory",
                 "type": "text",
                 "default": "output/",
+                "advanced": advanced,
+                "required": False,
                 "help": dir_help,
                 "section": "Output",
                 "icon": "folder_open",
@@ -305,11 +319,192 @@ class VendorAdapter(ABC):
                 "label": "Output Name",
                 "type": "text",
                 "default": "model",
+                "advanced": advanced,
+                "required": False,
                 "help": "Base filename for the generated model.",
                 "section": "Output",
                 "icon": "folder_open",
             },
         ]
+
+    def load_template_defaults(self) -> dict:
+        """Load the baseline configuration dict from `config_templates/<slug>.yaml`."""
+        try:
+            if self.config_template_path.is_file():
+                return load_config(str(self.config_template_path))
+        except Exception:
+            pass
+        return {}
+
+    def default_for_field(
+        self,
+        field: dict,
+        template_cfg: dict | None = None,
+        docker_version: str | None = None,
+    ) -> object:
+        """Return the resolved default value for `field` from `config_templates/<slug>.yaml` or `field['default']`."""
+        tpl = template_cfg if template_cfg is not None else self.load_template_defaults()
+        val = get_nested(tpl, field["key"]) if isinstance(tpl, dict) else None
+        if val is None and "default" in field:
+            val = field["default"]
+        options_fn = field.get("options_for_version")
+        if callable(options_fn):
+            allowed = list(options_fn(docker_version))
+            if allowed and val not in allowed:
+                val = allowed[0]
+        return deepcopy(val)
+
+    @staticmethod
+    def _has_explicit_key(mapping: dict, dotted_key: str) -> bool:
+        cur: object = mapping
+        for part in dotted_key.split("."):
+            if not isinstance(cur, dict) or part not in cur:
+                return False
+            cur = cur[part]
+        return True
+
+    def apply_config_defaults(
+        self,
+        config: dict,
+        *,
+        advanced_only: bool = False,
+        docker_version: str | None = None,
+    ) -> dict:
+        """
+        Populate omitted configuration keys from `config_templates/<slug>.yaml` and `config_fields`
+        without overwriting keys already explicitly present in `config` (such as an intentionally empty string).
+        """
+        tpl = self.load_template_defaults()
+        eff_ver = docker_version or str((config or {}).get("docker_version") or "").strip() or None
+
+        def _merge_missing_sections(dst: dict, src: dict, prefix: str = "") -> None:
+            for k, v in src.items():
+                if not prefix and k == "model":
+                    continue
+                dotted = f"{prefix}.{k}" if prefix else k
+                if isinstance(v, dict):
+                    existing = dst.get(k)
+                    if existing is None:
+                        if not advanced_only or not any(
+                            not f.get("advanced", False) and (f["key"] == dotted or f["key"].startswith(f"{dotted}."))
+                            for f in self.config_fields
+                        ):
+                            dst[k] = deepcopy(v)
+                        else:
+                            sub: dict = {}
+                            _merge_missing_sections(sub, v, dotted)
+                            if sub:
+                                dst[k] = sub
+                    elif isinstance(existing, dict):
+                        _merge_missing_sections(existing, v, dotted)
+                else:
+                    if k not in dst:
+                        is_non_adv_field = any(
+                            f["key"] == dotted and not f.get("advanced", False)
+                            for f in self.config_fields
+                        )
+                        if not (advanced_only and is_non_adv_field):
+                            dst[k] = deepcopy(v)
+
+        if isinstance(tpl, dict):
+            _merge_missing_sections(config, tpl)
+
+        for field in self.config_fields:
+            if advanced_only and not field.get("advanced", False):
+                continue
+            key = field["key"]
+            if not self._has_explicit_key(config, key):
+                default_val = self.default_for_field(field, template_cfg=tpl, docker_version=eff_ver)
+                if default_val is not None:
+                    set_nested(config, key, default_val)
+        return config
+
+    def count_modified_advanced_fields(self, config: dict) -> int:
+        """Count how many `'advanced': True` fields in `config` differ from `config_templates/<slug>.yaml` defaults."""
+        tpl = self.load_template_defaults()
+        eff_ver = str((config or {}).get("docker_version") or "").strip() or None
+        modified = 0
+        for field in self.config_fields:
+            if not field.get("advanced", False):
+                continue
+            key = field["key"]
+            default_val = self.default_for_field(field, template_cfg=tpl, docker_version=eff_ver)
+            cur_val = get_nested(config, key)
+            if cur_val is None:
+                continue
+            ftype = field.get("type")
+            if key == "optimize.model_script":
+                cur_str = str(cur_val or "").strip()
+                def_str = str(default_val or "model_script.alls").strip()
+                if cur_str and cur_str != def_str:
+                    modified += 1
+                elif cur_str == def_str and def_str:
+                    try:
+                        local_script = resolve_cmon_path(self.cmon_dir, cur_str)
+                        bundled_script = PROJECT_ROOT / "vendor_containers" / self.slug / "cmon" / def_str
+                        if (
+                            local_script.is_file()
+                            and bundled_script.is_file()
+                            and local_script.resolve() != bundled_script.resolve()
+                            and local_script.read_bytes() != bundled_script.read_bytes()
+                        ):
+                            modified += 1
+                    except Exception:
+                        pass
+                continue
+            if key.endswith(".directory"):
+                if str(cur_val).strip().rstrip("/") != str(default_val or "").strip().rstrip("/"):
+                    modified += 1
+                continue
+            if ftype in ("number", "slider") or isinstance(default_val, (int, float)) and not isinstance(default_val, bool):
+                try:
+                    if float(cur_val) != float(default_val):
+                        modified += 1
+                except (TypeError, ValueError):
+                    if cur_val != default_val:
+                        modified += 1
+                continue
+            if isinstance(default_val, list):
+                norm_cur = (
+                    [x for x in cur_val if str(x).strip()]
+                    if isinstance(cur_val, list)
+                    else [s.strip() for s in str(cur_val).split(",") if s.strip()]
+                    if str(cur_val or "").strip()
+                    else []
+                )
+                norm_def = [x for x in default_val if str(x).strip()]
+                if norm_cur != norm_def:
+                    modified += 1
+                continue
+            if str(cur_val if cur_val is not None else "").strip() != str(default_val if default_val is not None else "").strip():
+                modified += 1
+        return modified
+
+    def has_advanced_config_error(self, config: dict) -> bool:
+        """Return True if `config` has a validation error attributable to an `'advanced': True` setting."""
+        tpl = self.load_template_defaults()
+        eff_ver = str((config or {}).get("docker_version") or "").strip() or None
+        probe = deepcopy(config or {})
+        for field in self.config_fields:
+            if field.get("advanced", False):
+                continue
+            def_val = self.default_for_field(field, template_cfg=tpl, docker_version=eff_ver)
+            if def_val is not None:
+                set_nested(probe, field["key"], def_val)
+        if self.config_error(probe) is not None:
+            return True
+        if any(f.get("key") == "optimize.model_script" and f.get("advanced", False) for f in self.config_fields):
+            raw_script = str(get_nested(probe, "optimize.model_script") or "").strip()
+            if raw_script:
+                try:
+                    sp = resolve_cmon_path(self.cmon_dir, raw_script)
+                except ValueError:
+                    return True
+                if not (sp.is_file() and sp.stat().st_size > 0):
+                    bundled = PROJECT_ROOT / "vendor_containers" / self.slug / "cmon" / "model_script.alls"
+                    if not (raw_script == "model_script.alls" and bundled.is_file() and bundled.stat().st_size > 0):
+                        return True
+        return False
 
     @abstractmethod
     def docker_image(self) -> str:
@@ -356,7 +551,11 @@ class VendorAdapter(ABC):
             allowed = list(options_fn(version))
             if not allowed:
                 continue
+            has_key = self._has_explicit_key(config, key)
             current = get_nested(config, key)
+            if has_key and (current is None or (isinstance(current, str) and not current.strip())):
+                updates[key] = (allowed, "")
+                continue
             chosen = current if current in allowed else allowed[0]
             set_nested(config, key, chosen)
             updates[key] = (allowed, chosen)

@@ -125,12 +125,14 @@ class HailoAdapter(VendorAdapter):
                 "options": list(HAILO_CHIPS_DFC_5),
                 "default": HAILO_CHIPS_DFC_5[0],
                 "options_for_version": supported_hailo_chips,
+                "required": True,
+                "advanced": False,
                 "help": "Target Hailo NPU architecture compatible with the selected Hailo DFC container version.",
                 "section": "Hardware",
                 "icon": "memory",
             },
             self.calibration_folder_field(
-                "Select a folder containing .png, .jpg, or .jpeg calibration images to compress into calibration/data.npy."
+                "Optional folder of .png, .jpg, or .jpeg calibration images (synthetic calibration data is generated automatically if no folder is uploaded)."
             ),
             {
                 "key": "optimize.model_script",
@@ -138,7 +140,10 @@ class HailoAdapter(VendorAdapter):
                 "type": "file",
                 "accept": ".alls",
                 "dest": "model_script.alls",
+                "default": "model_script.alls",
                 "optional": True,
+                "required": False,
+                "advanced": True,
                 "on_upload": self.apply_alls_flavor,
                 "help": "Upload a Hailo model script (.alls) for optimization and quantization (default script applies standard [0, 255] RGB normalization).",
                 "section": "Calibration",
@@ -152,6 +157,8 @@ class HailoAdapter(VendorAdapter):
                 "max": 4,
                 "step": 1,
                 "default": 2,
+                "required": False,
+                "advanced": True,
                 "level_labels": OPTIMIZATION_LEVEL_LABELS,
                 "help": "Controls quantization effort and required calibration dataset size (0–4).",
                 "section": "Calibration",
@@ -165,6 +172,8 @@ class HailoAdapter(VendorAdapter):
                 "max": 5,
                 "step": 1,
                 "default": 1,
+                "required": False,
+                "advanced": True,
                 "level_labels": COMPRESSION_LEVEL_LABELS,
                 "help": "Controls percentage of weights compressed from 8-bit to 4-bit (0–5).",
                 "section": "Calibration",
@@ -174,7 +183,10 @@ class HailoAdapter(VendorAdapter):
                 "key": "parser.end_node_names",
                 "label": "End Node Names",
                 "type": "text",
+                "default": [],
                 "optional": True,
+                "required": False,
+                "advanced": True,
                 "help": "Optional JSON list or comma-separated output node names (leave empty to use model outputs).",
                 "section": "Parser",
                 "icon": "account_tree",
@@ -185,14 +197,38 @@ class HailoAdapter(VendorAdapter):
                 "type": "select",
                 "options": ["0", "1", "2", "max"],
                 "default": "max",
+                "required": False,
+                "advanced": True,
                 "help": "Compiler search effort (0=first feasible, 1=default, 2/max=exhaustive search for max FPS).",
                 "section": "Compile",
                 "icon": "speed",
             },
             *self.output_fields(
-                "Directory where compiled artifacts (.har, .hef, logs) are written."
+                "Directory where compiled artifacts (.har, .hef, logs) are written.",
+                advanced=True,
             ),
         ]
+
+    def config_error(self, config: dict) -> str | None:
+        path_err = self.path_config_error(config)
+        if path_err:
+            return path_err
+        hw_cfg = (config or {}).get("hardware") or {}
+        hw_arch = str(hw_cfg.get("hw_arch") or "").strip()
+        if not hw_arch:
+            return "Select a Hailo target chip architecture (hardware.hw_arch) before exporting."
+        allowed_all = set(HAILO_CHIPS_DFC_3) | set(HAILO_CHIPS_DFC_5)
+        if hw_arch not in allowed_all:
+            return f"Unsupported Hailo target chip architecture '{hw_arch}'."
+        compile_cfg = (config or {}).get("compile") or {}
+        comp_lvl = compile_cfg.get("compiler_optimization_level")
+        if comp_lvl is not None and str(comp_lvl).strip() != "":
+            if str(comp_lvl).strip() not in ("0", "1", "2", "max"):
+                return (
+                    f"Unsupported Hailo compiler_optimization_level '{comp_lvl}' "
+                    "(expected '0', '1', '2', or 'max')."
+                )
+        return None
 
     def sync_config_with_inputs(self, config: dict, model_path: str, inputs: list[dict]) -> dict:
         updated = super().sync_config_with_inputs(config, model_path, inputs)

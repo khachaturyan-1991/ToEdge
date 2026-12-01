@@ -70,6 +70,8 @@ class QaiHubAdapter(VendorAdapter):
                 "type": "select",
                 "options": list(QAIHUB_TARGET_DEVICES),
                 "default": QAIHUB_TARGET_DEVICES[0],
+                "required": True,
+                "advanced": False,
                 "help": "Qualcomm AI Hub target device for cloud compilation.",
                 "section": "Target",
                 "icon": "smartphone",
@@ -78,7 +80,10 @@ class QaiHubAdapter(VendorAdapter):
                 "key": "target.os",
                 "label": "Target OS Version",
                 "type": "text",
+                "default": "",
                 "optional": True,
+                "required": False,
+                "advanced": True,
                 "help": "Optional target OS version (e.g. '14' for Android 14; leave empty for device default).",
                 "section": "Target",
                 "icon": "settings",
@@ -87,7 +92,10 @@ class QaiHubAdapter(VendorAdapter):
                 "key": "target.chipset",
                 "label": "Target Chipset",
                 "type": "text",
+                "default": "",
                 "optional": True,
+                "required": False,
+                "advanced": True,
                 "help": "Optional chipset override (leave empty to use the selected device's chipset).",
                 "section": "Target",
                 "icon": "memory",
@@ -98,12 +106,15 @@ class QaiHubAdapter(VendorAdapter):
                 "type": "select",
                 "options": ["qnn_dlc", "precompiled_qnn_onnx", "tflite", "onnx"],
                 "default": "qnn_dlc",
+                "required": False,
+                "advanced": True,
                 "help": "Target runtime format for AI Hub compilation.",
                 "section": "Target",
                 "icon": "tune",
             },
             *self.output_fields(
-                "Directory where downloaded AI Hub compiled artifacts are written."
+                "Directory where downloaded AI Hub compiled artifacts are written.",
+                advanced=True,
             ),
         ]
 
@@ -112,6 +123,9 @@ class QaiHubAdapter(VendorAdapter):
         if path_err:
             return path_err
         target = (config or {}).get("target") or {}
+        device = str(target.get("device") or "").strip()
+        if not device:
+            return "Select a Qualcomm AI Hub target device (target.device) before exporting."
         runtime = str(target.get("runtime") or "qnn_dlc").strip()
         if runtime not in ("qnn_dlc", "precompiled_qnn_onnx", "tflite", "onnx"):
             return (

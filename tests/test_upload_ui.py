@@ -531,6 +531,202 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                         await _flush_nicegui_tasks()
                         hpage_col.delete()
 
+                # Verify minimal top section vs collapsed Advanced panel, Default/<N> modified pill,
+                # empty target device blocking Export, auto-open on advanced error, and exporting with Advanced collapsed
+                from app.vendors.qaihub import QaiHubAdapter
+
+                def _has_ancestor(elem, ancestor) -> bool:
+                    cur = elem
+                    while cur is not None:
+                        slot = getattr(cur, 'parent_slot', None)
+                        parent = getattr(slot, 'parent', None) if slot is not None else None
+                        if parent is ancestor:
+                            return True
+                        cur = parent
+                    return False
+
+                for slug, adapter_cls, expected_top_labels in (
+                    ('qualcomm', QualcommAdapter, {'Calibration Directory'}),
+                    ('qaihub', QaiHubAdapter, {'Target Device'}),
+                    ('hailo', HailoAdapter, {'Target Chip Architecture', 'Calibration Directory'}),
+                    ('nxp', NxpAdapter, {'Calibration Directory'}),
+                    ('deepx', DeepxAdapter, {'Target NPU', 'Calibration Directory'}),
+                ):
+                    with tempfile.TemporaryDirectory() as adv_tmp:
+                        acmon = Path(adv_tmp)
+
+                        class AdvTestAdapter(adapter_cls):
+                            @property
+                            def active_config_path(self):
+                                return acmon / 'config.yaml'
+
+                        a_adapter = AdvTestAdapter()
+                        vinfo_adv = helper.make_tensor_value_info('images', TensorProto.FLOAT, [1, 3, 32, 32])
+                        amodel = acmon / 'models' / 'm.onnx'
+                        amodel.parent.mkdir(parents=True, exist_ok=True)
+                        onnx.save(helper.make_model(helper.make_graph([], 'net', [vinfo_adv], [vinfo_adv])), str(amodel))
+                        save_config(
+                            {
+                                'model': {
+                                    'path': 'models/m.onnx',
+                                    'inputs': [{'name': 'images', 'shape': [1, 3, 32, 32], 'dtype': 'float32'}],
+                                },
+                            },
+                            str(acmon / 'config.yaml'),
+                        )
+                        captured_job_configs: list[dict] = []
+
+                        def capture_job_start(self_job, _adp):
+                            captured_job_configs.append(dict(self_job.config))
+                            self_job.status = 'completed'
+
+                        ainfo = dict(pages.VENDORS[slug], adapter=a_adapter, enabled=True)
+                        with patch.dict(pages.VENDORS, **{slug: ainfo}), \
+                             patch.object(pages, 'check_vendor_image', return_value=None), \
+                             patch.object(pages.ConversionJob, 'start', capture_job_start):
+                            with ui.column() as acol:
+                                pages.vendor_config_page(slug)
+                            aclient = acol.client
+                            adv_exp = next(
+                                e for e in aclient.elements.values()
+                                if isinstance(e, ui.expansion) and e.text == 'Advanced'
+                            )
+                            # Collapsed by default with "Default" pill
+                            self.assertFalse(adv_exp.value, f'Advanced should be collapsed by default for {slug}')
+                            adv_pills = [
+                                e for e in aclient.elements.values()
+                                if isinstance(e, ui.label) and 'advanced-status-pill' in e._classes
+                            ]
+                            self.assertEqual(len(adv_pills), 1)
+                            self.assertEqual(adv_pills[0].text, 'Default')
+
+                            # Check every config field label placement relative to adv_exp
+                            all_field_labels = {f['label']: bool(f.get('advanced', False)) for f in a_adapter.config_fields}
+                            outside_field_labels = set()
+                            for elem in aclient.elements.values():
+                                if isinstance(elem, ui.label) and elem.text in all_field_labels:
+                                    in_adv = _has_ancestor(elem, adv_exp)
+                                    if all_field_labels[elem.text]:
+                                        self.assertTrue(in_adv, f'{elem.text} on {slug} must be inside Advanced')
+                                    else:
+                                        self.assertFalse(in_adv, f'{elem.text} on {slug} must be outside Advanced')
+                                        outside_field_labels.add(elem.text)
+                            self.assertEqual(outside_field_labels, expected_top_labels)
+
+                            # Exporting with Advanced collapsed uses template defaults
+                            aexport = next(
+                                e for e in aclient.elements.values()
+                                if isinstance(e, ui.button) and e.text == 'Export'
+                            )
+                            self.assertTrue(aexport.enabled)
+                            click_handlers = [
+                                ev.handler for ev in aexport._event_listeners.values()
+                                if ev.type == 'click'
+                            ]
+                            res_click = click_handlers[0](SimpleNamespace())
+                            if asyncio.iscoroutine(res_click) or asyncio.isfuture(res_click):
+                                await res_click
+                            else:
+                                await asyncio.sleep(0.05)
+                            self.assertEqual(len(captured_job_configs), 1)
+                            self.assertEqual(captured_job_configs[0]['output']['name'], 'model')
+                            if slug == 'hailo':
+                                self.assertEqual(captured_job_configs[0]['hardware']['hw_arch'], 'hailo10h')
+                                self.assertEqual(captured_job_configs[0]['compile']['compiler_optimization_level'], 'max')
+                            elif slug == 'qaihub':
+                                self.assertEqual(captured_job_configs[0]['target']['device'], 'Samsung Galaxy S24 (Family)')
+                                self.assertEqual(captured_job_configs[0]['target']['runtime'], 'qnn_dlc')
+                            elif slug == 'deepx':
+                                self.assertEqual(captured_job_configs[0]['target']['npu'], 'DX-M1')
+                                self.assertEqual(captured_job_configs[0]['calibration']['method'], 'ema')
+                            elif slug in ('qualcomm', 'nxp'):
+                                self.assertEqual(captured_job_configs[0]['quantization']['weights_bitwidth'], 8)
+                            await _flush_nicegui_tasks()
+                            acol.delete()
+
+                # Empty target device blocks Export in UI, while invalid advanced config auto-opens Advanced with "<N> modified"
+                for slug, adapter_cls, empty_section in (
+                    ('hailo', HailoAdapter, {'hardware': {'hw_arch': ''}}),
+                    ('qaihub', QaiHubAdapter, {'target': {'device': ''}}),
+                    ('deepx', DeepxAdapter, {'target': {'npu': ''}}),
+                ):
+                    with tempfile.TemporaryDirectory() as empty_dev_tmp:
+                        ecmon = Path(empty_dev_tmp)
+
+                        class EmptyUiAdapter(adapter_cls):
+                            @property
+                            def active_config_path(self):
+                                return ecmon / 'config.yaml'
+
+                        eadapter = EmptyUiAdapter()
+                        vinfo_e = helper.make_tensor_value_info('images', TensorProto.FLOAT, [1, 3, 32, 32])
+                        emodel = ecmon / 'models' / 'm.onnx'
+                        emodel.parent.mkdir(parents=True, exist_ok=True)
+                        onnx.save(helper.make_model(helper.make_graph([], 'net', [vinfo_e], [vinfo_e])), str(emodel))
+                        save_config(
+                            {
+                                'model': {
+                                    'path': 'models/m.onnx',
+                                    'inputs': [{'name': 'images', 'shape': [1, 3, 32, 32], 'dtype': 'float32'}],
+                                },
+                                **empty_section,
+                            },
+                            str(ecmon / 'config.yaml'),
+                        )
+                        einfo = dict(pages.VENDORS[slug], adapter=eadapter, enabled=True)
+                        with patch.dict(pages.VENDORS, **{slug: einfo}), \
+                             patch.object(pages, 'check_vendor_image', return_value=None):
+                            with ui.column() as ecol:
+                                pages.vendor_config_page(slug)
+                            eexport = next(
+                                e for e in ecol.client.elements.values()
+                                if isinstance(e, ui.button) and e.text == 'Export'
+                            )
+                            self.assertFalse(eexport.enabled, f'Empty target device must block Export on {slug}')
+                            await _flush_nicegui_tasks()
+                            ecol.delete()
+
+                with tempfile.TemporaryDirectory() as bad_adv_tmp:
+                    bcmon = Path(bad_adv_tmp)
+
+                    class BadAdvNxp(NxpAdapter):
+                        @property
+                        def active_config_path(self):
+                            return bcmon / 'config.yaml'
+
+                    bad_nxp = BadAdvNxp()
+                    vinfo_b = helper.make_tensor_value_info('images', TensorProto.FLOAT, [1, 3, 32, 32])
+                    bmodel = bcmon / 'models' / 'm.onnx'
+                    bmodel.parent.mkdir(parents=True, exist_ok=True)
+                    onnx.save(helper.make_model(helper.make_graph([], 'net', [vinfo_b], [vinfo_b])), str(bmodel))
+                    save_config(
+                        {
+                            'model': {
+                                'path': 'models/m.onnx',
+                                'inputs': [{'name': 'images', 'shape': [1, 3, 32, 32], 'dtype': 'float32'}],
+                            },
+                            'quantization': {'weights_bitwidth': 8, 'act_bitwidth': 16},
+                        },
+                        str(bcmon / 'config.yaml'),
+                    )
+                    binfo = dict(pages.VENDORS['nxp'], adapter=bad_nxp, enabled=True)
+                    with patch.dict(pages.VENDORS, nxp=binfo), \
+                         patch.object(pages, 'check_vendor_image', return_value=None):
+                        with ui.column() as bcol:
+                            pages.vendor_config_page('nxp')
+                        bexp = next(
+                            e for e in bcol.client.elements.values()
+                            if isinstance(e, ui.expansion) and e.text == 'Advanced'
+                        )
+                        bpill = next(
+                            e for e in bcol.client.elements.values()
+                            if isinstance(e, ui.label) and 'advanced-status-pill' in e._classes
+                        )
+                        self.assertTrue(bexp.value, 'Advanced panel must auto-open when config_error flags an advanced setting')
+                        self.assertEqual(bpill.text, '1 modified')
+                        await _flush_nicegui_tasks()
+                        bcol.delete()
+
 
 if __name__ == '__main__':
     unittest.main()

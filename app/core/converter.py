@@ -973,6 +973,17 @@ class ConversionJob:
             error = adapter.input_error(inputs)
             if error:
                 raise ValueError(error)
+
+            from app.vendors import get_vendor_adapter
+
+            real_adapter = (
+                adapter
+                if isinstance(adapter, VendorAdapter)
+                else get_vendor_adapter(self.vendor_slug)
+            )
+            if real_adapter is not None and hasattr(real_adapter, 'apply_config_defaults'):
+                real_adapter.apply_config_defaults(self.config, advanced_only=True)
+
             if hasattr(adapter, 'config_error') and callable(adapter.config_error):
                 cfg_error = adapter.config_error(self.config)
                 if isinstance(cfg_error, str) and cfg_error.strip():
@@ -993,13 +1004,6 @@ class ConversionJob:
             job_dir.mkdir(parents=True)
             self._job_dir = job_dir
 
-            from app.vendors import get_vendor_adapter
-
-            real_adapter = (
-                adapter
-                if isinstance(adapter, VendorAdapter)
-                else get_vendor_adapter(self.vendor_slug)
-            )
             uses_local_cal = (
                 real_adapter.uses_local_calibration
                 if real_adapter is not None

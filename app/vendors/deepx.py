@@ -53,12 +53,14 @@ class DeepxAdapter(VendorAdapter):
                 "type": "select",
                 "options": list(DEEPX_TARGET_NPUS),
                 "default": DEEPX_TARGET_NPUS[0],
+                "required": True,
+                "advanced": False,
                 "help": "Target DEEPX NPU processor architecture (e.g. DX-M1).",
                 "section": "Target",
                 "icon": "memory",
             },
             self.calibration_folder_field(
-                "Select a folder containing .png, .jpg, or .jpeg calibration images for DX-COM INT8 quantization."
+                "Optional folder of .png, .jpg, or .jpeg calibration images (synthetic calibration data is generated automatically if no folder is uploaded)."
             ),
             {
                 "key": "calibration.method",
@@ -66,6 +68,8 @@ class DeepxAdapter(VendorAdapter):
                 "type": "select",
                 "options": ["ema", "minmax"],
                 "default": "ema",
+                "required": False,
+                "advanced": True,
                 "help": "Quantization calibration algorithm ('ema' recommended for most vision models).",
                 "section": "Calibration",
                 "icon": "tune",
@@ -75,12 +79,15 @@ class DeepxAdapter(VendorAdapter):
                 "label": "Calibration Samples",
                 "type": "number",
                 "default": 32,
+                "required": False,
+                "advanced": True,
                 "help": "Number of calibration images sampled during INT8 quantization.",
                 "section": "Calibration",
                 "icon": "tune",
             },
             *self.output_fields(
-                "Directory where compiled .dxnn and dx_config.json artifacts are written."
+                "Directory where compiled .dxnn and dx_config.json artifacts are written.",
+                advanced=True,
             ),
         ]
 
@@ -89,7 +96,9 @@ class DeepxAdapter(VendorAdapter):
         if path_err:
             return path_err
         target = (config or {}).get("target") or {}
-        npu = str(target.get("npu") or "DX-M1").strip()
+        npu = str(target.get("npu") or "").strip()
+        if not npu:
+            return "Select a DEEPX target NPU (target.npu) before exporting."
         if npu not in DEEPX_TARGET_NPUS:
             return f"Unsupported DEEPX target NPU '{npu}'. Only {', '.join(DEEPX_TARGET_NPUS)} is supported."
         cal = (config or {}).get("calibration") or {}

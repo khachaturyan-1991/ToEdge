@@ -802,6 +802,8 @@ def vendor_config_page(slug: str):
             config["docker_version"] = active_docker_ver
         else:
             config.setdefault("docker_version", active_docker_ver)
+        if hasattr(adapter, "apply_config_defaults") and callable(adapter.apply_config_defaults):
+            adapter.apply_config_defaults(config, docker_version=active_docker_ver)
         if hasattr(adapter, "on_docker_version_change"):
             adapter.on_docker_version_change(config, active_docker_ver)
         last_known_mtime_ns: int | None = None
@@ -836,11 +838,20 @@ def vendor_config_page(slug: str):
         def missing_required_labels() -> list[str]:
             missing: list[str] = []
             for f in adapter.config_fields:
-                if f.get("optional"):
+                if f.get("optional") and not f.get("required", False):
                     continue
+                has_explicit = (
+                    adapter._has_explicit_key(config, f["key"])
+                    if hasattr(adapter, "_has_explicit_key") and callable(adapter._has_explicit_key)
+                    else True
+                )
                 value = get_nested(config, f["key"])
-                if value is None:
-                    value = f.get("default")
+                if value is None and not has_explicit:
+                    value = (
+                        adapter.default_for_field(f, docker_version=active_docker_ver)
+                        if hasattr(adapter, "default_for_field") and callable(adapter.default_for_field)
+                        else f.get("default")
+                    )
                 if value is None or (isinstance(value, str) and not value.strip()):
                     missing.append(f["label"])
             return missing
@@ -941,6 +952,9 @@ def vendor_config_page(slug: str):
 
         def update_export_state(preserve_terminal_status: bool = False):
             calibration_badge.set_visibility(_should_show_synthetic_badge())
+            refresh_adv = select_updaters.get("__refresh_advanced_state__")
+            if callable(refresh_adv):
+                refresh_adv()
             if _is_export_active():
                 export_button.props("color=negative")
                 export_button.set_enabled(False)
@@ -1160,37 +1174,38 @@ def vendor_config_page(slug: str):
 
         select_updaters: dict = {}
 
-        with ui.element("div").classes("config-section"):
-            ui.html(
-                '<div class="config-section-title"><span class="material-icons">deployed_code</span>SDK Environment</div>'
-            )
-            with ui.element("div").classes("config-field"):
-                with ui.element("label").props('for="config-docker-version"').classes("config-field-label"):
-                    ui.label("SDK / Container Version")
-                with ui.element("div").classes("config-field-control"):
-                    version_select = (
-                        ui.select(options=version_options, value=active_docker_ver)
-                        .props('outlined dense input-id="config-docker-version"')
-                        .classes("w-full")
-                    )
-                    version_help_lbl = ui.label(
-                        f"Active conversion image: {adapter.image_for_version(active_docker_ver)}"
-                    ).classes("config-field-help")
-
-                    def _on_version_change(_e):
-                        chosen = str(version_select.value or "").strip() or active_docker_ver
-                        _autosave("docker_version", chosen)
-                        version_help_lbl.set_text(
-                            f"Active conversion image: {adapter.image_for_version(chosen)}"
+        def _render_sdk_environment_section() -> None:
+            with ui.element("div").classes("config-section"):
+                ui.html(
+                    '<div class="config-section-title"><span class="material-icons">deployed_code</span>SDK Environment</div>'
+                )
+                with ui.element("div").classes("config-field"):
+                    with ui.element("label").props('for="config-docker-version"').classes("config-field-label"):
+                        ui.label("SDK / Container Version")
+                    with ui.element("div").classes("config-field-control"):
+                        version_select = (
+                            ui.select(options=version_options, value=active_docker_ver)
+                            .props('outlined dense input-id="config-docker-version"')
+                            .classes("w-full")
                         )
-                        if hasattr(adapter, "on_docker_version_change"):
-                            dep_updates = adapter.on_docker_version_change(config, chosen)
-                            for dep_key, (allowed_opts, selected_val) in dep_updates.items():
-                                _autosave(dep_key, selected_val)
-                                if dep_key in select_updaters:
-                                    select_updaters[dep_key](allowed_opts, selected_val)
+                        version_help_lbl = ui.label(
+                            f"Active conversion image: {adapter.image_for_version(active_docker_ver)}"
+                        ).classes("config-field-help")
 
-                    version_select.on("update:model-value", _on_version_change)
+                        def _on_version_change(_e):
+                            chosen = str(version_select.value or "").strip() or active_docker_ver
+                            _autosave("docker_version", chosen)
+                            version_help_lbl.set_text(
+                                f"Active conversion image: {adapter.image_for_version(chosen)}"
+                            )
+                            if hasattr(adapter, "on_docker_version_change"):
+                                dep_updates = adapter.on_docker_version_change(config, chosen)
+                                for dep_key, (allowed_opts, selected_val) in dep_updates.items():
+                                    _autosave(dep_key, selected_val)
+                                    if dep_key in select_updaters:
+                                        select_updaters[dep_key](allowed_opts, selected_val)
+
+                        version_select.on("update:model-value", _on_version_change)
 
         with ui.element("div").classes("config-section"):
             ui.html('<div class="config-section-title"><span class="material-icons">smart_toy</span>Model</div>')
@@ -1383,7 +1398,15 @@ def vendor_config_page(slug: str):
             update_export_state()
 
         select_updaters.update(
-            render_config_form(adapter, config, _autosave, ui_mod=ui, run_mod=run) or {}
+            render_config_form(
+                adapter,
+                config,
+                _autosave,
+                ui_mod=ui,
+                run_mod=run,
+                extra_advanced_renderer=_render_sdk_environment_section,
+            )
+            or {}
         )
 
         with ui.element("div").classes("sticky-export-bar"):

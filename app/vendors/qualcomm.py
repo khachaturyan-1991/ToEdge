@@ -38,10 +38,10 @@ class QualcommAdapter(VendorAdapter):
     def config_fields(self) -> list[dict]:
         return [
             self.calibration_folder_field(
-                "Select a folder containing .png, .jpg, or .jpeg calibration images to convert to .npy in calibration/."
+                "Optional folder of .png, .jpg, or .jpeg calibration images (synthetic calibration data is generated automatically if no folder is uploaded)."
             ),
-            *self.quantization_fields(),
-            *self.output_fields(),
+            *self.quantization_fields(advanced=True),
+            *self.output_fields(advanced=True),
         ]
 
     def docker_image(self) -> str:
