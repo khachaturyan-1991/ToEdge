@@ -1,10 +1,10 @@
+![ToEdge Vendor Selection UI](docs/assets/ui-overview.png)
+
 # ToEdge
 
 **ToEdge** is a local-first workbench for converting ONNX models into quantized, deployable binaries across edge AI accelerators—including Qualcomm, Hailo, NXP, and DEEPX.
 
 Upload a model, prepare calibration data, and configure target hardware from one unified browser interface without manually installing conflicting vendor toolchains. Every conversion is tracked in a built-in history with performance metrics, making it easy to compare targets and download ready-to-run artifacts.
-
-![ToEdge Vendor Selection UI](docs/assets/ui-overview.png)
 
 ```mermaid
 flowchart LR
