@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import inspect
 import json
 import os
 
@@ -386,15 +387,42 @@ class Converter:
             or "model"
         )
         disable_onnx_simplifier = bool(parser_cfg.get("disable_onnx_simplifier", True))
+        translate_kwargs: dict[str, object] = {
+            "start_node_names": start_nodes,
+            "end_node_names": end_nodes,
+            "net_input_shapes": net_input_shapes,
+        }
+        supports_disable_simplifier = True
+        try:
+            params = inspect.signature(runner.translate_onnx_model).parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            if "disable_onnx_simplifier" not in params and not has_var_kw:
+                supports_disable_simplifier = False
+        except (TypeError, ValueError):
+            pass
 
-        runner.translate_onnx_model(
-            str(onnx_path),
-            net_name,
-            start_node_names=start_nodes,
-            end_node_names=end_nodes,
-            net_input_shapes=net_input_shapes,
-            disable_onnx_simplifier=disable_onnx_simplifier,
-        )
+        if supports_disable_simplifier:
+            try:
+                runner.translate_onnx_model(
+                    str(onnx_path),
+                    net_name,
+                    **translate_kwargs,
+                    disable_onnx_simplifier=disable_onnx_simplifier,
+                )
+            except TypeError as exc:
+                if "disable_onnx_simplifier" not in str(exc):
+                    raise
+                runner.translate_onnx_model(
+                    str(onnx_path),
+                    net_name,
+                    **translate_kwargs,
+                )
+        else:
+            runner.translate_onnx_model(
+                str(onnx_path),
+                net_name,
+                **translate_kwargs,
+            )
 
         runner.save_har(str(output_har_path))
         return output_har_path

@@ -1720,6 +1720,100 @@ class ExportTests(unittest.TestCase):
                 disable_onnx_simplifier=True,
             )
 
+            # DFC 5.x explicit signature accepts disable_onnx_simplifier
+            dfc5_calls: list[dict[str, object]] = []
+
+            class Dfc5Runner:
+                def translate_onnx_model(
+                    self,
+                    onnx_model,
+                    net_name=None,
+                    start_node_names=None,
+                    end_node_names=None,
+                    net_input_shapes=None,
+                    disable_onnx_simplifier=False,
+                ):
+                    dfc5_calls.append({
+                        "onnx_model": onnx_model,
+                        "net_name": net_name,
+                        "start_node_names": start_node_names,
+                        "end_node_names": end_node_names,
+                        "net_input_shapes": net_input_shapes,
+                        "disable_onnx_simplifier": disable_onnx_simplifier,
+                    })
+
+                def save_har(self, path):
+                    Path(path).write_bytes(b"har")
+
+            with (
+                patch.object(hailo_conv.Converter, "_configure_sdk_path"),
+                patch.object(hailo_conv, "ClientRunner", return_value=Dfc5Runner()),
+            ):
+                hailo_conv.Converter(cfg).onnx2har(onnx_path=onnx_file, output_har_path=out_har)
+            self.assertEqual(len(dfc5_calls), 1)
+            self.assertIs(dfc5_calls[0]["disable_onnx_simplifier"], True)
+
+            # DFC 3.x explicit signature without disable_onnx_simplifier omits it
+            dfc3_calls: list[dict[str, object]] = []
+
+            class Dfc3RunnerExplicit:
+                def translate_onnx_model(
+                    self,
+                    onnx_model,
+                    net_name=None,
+                    start_node_names=None,
+                    end_node_names=None,
+                    net_input_shapes=None,
+                ):
+                    dfc3_calls.append({
+                        "onnx_model": onnx_model,
+                        "net_name": net_name,
+                        "start_node_names": start_node_names,
+                        "end_node_names": end_node_names,
+                        "net_input_shapes": net_input_shapes,
+                    })
+
+                def save_har(self, path):
+                    Path(path).write_bytes(b"har")
+
+            dfc3_cfg = {**cfg, "hardware": {"hw_arch": "hailo8"}}
+            with (
+                patch.object(hailo_conv.Converter, "_configure_sdk_path"),
+                patch.object(hailo_conv, "ClientRunner", return_value=Dfc3RunnerExplicit()),
+            ):
+                hailo_conv.Converter(dfc3_cfg).onnx2har(onnx_path=onnx_file, output_har_path=out_har)
+            self.assertEqual(len(dfc3_calls), 1)
+
+            # DFC 3.x **kwargs wrapper forwarding to Parser.parse_model_to_hn recovers from TypeError
+            dfc3_kw_calls: list[dict[str, object]] = []
+
+            class Dfc3RunnerKwargs:
+                def _parse_model_to_hn(
+                    self,
+                    onnx_model,
+                    net_name=None,
+                    start_node_names=None,
+                    end_node_names=None,
+                    net_input_shapes=None,
+                ):
+                    return (onnx_model, net_name)
+
+                def translate_onnx_model(self, onnx_model, net_name=None, **kwargs):
+                    dfc3_kw_calls.append(dict(kwargs))
+                    return self._parse_model_to_hn(onnx_model, net_name=net_name, **kwargs)
+
+                def save_har(self, path):
+                    Path(path).write_bytes(b"har")
+
+            with (
+                patch.object(hailo_conv.Converter, "_configure_sdk_path"),
+                patch.object(hailo_conv, "ClientRunner", return_value=Dfc3RunnerKwargs()),
+            ):
+                hailo_conv.Converter(dfc3_cfg).onnx2har(onnx_path=onnx_file, output_har_path=out_har)
+            self.assertEqual(len(dfc3_kw_calls), 2)
+            self.assertIn("disable_onnx_simplifier", dfc3_kw_calls[0])
+            self.assertNotIn("disable_onnx_simplifier", dfc3_kw_calls[1])
+
     def test_hailo_compiler_optimization_level_field_and_zero_level_support(self):
         from app.vendors.hailo import HailoAdapter
         from vendor_containers.hailo.cmon.app import converter as hailo_conv
