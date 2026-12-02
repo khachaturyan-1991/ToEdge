@@ -476,6 +476,11 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
     box-shadow: var(--shadow-md);
 }
 
+.tactile-card.install-card--focused {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent), var(--shadow-md);
+}
+
 .config-section-title {
     font-size: 0.80rem;
     font-weight: 600;

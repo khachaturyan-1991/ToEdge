@@ -1465,6 +1465,58 @@ class ExportTests(unittest.TestCase):
         self.assertIn('tabindex="-1"', disabled_props)
         self.assertEqual(disabled_card.handlers, {})
 
+        # Uninstalled enabled card navigates to /install?vendor=<slug> and install_sdks_page centers it
+        fake_ui_uninstalled = FakeUI()
+        render_vendor_grid(
+            {'hailo': {**vendors['qualcomm'], 'name': 'Hailo'}},
+            ui_mod=fake_ui_uninstalled,
+            image_checker=lambda img, allow_any_repo_tag=False: 'missing',
+        )
+        uninstalled_cards = [el for el in fake_ui_uninstalled.elements if 'vendor-card' in el.applied_classes]
+        uninstalled_cards[0].handlers['click']()
+        self.assertEqual(fake_ui_uninstalled.navigated_to, ['/install?vendor=hailo'])
+
+        from nicegui import ui
+        from app.ui import pages
+
+        scheduled_timers: list[tuple[float, object, bool]] = []
+        with (
+            patch.object(pages, 'check_docker_daemon', return_value=None),
+            patch.object(pages, 'list_installed_vendor_versions', return_value=[]),
+            patch.object(pages, 'check_vendor_image', return_value='missing'),
+            patch.object(pages, 'find_qualcomm_zips', return_value=[]),
+            patch.object(pages, 'find_hailo_wheels', return_value=[]),
+            patch.object(pages.ui, 'timer', side_effect=lambda interval, cb, once=False: scheduled_timers.append((interval, cb, once))),
+            patch.object(pages.ui, 'run_javascript') as mock_js,
+        ):
+            with ui.column() as col:
+                pages.install_sdks_page(vendor='hailo')
+            hailo_cards = [
+                e for e in col.client.elements.values()
+                if e._props.get('id') == 'install-card-hailo'
+            ]
+            self.assertEqual(len(hailo_cards), 1)
+            self.assertIn('install-card--focused', hailo_cards[0]._classes)
+            onnx_cards = [
+                e for e in col.client.elements.values()
+                if e._props.get('id') == 'install-card-onnx'
+            ]
+            self.assertEqual(len(onnx_cards), 1)
+            self.assertNotIn('install-card--focused', onnx_cards[0]._classes)
+            focused_cards = [
+                e for e in col.client.elements.values()
+                if 'install-card--focused' in e._classes
+            ]
+            self.assertEqual(len(focused_cards), 1)
+            once_timers = [t for t in scheduled_timers if t[2] is True]
+            self.assertEqual(len(once_timers), 1)
+            once_timers[0][1]()
+            mock_js.assert_called_once()
+            js_arg = mock_js.call_args.args[0]
+            self.assertIn('install-card-hailo', js_arg)
+            self.assertIn("block: 'center'", js_arg)
+            col.delete()
+
     def test_f04_f05_f06_scoped_cancellation_restart_finalization_and_primary_artifact_contract(self):
         from app.core.converter import (
             _ACTIVE_JOBS,

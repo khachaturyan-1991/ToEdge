@@ -115,8 +115,9 @@ def landing_page():
 
 
 @ui.page("/install")
-def install_sdks_page():
+def install_sdks_page(vendor: str | None = None):
     """Single-page vendor SDK container installer and status dashboard."""
+    selected_vendor = str(vendor or "").strip().lower()
     inject_theme()
     render_header()
     with ui.element("div").classes("page-container"):
@@ -173,7 +174,8 @@ def install_sdks_page():
                     return bool(hailo_whl_state["name"])
                 return True
 
-            with ui.element("div").classes("tactile-card"):
+            card_classes = "tactile-card" + (" install-card--focused" if slug == selected_vendor else "")
+            with ui.element("div").classes(card_classes).props(f'id="install-card-{slug}"'):
                 with ui.row().classes("items-center justify-between w-full q-mb-md"):
                     with ui.row().classes("items-center gap-2"):
                         ui.icon(info["icon"]).style("font-size:1.5rem; color:var(--accent);")
@@ -660,7 +662,10 @@ def install_sdks_page():
             is_ready = bool(installed_vers) or (check_vendor_image(onnx_tag) is None)
             local_onnxsim = is_local_onnxsim_available()
 
-            with ui.element("div").classes("tactile-card"):
+            card_classes = "tactile-card" + (
+                " install-card--focused" if (selected_vendor == "onnx" and not is_ready) else ""
+            )
+            with ui.element("div").classes(card_classes).props('id="install-card-onnx"'):
                 with ui.row().classes("items-center justify-between w-full q-mb-md"):
                     with ui.row().classes("items-center gap-2"):
                         ui.icon("analytics").style("font-size:1.5rem; color:var(--accent);")
@@ -754,6 +759,16 @@ def install_sdks_page():
         _render_onnx_utility_card()
 
         ui.timer(0.5, refresh_build_logs)
+        if selected_vendor in VENDORS:
+            target_card_id = f"install-card-{selected_vendor}"
+            ui.timer(
+                0.15,
+                lambda cid=target_card_id: ui.run_javascript(
+                    f"const el = document.getElementById({json.dumps(cid)}); "
+                    f"if (el) {{ el.scrollIntoView({{ behavior: 'smooth', block: 'center' }}); }}"
+                ),
+                once=True,
+            )
 
 
 @ui.page("/vendor/{slug}")

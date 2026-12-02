@@ -82,7 +82,7 @@ def render_vendor_grid(
                 and adapter is not None
                 and image_checker(adapter.docker_image(), allow_any_repo_tag=True) is None
             )
-            target_route = f"/vendor/{slug}" if image_ready else "/install"
+            target_route = f"/vendor/{slug}" if image_ready else f"/install?vendor={slug}"
             with ui_mod.element("div").classes(
                 f"vendor-card {slug}" + ("" if enabled else " disabled")
             ) as card:
