@@ -51,6 +51,7 @@ from app.core.image_builder import (
     extract_qualcomm_zip_version,
     find_hailo_wheels,
     find_qualcomm_zips,
+    get_active_build_job,
     is_supported_sdk_version,
 )
 from app.core.model_inputs import inspect_inputs, local_model_path
@@ -136,8 +137,8 @@ def install_sdks_page(vendor: str | None = None):
             ui.label(daemon_err).classes("text-negative text-sm q-mb-md").props("role=alert")
 
         build_jobs: dict[str, ImageBuildJob | None] = {
-            **{slug: None for slug in VENDORS},
-            "onnx": None,
+            **{slug: get_active_build_job(slug) for slug in VENDORS},
+            "onnx": get_active_build_job("onnx"),
         }
         log_widgets: dict[str, ui.textarea] = {}
 
@@ -446,9 +447,12 @@ def install_sdks_page(vendor: str | None = None):
                             )
                             qaihub_save_btn.set_enabled(is_ready)
 
+                active_job = build_jobs.get(slug)
                 with ui.row().classes("items-center justify-between w-full q-mt-md"):
                     build_status = ui.label(
-                        "Installed" if is_ready else ""
+                        f"Installing {active_job.tag}…"
+                        if active_job is not None
+                        else ("Installed" if is_ready else "")
                     ).classes("text-sm")
                     with ui.row().classes("items-center gap-3"):
                         open_btn = ui.button(
@@ -467,9 +471,13 @@ def install_sdks_page(vendor: str | None = None):
                         if not _can_enable_install():
                             install_btn.disable()
 
-                with ui.expansion("Build log", icon="terminal").classes("w-full q-mt-sm") as build_log_expansion:
+                with ui.expansion(
+                    "Build log", icon="terminal", value=(active_job is not None)
+                ).classes("w-full q-mt-sm") as build_log_expansion:
                     log_widgets[slug] = (
-                        ui.textarea()
+                        ui.textarea(
+                            value="".join(list(active_job.logs)) if active_job is not None else ""
+                        )
                         .props("readonly outlined")
                         .classes("w-full log-output-textarea")
                     )
@@ -568,6 +576,34 @@ def install_sdks_page(vendor: str | None = None):
                 remove_btn.on_click(open_remove_dialog)
                 confirm_remove_btn.on_click(execute_remove_sdk)
 
+                def _sync_vendor_ready_ui(fallback_tag: str, *, force_ready: bool = False) -> bool:
+                    updated_vers = list_installed_vendor_versions(image_repo)
+                    now_ready = (
+                        force_ready
+                        or bool(updated_vers)
+                        or (check_vendor_image(fallback_tag) is None)
+                    )
+                    status_pill.set_text(
+                        _format_ready_pill(image_repo, updated_vers, fallback_tag, now_ready)
+                    )
+                    status_pill.classes(
+                        replace="save-indicator saved" if now_ready else "save-indicator missing"
+                    )
+                    if updated_vers:
+                        installed_summary_lbl.set_text(
+                            f"Installed versions: {', '.join(f'{image_repo}:{v}' for v in updated_vers)}"
+                        )
+                    elif now_ready:
+                        installed_summary_lbl.set_text(f"Installed versions: {fallback_tag}")
+                    else:
+                        installed_summary_lbl.set_text("Installed versions: none")
+                    install_btn.set_text("Install / Build Version" if now_ready else "Install")
+                    open_btn.set_visibility(now_ready)
+                    remove_btn.set_visibility(now_ready)
+                    if qaihub_save_btn is not None:
+                        qaihub_save_btn.set_enabled(now_ready)
+                    return now_ready
+
                 async def run_sdk_build():
                     buildargs: dict[str, str] = {}
                     target_tag = image_tag
@@ -592,15 +628,18 @@ def install_sdks_page(vendor: str | None = None):
                             (os.environ.get("DX_COM_VERSION") or "").strip() or DEFAULT_DX_COM_VERSION
                         )
 
-                    install_btn.disable()
                     build_log_expansion.set_value(True)
                     build_status.set_text(f"Installing {target_tag}…")
                     build_status.classes(replace="text-sm")
                     job = ImageBuildJob(slug, vendor_dir, target_tag, buildargs=buildargs)
                     build_jobs[slug] = job
                     log_widgets[slug].set_value("")
+                    if _can_enable_install():
+                        install_btn.enable()
                     try:
                         await run.io_bound(job.start)
+                        if build_jobs.get(slug) is not job or job.cancelled:
+                            return
                         refresh_build_logs()
                         if job.status == "completed":
                             if slug == "qaihub":
@@ -624,26 +663,18 @@ def install_sdks_page(vendor: str | None = None):
                                         if qaihub_token_status is not None:
                                             qaihub_token_status.set_text(f"Token setup failed: {tok_exc}")
                                             qaihub_token_status.classes(replace="text-sm text-negative")
-                            updated_vers = list_installed_vendor_versions(image_repo)
+                            _sync_vendor_ready_ui(target_tag, force_ready=True)
                             build_status.set_text(f"Installed {target_tag}")
                             build_status.classes(replace="text-sm text-positive")
-                            status_pill.set_text(_format_ready_pill(image_repo, updated_vers, target_tag, True))
-                            status_pill.classes(replace="save-indicator saved")
-                            if updated_vers:
-                                installed_summary_lbl.set_text(
-                                    f"Installed versions: {', '.join(f'{image_repo}:{v}' for v in updated_vers)}"
-                                )
-                            else:
-                                installed_summary_lbl.set_text(f"Installed versions: {target_tag}")
-                            install_btn.set_text("Install / Build Version")
-                            open_btn.set_visibility(True)
-                            remove_btn.set_visibility(True)
                         else:
+                            _sync_vendor_ready_ui(target_tag, force_ready=False)
                             build_status.set_text(job.error or "Failed")
                             build_status.classes(replace="text-sm text-negative")
                     except Exception as exc:
-                        build_status.set_text(f"Failed: {exc}")
-                        build_status.classes(replace="text-sm text-negative")
+                        if build_jobs.get(slug) is job and not job.cancelled:
+                            _sync_vendor_ready_ui(target_tag, force_ready=False)
+                            build_status.set_text(f"Failed: {exc}")
+                            build_status.classes(replace="text-sm text-negative")
                     finally:
                         if _can_enable_install():
                             install_btn.enable()
@@ -687,8 +718,13 @@ def install_sdks_page(vendor: str | None = None):
                     )
                 ).classes("config-field-help q-mb-md")
 
+                active_onnx_job = build_jobs.get("onnx")
                 with ui.row().classes("items-center justify-between w-full q-mt-md"):
-                    onnx_build_status = ui.label("Installed" if is_ready else "").classes("text-sm")
+                    onnx_build_status = ui.label(
+                        f"Installing {active_onnx_job.tag}…"
+                        if active_onnx_job is not None
+                        else ("Installed" if is_ready else "")
+                    ).classes("text-sm")
                     with ui.row().classes("items-center gap-3"):
                         onnx_remove_btn = ui.button("Remove", icon="delete").props("outline color=negative")
                         onnx_remove_btn.set_visibility(is_ready)
@@ -697,38 +733,56 @@ def install_sdks_page(vendor: str | None = None):
                             icon="build",
                         ).props("color=primary")
 
-                with ui.expansion("Build log", icon="terminal").classes("w-full q-mt-sm") as onnx_log_expansion:
+                with ui.expansion(
+                    "Build log", icon="terminal", value=(active_onnx_job is not None)
+                ).classes("w-full q-mt-sm") as onnx_log_expansion:
                     log_widgets["onnx"] = (
-                        ui.textarea()
+                        ui.textarea(
+                            value="".join(list(active_onnx_job.logs)) if active_onnx_job is not None else ""
+                        )
                         .props("readonly outlined")
                         .classes("w-full log-output-textarea")
                     )
 
                 async def run_onnx_build():
-                    onnx_install_btn.disable()
                     onnx_log_expansion.set_value(True)
                     onnx_build_status.set_text(f"Installing {onnx_tag}…")
                     onnx_build_status.classes(replace="text-sm")
                     job = ImageBuildJob("onnx", onnx_context_dir(), onnx_tag)
                     build_jobs["onnx"] = job
                     log_widgets["onnx"].set_value("")
+                    onnx_install_btn.enable()
                     try:
                         await run.io_bound(job.start)
+                        if build_jobs.get("onnx") is not job or job.cancelled:
+                            return
                         refresh_build_logs()
+                        updated_vers = list_installed_vendor_versions(onnx_repo)
+                        now_ready = (
+                            (job.status == "completed")
+                            or bool(updated_vers)
+                            or (check_vendor_image(onnx_tag) is None)
+                        )
+                        onnx_status_pill.set_text(
+                            _format_ready_pill(onnx_repo, updated_vers, onnx_tag, now_ready)
+                        )
+                        onnx_status_pill.classes(
+                            replace="save-indicator saved" if now_ready else "save-indicator missing"
+                        )
+                        onnx_install_btn.set_text(
+                            "Rebuild Utility Container" if now_ready else "Install Utility Container"
+                        )
+                        onnx_remove_btn.set_visibility(now_ready)
                         if job.status == "completed":
-                            updated_vers = list_installed_vendor_versions(onnx_repo)
                             onnx_build_status.set_text(f"Installed {onnx_tag}")
                             onnx_build_status.classes(replace="text-sm text-positive")
-                            onnx_status_pill.set_text(_format_ready_pill(onnx_repo, updated_vers, onnx_tag, True))
-                            onnx_status_pill.classes(replace="save-indicator saved")
-                            onnx_install_btn.set_text("Rebuild Utility Container")
-                            onnx_remove_btn.set_visibility(True)
                         else:
                             onnx_build_status.set_text(job.error or "Failed")
                             onnx_build_status.classes(replace="text-sm text-negative")
                     except Exception as exc:
-                        onnx_build_status.set_text(f"Failed: {exc}")
-                        onnx_build_status.classes(replace="text-sm text-negative")
+                        if build_jobs.get("onnx") is job and not job.cancelled:
+                            onnx_build_status.set_text(f"Failed: {exc}")
+                            onnx_build_status.classes(replace="text-sm text-negative")
                     finally:
                         onnx_install_btn.enable()
 

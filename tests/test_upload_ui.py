@@ -767,6 +767,104 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                     await _flush_nicegui_tasks()
                     icol.delete()
 
+                # Verify Hailo Install button is always clickable to reinstall over an existing or failed installation
+                with tempfile.TemporaryDirectory() as h_reinstall_tmp:
+                    h_vendor_root = Path(h_reinstall_tmp)
+                    (h_vendor_root / 'cmon').mkdir(parents=True, exist_ok=True)
+                    (h_vendor_root / 'Dockerfile').write_text('FROM ubuntu:22.04\n', encoding='utf-8')
+                    whl_path = h_vendor_root / 'hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl'
+                    import zipfile as _zf_mod
+                    with _zf_mod.ZipFile(whl_path, 'w') as zf:
+                        zf.writestr('hailo/__init__.py', '')
+
+                    class ReinstallHailo(HailoAdapter):
+                        @property
+                        def cmon_dir(self):
+                            return h_vendor_root / 'cmon'
+
+                    installed_state = {'vers': ['5.3.0']}
+                    attempt = {'n': 0}
+
+                    def fake_job_start(self_job, *args, **kwargs):
+                        attempt['n'] += 1
+                        # Simulate pre-install deletion of existing image
+                        installed_state['vers'] = []
+                        if attempt['n'] == 1:
+                            self_job.status = 'failed'
+                            self_job.error = 'Simulated Hailo build error'
+                        else:
+                            installed_state['vers'] = ['5.3.0']
+                            self_job.status = 'completed'
+
+                    h_re_info = dict(pages.VENDORS['hailo'], adapter=ReinstallHailo(), enabled=True)
+                    with (
+                        patch.dict(pages.VENDORS, hailo=h_re_info),
+                        patch.object(pages, 'check_docker_daemon', return_value=None),
+                        patch.object(
+                            pages,
+                            'list_installed_vendor_versions',
+                            side_effect=lambda repo: list(installed_state['vers']) if 'hailo' in str(repo) else [],
+                        ),
+                        patch.object(
+                            pages,
+                            'check_vendor_image',
+                            side_effect=lambda img, allow_any_repo_tag=False: None if ('hailo' in str(img) and installed_state['vers']) else 'missing',
+                        ),
+                        patch.object(pages, 'find_qualcomm_zips', return_value=[]),
+                        patch.object(pages, 'find_hailo_wheels', return_value=[whl_path]),
+                        patch.object(pages.ImageBuildJob, 'start', fake_job_start),
+                        patch.object(pages.ui, 'timer', return_value=None),
+                    ):
+                        with ui.column() as rcol:
+                            pages.install_sdks_page(vendor='hailo')
+                        hailo_card = next(
+                            e for e in rcol.client.elements.values()
+                            if e._props.get('id') == 'install-card-hailo'
+                        )
+                        h_btns = [
+                            e for e in hailo_card.descendants()
+                            if isinstance(e, ui.button) and e.text in ('Install', 'Install / Build Version')
+                        ]
+                        self.assertEqual(len(h_btns), 1)
+                        h_btn = h_btns[0]
+                        self.assertTrue(h_btn.enabled)
+                        click_handlers = [
+                            ev.handler for ev in h_btn._event_listeners.values()
+                            if ev.type == 'click'
+                        ]
+                        self.assertTrue(click_handlers)
+
+                        # 1st click: existing 5.3.0 is deleted, build fails -> card resets to Not installed & button stays enabled
+                        res1 = click_handlers[0](SimpleNamespace())
+                        if asyncio.iscoroutine(res1) or asyncio.isfuture(res1):
+                            await res1
+                        await _flush_nicegui_tasks()
+                        await asyncio.sleep(0.05)
+                        await _flush_nicegui_tasks()
+                        self.assertTrue(h_btn.enabled)
+                        self.assertEqual(h_btn.text, 'Install')
+                        card_texts_after_fail = [
+                            e.text for e in hailo_card.descendants() if isinstance(e, ui.label)
+                        ]
+                        self.assertIn('▲ Not installed', card_texts_after_fail)
+                        self.assertIn('Simulated Hailo build error', card_texts_after_fail)
+
+                        # 2nd click: retry install succeeds cleanly without "already running" block
+                        res2 = click_handlers[0](SimpleNamespace())
+                        if asyncio.iscoroutine(res2) or asyncio.isfuture(res2):
+                            await res2
+                        await _flush_nicegui_tasks()
+                        await asyncio.sleep(0.05)
+                        await _flush_nicegui_tasks()
+                        self.assertTrue(h_btn.enabled)
+                        self.assertEqual(h_btn.text, 'Install / Build Version')
+                        card_texts_after_ok = [
+                            e.text for e in hailo_card.descendants() if isinstance(e, ui.label)
+                        ]
+                        self.assertTrue(any('● Ready' in t for t in card_texts_after_ok))
+                        await _flush_nicegui_tasks()
+                        rcol.delete()
+
 
 if __name__ == '__main__':
     unittest.main()

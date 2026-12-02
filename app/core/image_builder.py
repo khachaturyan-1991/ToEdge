@@ -9,14 +9,20 @@ from pathlib import Path
 import re
 import shutil
 from threading import Lock
+import time
 import zipfile
 
 import docker
 
-from app.core.docker_runner import format_docker_error, normalize_workspace_ownership
+from app.core.docker_runner import (
+    format_docker_error,
+    normalize_workspace_ownership,
+    parse_image_repo_and_version,
+)
 
 _BUILD_LOCKS_GUARD = Lock()
 _BUILD_LOCKS: dict[str, Lock] = {}
+_ACTIVE_BUILD_JOBS: dict[str, "ImageBuildJob"] = {}
 _QAIHUB_TOKEN_LOCK = Lock()
 
 
@@ -98,13 +104,56 @@ def extract_hailo_wheel_version(whl_filename: str | Path) -> str:
 
 
 def get_build_lock(vendor_slug: str) -> Lock:
-    """Return a per-vendor build lock so concurrent builds of the same vendor are prevented."""
+    """Return a per-vendor build lock so concurrent builds of the same vendor are coordinated."""
     with _BUILD_LOCKS_GUARD:
         lock = _BUILD_LOCKS.get(vendor_slug)
         if lock is None:
             lock = Lock()
             _BUILD_LOCKS[vendor_slug] = lock
         return lock
+
+
+def get_active_build_job(vendor_slug: str) -> "ImageBuildJob | None":
+    """Return the currently running ImageBuildJob for `vendor_slug`, if any."""
+    with _BUILD_LOCKS_GUARD:
+        job = _ACTIVE_BUILD_JOBS.get(vendor_slug)
+        if job is not None and job.status == "running" and not job.cancelled:
+            return job
+        return None
+
+
+def cancel_active_build(vendor_slug: str) -> bool:
+    """Cancel any currently running ImageBuildJob for `vendor_slug`."""
+    with _BUILD_LOCKS_GUARD:
+        job = _ACTIVE_BUILD_JOBS.get(vendor_slug)
+    if job is not None:
+        job.cancel()
+        return True
+    return False
+
+
+def _default_build_client():
+    """Create a Docker client with a generous timeout for multi-GB SDK image builds."""
+    timeout_raw = (os.environ.get("DOCKER_BUILD_TIMEOUT") or "").strip()
+    try:
+        timeout_sec = max(60, int(timeout_raw)) if timeout_raw else 3600
+    except ValueError:
+        timeout_sec = 3600
+    return docker.from_env(timeout=timeout_sec)
+
+
+def _sanitize_dockerignore(text: str, *, strip_suffixes: tuple[str, ...]) -> str:
+    """Strip transient archive exclusions left behind by any interrupted build."""
+    kept: list[str] = []
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        lower = stripped.lower()
+        if stripped == ".*.part":
+            continue
+        if strip_suffixes and not stripped.startswith("*") and lower.endswith(strip_suffixes):
+            continue
+        kept.append(raw_line)
+    return "\n".join(kept).rstrip("\n") + ("\n" if kept else "")
 
 
 def available_disk_gb(path: str | Path = "/workspace") -> float:
@@ -239,23 +288,178 @@ class ImageBuildJob:
         self.status = "pending"
         self.logs: deque[str] = deque(maxlen=1500)
         self.error: str | None = None
+        self.cancelled = False
+        self._client = None
+        self._stream = None
 
-    def start(self, client_factory=docker.from_env) -> None:
-        build_lock = get_build_lock(self.vendor_slug)
-        if not build_lock.acquire(blocking=False):
+    def cancel(self) -> None:
+        """Abort an in-flight Docker build stream so a fresh installation can proceed immediately."""
+        self.cancelled = True
+        stream = self._stream
+        self._stream = None
+        if stream is not None and hasattr(stream, "close"):
+            try:
+                stream.close()
+            except Exception:
+                pass
+        client = self._client
+        self._client = None
+        if client is not None:
+            try:
+                api = getattr(client, "api", None)
+                if api is not None and hasattr(api, "close"):
+                    api.close()
+            except Exception:
+                pass
+            try:
+                client.close()
+            except Exception:
+                pass
+
+    def _acquire_build_slot(self, wait_timeout: float = 3.0) -> Lock:
+        """Cancel any prior build for this vendor and acquire (or rotate) the per-vendor build lock."""
+        cancel_active_build(self.vendor_slug)
+        lock = get_build_lock(self.vendor_slug)
+        acquired = lock.acquire(timeout=max(0.05, float(wait_timeout)))
+        if not acquired:
+            with _BUILD_LOCKS_GUARD:
+                current = _BUILD_LOCKS.get(self.vendor_slug)
+                if current is lock:
+                    fresh = Lock()
+                    fresh.acquire()
+                    _BUILD_LOCKS[self.vendor_slug] = fresh
+                    lock = fresh
+                elif current is not None and current.acquire(blocking=False):
+                    lock = current
+                else:
+                    fresh = Lock()
+                    fresh.acquire()
+                    _BUILD_LOCKS[self.vendor_slug] = fresh
+                    lock = fresh
+                _ACTIVE_BUILD_JOBS[self.vendor_slug] = self
+            self.logs.append(
+                f"Cleared stale {self.vendor_slug} build lock to start a clean installation.\n"
+            )
+            return lock
+        with _BUILD_LOCKS_GUARD:
+            _ACTIVE_BUILD_JOBS[self.vendor_slug] = self
+        return lock
+
+    def _cleanup_stale_context_tempfiles(self) -> None:
+        """Remove stale partial upload `.part` files left in the build context."""
+        if not self.context_dir.is_dir():
+            return
+        cutoff = time.time() - 300.0
+        for part_file in self.context_dir.glob(".*.part"):
+            try:
+                if part_file.is_file() and part_file.stat().st_mtime < cutoff:
+                    part_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _cleanup_previous_installation(self, client) -> None:
+        """Remove existing vendor images, leftover containers, and dangling artifacts before building."""
+        repo, _ = parse_image_repo_and_version(self.tag)
+        prefix = f"{repo}:" if repo else ""
+
+        # 1. Remove leftover stopped/stale vendor containers (when no export is running)
+        try:
+            containers = client.containers.list(all=True)
+        except Exception:
+            containers = None
+        if isinstance(containers, (list, tuple)):
+            for container in containers:
+                try:
+                    cname = str(getattr(container, "name", "") or "").lstrip("/")
+                    attrs = getattr(container, "attrs", None) or {}
+                    labels = dict((attrs.get("Config") or {}).get("Labels") or {})
+                    cimage_tags = list(getattr(getattr(container, "image", None), "tags", None) or [])
+                    matches_vendor = (
+                        cname in {f"{self.vendor_slug}-dev", f"toedge-{self.vendor_slug}-build"}
+                        or cname.startswith(f"toedge-{self.vendor_slug}-")
+                        or labels.get("toedge.vendor") == self.vendor_slug
+                        or any(
+                            isinstance(t, str) and (t == self.tag or (prefix and t.startswith(prefix)))
+                            for t in cimage_tags
+                        )
+                    )
+                    if matches_vendor:
+                        container.remove(force=True)
+                        self.logs.append(f"Removed leftover container {cname or getattr(container, 'short_id', '')}\n")
+                except Exception:
+                    pass
+
+        # 2. Remove existing installed Docker image(s) for this vendor so installation starts clean
+        try:
+            images = client.images.list()
+        except Exception:
+            images = None
+        if isinstance(images, (list, tuple)):
+            tags_to_remove: list[str] = []
+            for img in images:
+                for tag in getattr(img, "tags", None) or []:
+                    if not isinstance(tag, str) or tag.endswith(":<none>"):
+                        continue
+                    if tag == self.tag or (prefix and tag.startswith(prefix)):
+                        if tag not in tags_to_remove:
+                            tags_to_remove.append(tag)
+            for tag in tags_to_remove:
+                try:
+                    client.images.remove(image=tag, force=True)
+                    self.logs.append(f"Removed previous SDK image {tag}\n")
+                except docker.errors.ImageNotFound:
+                    continue
+                except Exception as exc:
+                    self.logs.append(f"Warning: could not remove {tag}: {format_docker_error(exc)}\n")
+
+            # 3. Prune dangling layers left behind by any previous failed build
+            try:
+                client.images.prune(filters={"dangling": True})
+            except Exception:
+                pass
+
+    def start(self, client_factory=None, *, wait_timeout: float = 3.0) -> None:
+        from app.core.converter import is_vendor_export_running
+
+        if is_vendor_export_running(self.vendor_slug):
             self.status = "failed"
-            self.error = f"Another {self.vendor_slug} SDK build is already running."
+            self.error = f"Cannot install {self.vendor_slug} SDK while an export job is running."
             return
 
+        acquired_lock = self._acquire_build_slot(wait_timeout=wait_timeout)
         client = None
         dockerignore_path = self.context_dir / ".dockerignore"
-        original_dockerignore: str | None = None
+        clean_dockerignore: str | None = None
+        had_dockerignore = False
         modified_dockerignore = False
         try:
+            if self.cancelled:
+                self.status = "cancelled"
+                self.error = "Installation superseded by a newer build request."
+                return
+
             self.status = "running"
+            self._cleanup_stale_context_tempfiles()
+
             dockerfile = self.context_dir / "Dockerfile"
             if not dockerfile.is_file():
                 raise FileNotFoundError(f"Dockerfile not found at {dockerfile}")
+
+            had_dockerignore = dockerignore_path.is_file()
+            if had_dockerignore:
+                raw_ignore = dockerignore_path.read_text(encoding="utf-8")
+                strip_exts: list[str] = []
+                if "QAIRT_ZIP" in self.buildargs:
+                    strip_exts.append(".zip")
+                if "HAILO_WHL" in self.buildargs:
+                    strip_exts.append(".whl")
+                clean_dockerignore = _sanitize_dockerignore(
+                    raw_ignore, strip_suffixes=tuple(strip_exts)
+                )
+                if clean_dockerignore != raw_ignore:
+                    dockerignore_path.write_text(clean_dockerignore, encoding="utf-8")
+
+            extra_ignore_entries: list[str] = [".*.part"]
             if "QAIRT_ZIP" in self.buildargs:
                 zip_name = self.buildargs["QAIRT_ZIP"]
                 zip_path = self.context_dir / zip_name
@@ -272,16 +476,8 @@ class ImageBuildJob:
                     )
                 self.buildargs["QAIRT_SHA256"] = computed_sha
                 other_zips = [p.name for p in find_qualcomm_zips(self.context_dir) if p.name != zip_name]
-                if other_zips:
-                    original_dockerignore = (
-                        dockerignore_path.read_text(encoding="utf-8")
-                        if dockerignore_path.is_file()
-                        else None
-                    )
-                    base_ignore = (original_dockerignore or "").rstrip("\n")
-                    extra_lines = "\n".join(other_zips)
-                    dockerignore_path.write_text(f"{base_ignore}\n{extra_lines}\n".lstrip("\n"), encoding="utf-8")
-                    modified_dockerignore = True
+                extra_ignore_entries.extend(other_zips)
+
             if "HAILO_WHL" in self.buildargs:
                 whl_name = self.buildargs["HAILO_WHL"]
                 whl_path = self.context_dir / whl_name
@@ -291,23 +487,30 @@ class ImageBuildJob:
                     if not zf.namelist():
                         raise ValueError(f"HAILO_WHL wheel is empty: {whl_path}")
                 other_whls = [p.name for p in find_hailo_wheels(self.context_dir) if p.name != whl_name]
-                if other_whls:
-                    if original_dockerignore is None and dockerignore_path.is_file():
-                        original_dockerignore = dockerignore_path.read_text(encoding="utf-8")
-                    base_ignore = (
-                        dockerignore_path.read_text(encoding="utf-8")
-                        if dockerignore_path.is_file()
-                        else ""
-                    ).rstrip("\n")
-                    extra_lines = "\n".join(other_whls)
-                    dockerignore_path.write_text(f"{base_ignore}\n{extra_lines}\n".lstrip("\n"), encoding="utf-8")
-                    modified_dockerignore = True
+                extra_ignore_entries.extend(other_whls)
+
+            if len(extra_ignore_entries) > 1 or had_dockerignore:
+                base_ignore = (clean_dockerignore or "").rstrip("\n")
+                extra_lines = "\n".join(extra_ignore_entries)
+                dockerignore_path.write_text(
+                    f"{base_ignore}\n{extra_lines}\n".lstrip("\n"), encoding="utf-8"
+                )
+                modified_dockerignore = True
+
+            factory = client_factory if client_factory is not None else _default_build_client
+            client = factory()
+            self._client = client
+
+            self._cleanup_previous_installation(client)
+            if self.cancelled:
+                self.status = "cancelled"
+                self.error = "Installation superseded by a newer build request."
+                return
 
             platform = os.environ.get("TARGET_PLATFORM") or "linux/amd64"
             self.logs.append(
                 f"Building {self.tag} from {self.context_dir} (platform={platform})...\n"
             )
-            client = client_factory()
             stream = client.api.build(
                 path=str(self.context_dir),
                 dockerfile="Dockerfile",
@@ -315,9 +518,15 @@ class ImageBuildJob:
                 buildargs=self.buildargs,
                 platform=platform,
                 rm=True,
+                forcerm=True,
                 decode=True,
             )
+            self._stream = stream
             for chunk in stream:
+                if self.cancelled:
+                    self.status = "cancelled"
+                    self.error = "Installation superseded by a newer build request."
+                    return
                 if not isinstance(chunk, dict):
                     continue
                 if "stream" in chunk and chunk["stream"]:
@@ -335,16 +544,30 @@ class ImageBuildJob:
             self.logs.append(f"\nSuccessfully built and tagged {self.tag}\n")
             self.status = "completed"
         except Exception as exc:
-            self.error = format_docker_error(exc)
-            self.logs.append(f"\nBuild failed: {self.error}\n")
-            self.status = "failed"
+            if self.cancelled:
+                self.status = "cancelled"
+                self.error = "Installation superseded by a newer build request."
+                self.logs.append("\nPrevious build cancelled.\n")
+            else:
+                self.error = format_docker_error(exc)
+                self.logs.append(f"\nBuild failed: {self.error}\n")
+                self.status = "failed"
+                if client is not None:
+                    try:
+                        images = client.images.list()
+                        if isinstance(images, (list, tuple)):
+                            client.images.prune(filters={"dangling": True})
+                    except Exception:
+                        pass
         finally:
+            self._stream = None
+            self._client = None
             if modified_dockerignore:
                 try:
-                    if original_dockerignore is None:
+                    if not had_dockerignore:
                         dockerignore_path.unlink(missing_ok=True)
                     else:
-                        dockerignore_path.write_text(original_dockerignore, encoding="utf-8")
+                        dockerignore_path.write_text(clean_dockerignore or "", encoding="utf-8")
                 except OSError:
                     pass
             if client is not None:
@@ -352,4 +575,10 @@ class ImageBuildJob:
                     client.close()
                 except Exception:
                     pass
-            build_lock.release()
+            with _BUILD_LOCKS_GUARD:
+                if _ACTIVE_BUILD_JOBS.get(self.vendor_slug) is self:
+                    _ACTIVE_BUILD_JOBS.pop(self.vendor_slug, None)
+            try:
+                acquired_lock.release()
+            except RuntimeError:
+                pass

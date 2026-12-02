@@ -2138,6 +2138,122 @@ class ExportTests(unittest.TestCase):
             frozen_model = onnx.load(str(frozen_onnx), load_external_data=False)
             self.assertEqual(frozen_model.graph.input[0].type.tensor_type.shape.dim[0].dim_value, 1)
 
+    def test_sdk_reinstall_deletes_previous_images_artifacts_and_preempts_stuck_builds(self):
+        import os
+        import threading
+        import time
+        import zipfile
+        from app.core.image_builder import get_build_lock
+
+        with tempfile.TemporaryDirectory() as folder:
+            ctx = Path(folder)
+            (ctx / "Dockerfile").write_text("FROM ubuntu:22.04\n", encoding="utf-8")
+            # Simulate a dirty .dockerignore and a stale .part file left by an interrupted run
+            (ctx / ".dockerignore").write_text(
+                "cmon/\nhailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl\n",
+                encoding="utf-8",
+            )
+            stale_part = ctx / ".hailo.whl.abc.part"
+            stale_part.write_bytes(b"partial")
+            old_mtime = time.time() - 600.0
+            os.utime(stale_part, (old_mtime, old_mtime))
+
+            whl_name = "hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl"
+            with zipfile.ZipFile(ctx / whl_name, "w") as zf:
+                zf.writestr("pkg/__init__.py", "")
+
+            stale_hailo_container = Mock(name="hailo_c")
+            stale_hailo_container.name = "hailo-dev"
+            stale_hailo_container.attrs = {"Config": {"Labels": {}}}
+            stale_hailo_container.image = Mock(tags=["hailo-local:5.3.0"])
+
+            other_container = Mock(name="other_c")
+            other_container.name = "nxp-dev"
+            other_container.attrs = {"Config": {"Labels": {}}}
+            other_container.image = Mock(tags=["nxp-local:1.0"])
+
+            call_order: list[str] = []
+            client = Mock()
+            client.containers.list.return_value = [stale_hailo_container, other_container]
+            stale_hailo_container.remove.side_effect = lambda force=True: call_order.append("remove_container")
+            client.images.list.return_value = [
+                Mock(tags=["hailo-local:5.3.0", "hailo-local:5.3"]),
+                Mock(tags=["nxp-local:1.0"]),
+            ]
+            client.images.remove.side_effect = lambda image, force=True: call_order.append(f"remove_image:{image}")
+            client.images.prune.side_effect = lambda filters=None: call_order.append("prune_dangling")
+
+            # 1. First install fails mid-build: removes previous images/containers first, prunes after failure
+            def failing_build(**kwargs):
+                call_order.append("build_start")
+                # Ensure target .whl was NOT left ignored in .dockerignore during build
+                active_ignore = (ctx / ".dockerignore").read_text(encoding="utf-8")
+                self.assertNotIn(whl_name, active_ignore)
+                return [{"error": "pip install failed"}]
+
+            client.api.build.side_effect = failing_build
+            failed_job = ImageBuildJob("hailo", ctx, "hailo-local:5.3.0", {"HAILO_WHL": whl_name})
+            failed_job.start(lambda: client, wait_timeout=0.1)
+            self.assertEqual(failed_job.status, "failed")
+            self.assertFalse(stale_part.exists())
+            other_container.remove.assert_not_called()
+            self.assertEqual(
+                call_order[:4],
+                [
+                    "remove_container",
+                    "remove_image:hailo-local:5.3.0",
+                    "remove_image:hailo-local:5.3",
+                    "prune_dangling",
+                ],
+            )
+            self.assertIn("build_start", call_order)
+            # Clean base .dockerignore is restored without the dirty .whl entry
+            self.assertEqual((ctx / ".dockerignore").read_text(encoding="utf-8"), "cmon/\n")
+
+            # 2. Preempt an actively blocked build AND recover from a wedged build lock
+            unblock_first = threading.Event()
+
+            class BlockingStream:
+                def close(self):
+                    unblock_first.set()
+
+                def __iter__(self):
+                    yield {"stream": "Step 1/4 : FROM ubuntu:22.04\n"}
+                    unblock_first.wait(timeout=2.0)
+                    yield {"stream": "after unblock\n"}
+
+            blocking_client = Mock()
+            blocking_client.containers.list.return_value = []
+            blocking_client.images.list.return_value = []
+            blocking_client.api.build.return_value = BlockingStream()
+
+            stuck_job = ImageBuildJob("hailo", ctx, "hailo-local:5.3.0", {"HAILO_WHL": whl_name})
+            t1 = threading.Thread(target=stuck_job.start, kwargs={"client_factory": lambda: blocking_client})
+            t1.start()
+            deadline = time.time() + 2.0
+            while stuck_job.status != "running" and time.time() < deadline:
+                time.sleep(0.01)
+
+            fresh_client = Mock()
+            fresh_client.containers.list.return_value = []
+            fresh_client.images.list.return_value = [Mock(tags=["hailo-local:5.3.0"])]
+            fresh_client.api.build.return_value = [{"stream": "Successfully built fresh\n"}]
+
+            retry_job = ImageBuildJob("hailo", ctx, "hailo-local:5.3.0", {"HAILO_WHL": whl_name})
+            retry_job.start(lambda: fresh_client, wait_timeout=0.5)
+            t1.join(timeout=2.0)
+            self.assertTrue(stuck_job.cancelled)
+            self.assertEqual(stuck_job.status, "cancelled")
+            self.assertEqual(retry_job.status, "completed")
+            fresh_client.images.remove.assert_called_once_with(image="hailo-local:5.3.0", force=True)
+
+            # 3. Even if an orphaned lock was left acquired, starting a new install clears it and succeeds
+            wedged_lock = get_build_lock("hailo")
+            self.assertTrue(wedged_lock.acquire(blocking=False))
+            recover_job = ImageBuildJob("hailo", ctx, "hailo-local:5.3.0", {"HAILO_WHL": whl_name})
+            recover_job.start(lambda: fresh_client, wait_timeout=0.05)
+            self.assertEqual(recover_job.status, "completed")
+
 
 if __name__ == '__main__':
     unittest.main()
