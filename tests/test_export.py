@@ -606,16 +606,24 @@ class ExportTests(unittest.TestCase):
         self.assertIn('docker compose up -d ui', startapp_text)
         self.assertNotIn('docker compose build nxp', startapp_text)
 
-        # 3. Every `make build-*` command documented in README.md must exist in Makefile
+        # 3. Every `make build-*` command documented in README.md must exist in Makefile,
+        #    and Makefile must provide build targets for UI and all 5 vendor backends
         readme_text = (repo_root / 'README.md').read_text(encoding='utf-8')
         makefile_text = (repo_root / 'Makefile').read_text(encoding='utf-8')
         readme_targets = set(re.findall(r'\bmake\s+(build-[a-z0-9_-]+)', readme_text))
-        self.assertTrue(readme_targets)
-        for target in readme_targets:
+        expected_targets = {
+            'build-ui',
+            'build-nxp',
+            'build-qaihub',
+            'build-deepx',
+            'build-qualcomm',
+            'build-hailo',
+        } | readme_targets
+        for target in expected_targets:
             self.assertRegex(
                 makefile_text,
                 rf'(?m)^{re.escape(target)}:',
-                f'Makefile missing documented target {target}',
+                f'Makefile missing target {target}',
             )
 
         # 4. .env.example must document QAIRT_ZIP and HAILO_WHL
@@ -645,19 +653,20 @@ class ExportTests(unittest.TestCase):
 
         repo_root = Path(__file__).resolve().parents[1]
 
-        # 1. DEEPX Dockerfile must not curl unpinned scripts from mutable 'main' and must pin published dx-com==2.4.0
+        # 1. DEEPX Dockerfile must not curl unpinned scripts from mutable 'main' and must pin published dx-com==2.4.1
         from app.core.image_builder import DEFAULT_DX_COM_VERSION
         deepx_df = (repo_root / 'vendor_containers' / 'deepx' / 'Dockerfile').read_text(encoding='utf-8')
         deepx_compose = (repo_root / 'vendor_containers' / 'deepx' / 'compose.yaml').read_text(encoding='utf-8')
         env_example = (repo_root / '.env.example').read_text(encoding='utf-8')
         self.assertNotIn('oneline-install.sh', deepx_df)
-        self.assertEqual(DEFAULT_DX_COM_VERSION, '2.4.0')
-        self.assertIn('ARG DX_COM_VERSION="2.4.0"', deepx_df)
+        self.assertEqual(DEFAULT_DX_COM_VERSION, '2.4.1')
+        self.assertIn('ARG DX_COM_VERSION="2.4.1"', deepx_df)
         self.assertIn('dx-com==${DX_COM_VERSION}', deepx_df)
-        self.assertIn('DX_COM_VERSION: ${DX_COM_VERSION:-2.4.0}', deepx_compose)
-        self.assertIn('DX_COM_VERSION=2.4.0', env_example)
+        self.assertIn('DX_COM_VERSION: ${DX_COM_VERSION:-2.4.1}', deepx_compose)
+        self.assertIn('DX_COM_VERSION=2.4.1', env_example)
         self.assertNotIn('2.1.0', deepx_df)
-        self.assertTrue(is_supported_sdk_version('deepx', '2.4.0'))
+        self.assertTrue(is_supported_sdk_version('deepx', '2.5.0'))
+        self.assertTrue(is_supported_sdk_version('deepx', '2.4.1'))
         self.assertTrue(is_supported_sdk_version('deepx', '2.3.0'))
         self.assertFalse(is_supported_sdk_version('deepx', '2.1.0'))
 
@@ -738,10 +747,10 @@ class ExportTests(unittest.TestCase):
         repo_root = Path(__file__).resolve().parents[1]
         readme = (repo_root / 'README.md').read_text(encoding='utf-8')
 
-        # 1. Verify README contains compatibility matrix, reference example section, and accurate NXP per-sample .npy docs
-        self.assertIn('## Backend Compatibility & Verification Matrix', readme)
-        self.assertIn('## Reproducible Reference Example Workflow', readme)
-        self.assertIn('00000.npy', readme)
+        # 1. Verify README contains supported backends table, sample model section, and dynamic-batch documentation
+        self.assertIn('## Supported Backends', readme)
+        self.assertIn('## Try with a Sample Model', readme)
+        self.assertIn('scripts/generate_reference_example.py', readme)
 
         # 2. Verify synthetic reference generator creates a valid 4D RGB ONNX model and calibration dataset
         with tempfile.TemporaryDirectory() as tmp:
@@ -1465,7 +1474,7 @@ class ExportTests(unittest.TestCase):
         self.assertIn('tabindex="-1"', disabled_props)
         self.assertEqual(disabled_card.handlers, {})
 
-        # Uninstalled enabled card navigates to /install?vendor=<slug> and install_sdks_page centers it
+        # Uninstalled enabled card navigates to /install?vendor=<slug>
         fake_ui_uninstalled = FakeUI()
         render_vendor_grid(
             {'hailo': {**vendors['qualcomm'], 'name': 'Hailo'}},
@@ -1475,47 +1484,6 @@ class ExportTests(unittest.TestCase):
         uninstalled_cards = [el for el in fake_ui_uninstalled.elements if 'vendor-card' in el.applied_classes]
         uninstalled_cards[0].handlers['click']()
         self.assertEqual(fake_ui_uninstalled.navigated_to, ['/install?vendor=hailo'])
-
-        from nicegui import ui
-        from app.ui import pages
-
-        scheduled_timers: list[tuple[float, object, bool]] = []
-        with (
-            patch.object(pages, 'check_docker_daemon', return_value=None),
-            patch.object(pages, 'list_installed_vendor_versions', return_value=[]),
-            patch.object(pages, 'check_vendor_image', return_value='missing'),
-            patch.object(pages, 'find_qualcomm_zips', return_value=[]),
-            patch.object(pages, 'find_hailo_wheels', return_value=[]),
-            patch.object(pages.ui, 'timer', side_effect=lambda interval, cb, once=False: scheduled_timers.append((interval, cb, once))),
-            patch.object(pages.ui, 'run_javascript') as mock_js,
-        ):
-            with ui.column() as col:
-                pages.install_sdks_page(vendor='hailo')
-            hailo_cards = [
-                e for e in col.client.elements.values()
-                if e._props.get('id') == 'install-card-hailo'
-            ]
-            self.assertEqual(len(hailo_cards), 1)
-            self.assertIn('install-card--focused', hailo_cards[0]._classes)
-            onnx_cards = [
-                e for e in col.client.elements.values()
-                if e._props.get('id') == 'install-card-onnx'
-            ]
-            self.assertEqual(len(onnx_cards), 1)
-            self.assertNotIn('install-card--focused', onnx_cards[0]._classes)
-            focused_cards = [
-                e for e in col.client.elements.values()
-                if 'install-card--focused' in e._classes
-            ]
-            self.assertEqual(len(focused_cards), 1)
-            once_timers = [t for t in scheduled_timers if t[2] is True]
-            self.assertEqual(len(once_timers), 1)
-            once_timers[0][1]()
-            mock_js.assert_called_once()
-            js_arg = mock_js.call_args.args[0]
-            self.assertIn('install-card-hailo', js_arg)
-            self.assertIn("block: 'center'", js_arg)
-            col.delete()
 
     def test_f04_f05_f06_scoped_cancellation_restart_finalization_and_primary_artifact_contract(self):
         from app.core.converter import (

@@ -3,7 +3,7 @@ services:
     build:
       context: .
       args:
-        DX_COM_VERSION: ${DX_COM_VERSION:-2.4.0}
+        DX_COM_VERSION: ${DX_COM_VERSION:-2.4.1}
     platform: ${TARGET_PLATFORM:-linux/amd64}
     image: ${DEEPX_IMAGE:-deepx-local:1.0}
     container_name: deepx-dev
