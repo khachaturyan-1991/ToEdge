@@ -1,4 +1,4 @@
-![ToEdge Vendor Selection UI](docs/assets/ui-overview.png)
+![ToEdge Vendor Selection UI](docs/assets/ui-overview_2.png)
 
 # ToEdge
 
