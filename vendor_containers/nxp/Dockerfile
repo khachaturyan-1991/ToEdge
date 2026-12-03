@@ -26,6 +26,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN ln -sf /usr/bin/python3 /usr/bin/python
 
+ARG EIQ_NEUTRON_SDK_VERSION="3.3.0"
+
 RUN python -m pip install --upgrade "pip>=26.2" "setuptools==75.8.0" wheel && \
     python -m pip install \
     "numpy==1.26.4" \
@@ -45,7 +47,23 @@ RUN python -m pip install --upgrade "pip>=26.2" "setuptools==75.8.0" wheel && \
     python -m pip check && \
     onnx2tf -h >/dev/null
 
-LABEL toedge.sdk="nxp" toedge.sdk_version="onnx2tf-1.26.3-tf-2.18.0"
+RUN python -m venv /opt/neutron/venv && \
+    /opt/neutron/venv/bin/python -m pip install --upgrade "pip>=26.2" "setuptools==75.8.0" wheel && \
+    /opt/neutron/venv/bin/python -m pip install \
+        --index-url "https://eiq.nxp.com/repository/" \
+        --extra-index-url "https://pypi.org/simple" \
+        "eiq-neutron-sdk==${EIQ_NEUTRON_SDK_VERSION}" && \
+    /opt/neutron/venv/bin/python -m pip check
+
+RUN for cli in neutron_compiler tflite_profiler tflite_quantizer; do \
+        if [ -x "/opt/neutron/venv/bin/${cli}" ]; then \
+            ln -sf "/opt/neutron/venv/bin/${cli}" "/usr/local/bin/${cli}"; \
+        fi; \
+    done && \
+    neutron_compiler --help && \
+    neutron_compiler --show-targets
+
+LABEL toedge.sdk="nxp" toedge.sdk_version="onnx2tf-1.26.3-tf-2.18.0-neutron-${EIQ_NEUTRON_SDK_VERSION}"
 
 WORKDIR /workspace/cmon
 
