@@ -1,6 +1,9 @@
 model:
   path: ""
 
+target:
+  soc: "imx95"
+
 calibration:
   directory: calibration/
 

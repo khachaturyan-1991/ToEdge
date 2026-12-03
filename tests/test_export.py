@@ -374,16 +374,24 @@ class ExportTests(unittest.TestCase):
         self.assertIsNotNone(qai.config_error({'target': {'device': '', 'runtime': 'qnn_dlc'}}))
         self.assertIsNotNone(qai.config_error({'target': {'device': 'Samsung Galaxy S24 (Family)', 'runtime': 'invalid_rt'}}))
 
-        # 2. NxpAdapter rejects 4-bit weights and mismatched W8/A16 or W16/A8 combinations
+        # 2. NxpAdapter rejects 4-bit weights, mismatched W8/A16 or W16/A8, and imx95 + FP16
         nxp = NxpAdapter()
         nxp_fields = {f['key']: f for f in nxp.config_fields}
+        self.assertEqual(nxp_fields['target.soc']['options'], ['imx8mp', 'imx95'])
+        self.assertEqual(nxp_fields['target.soc']['default'], 'imx95')
+        self.assertEqual(nxp_fields['target.soc']['section'], 'Target')
         self.assertEqual(nxp_fields['quantization.weights_bitwidth']['options'], [8, 16])
         self.assertEqual(nxp_fields['quantization.act_bitwidth']['options'], [8, 16])
         self.assertNotIn('quantization.float_bitwidth', nxp_fields)
+        self.assertIsNone(nxp.config_error({'target': {'soc': 'imx95'}, 'quantization': {'weights_bitwidth': 8, 'act_bitwidth': 8}}))
+        self.assertIsNone(nxp.config_error({'target': {'soc': 'imx8mp'}, 'quantization': {'weights_bitwidth': 16, 'act_bitwidth': 16}}))
         self.assertIsNone(nxp.config_error({'quantization': {'weights_bitwidth': 8, 'act_bitwidth': 8}}))
         self.assertIsNone(nxp.config_error({'quantization': {'weights_bitwidth': 16, 'act_bitwidth': 16}}))
+        self.assertIsNotNone(nxp.config_error({'target': {'soc': 'imx95'}, 'quantization': {'weights_bitwidth': 16, 'act_bitwidth': 16}}))
+        self.assertIsNotNone(nxp.config_error({'target': {'soc': 'imx99'}}))
         self.assertIsNotNone(nxp.config_error({'quantization': {'weights_bitwidth': 4, 'act_bitwidth': 8}}))
         self.assertIsNotNone(nxp.config_error({'quantization': {'weights_bitwidth': 8, 'act_bitwidth': 16}}))
+        self.assertIn('imx95', nxp.summarize_settings({'target': {'soc': 'imx95'}, 'quantization': {'weights_bitwidth': 8, 'act_bitwidth': 8}}))
 
         # 3. DeepxAdapter rejects unsupported NPU targets and invalid calibration methods
         deepx = DeepxAdapter()
@@ -2020,7 +2028,7 @@ class ExportTests(unittest.TestCase):
             "qualcomm": ["calibration.directory"],
             "qaihub": ["target.device"],
             "hailo": ["hardware.hw_arch", "calibration.directory"],
-            "nxp": ["calibration.directory"],
+            "nxp": ["target.soc", "calibration.directory"],
             "deepx": ["target.npu", "calibration.directory"],
         }
         expected_required = {
@@ -2347,6 +2355,102 @@ class ExportTests(unittest.TestCase):
             recover_job = ImageBuildJob("hailo", ctx, "hailo-local:5.3.0", {"HAILO_WHL": whl_name})
             recover_job.start(lambda: fresh_client, wait_timeout=0.05)
             self.assertEqual(recover_job.status, "completed")
+
+    def test_nxp_worker_imx8mp_generic_and_imx95_neutron_compilation(self):
+        from types import SimpleNamespace
+        import types
+        from vendor_containers.nxp.cmon.app import dataloader as nxp_dataloader
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            saved_dir = root / "saved_model"
+            saved_dir.mkdir(parents=True, exist_ok=True)
+            out_dir = root / "output"
+
+            fake_converter = Mock()
+            fake_converter.convert.return_value = b"GENERIC_TFLITE_BYTES"
+            fake_tf = types.ModuleType("tensorflow")
+            fake_tf.int8 = "int8"
+            fake_tf.float16 = "float16"
+            fake_tf.float32 = "float32"
+            fake_tf.lite = SimpleNamespace(
+                Optimize=SimpleNamespace(DEFAULT="DEFAULT"),
+                OpsSet=SimpleNamespace(TFLITE_BUILTINS_INT8="TFLITE_BUILTINS_INT8"),
+                TFLiteConverter=SimpleNamespace(from_saved_model=Mock(return_value=fake_converter)),
+            )
+
+            with patch.dict("sys.modules", {"tensorflow": fake_tf, "dataloader": nxp_dataloader}):
+                from vendor_containers.nxp.cmon.app.converter import Converter as NxpConverter
+
+                # 1. imx95 + FP16 is rejected immediately
+                with self.assertRaises(ValueError):
+                    NxpConverter({
+                        "model": {"path": str(saved_dir)},
+                        "target": {"soc": "imx95"},
+                        "quantization": {"weights_bitwidth": 16, "act_bitwidth": 16},
+                    })
+
+                # 2. imx8mp exports generic .tflite without invoking Neutron
+                conv_8mp = NxpConverter({
+                    "model": {"path": str(saved_dir)},
+                    "target": {"soc": "imx8mp"},
+                    "quantization": {"weights_bitwidth": 16, "act_bitwidth": 16},
+                    "output": {"directory": str(out_dir), "name": "net_8mp"},
+                })
+                with patch("vendor_containers.nxp.cmon.app.converter.subprocess.run") as mock_run:
+                    out_8mp = conv_8mp.convert()
+                mock_run.assert_not_called()
+                self.assertEqual(out_8mp, out_dir / "net_8mp.tflite")
+                self.assertEqual(out_8mp.read_bytes(), b"GENERIC_TFLITE_BYTES")
+
+                # 3. imx95 exports <name>_generic.tflite and compiles <name>.tflite via neutron_compiler
+                import numpy as np
+                cal_dir = root / "cal"
+                cal_dir.mkdir(parents=True, exist_ok=True)
+                np.save(cal_dir / "00000.npy", np.zeros((1, 8, 8, 3), dtype=np.float32))
+                conv_95 = NxpConverter({
+                    "model": {"path": str(saved_dir)},
+                    "target": {"soc": "imx95"},
+                    "quantization": {"weights_bitwidth": 8, "act_bitwidth": 8},
+                    "calibration": {"directory": str(cal_dir)},
+                    "output": {"directory": str(out_dir), "name": "net_95"},
+                })
+
+                def fake_neutron_ok(cmd, check=False):
+                    out_idx = cmd.index("--output") + 1
+                    Path(cmd[out_idx]).write_bytes(b"NEUTRON_COMPILED_BYTES")
+                    return Mock(returncode=0)
+
+                with (
+                    patch.object(conv_95, "_find_neutron_cli", return_value="/usr/local/bin/neutron_compiler"),
+                    patch("vendor_containers.nxp.cmon.app.converter.subprocess.run", side_effect=fake_neutron_ok) as mock_run,
+                ):
+                    out_95 = conv_95.convert()
+
+                mock_run.assert_called_once()
+                cmd = mock_run.call_args.args[0]
+                self.assertEqual(
+                    cmd,
+                    [
+                        "/usr/local/bin/neutron_compiler",
+                        "--input",
+                        str(out_dir / "net_95_generic.tflite"),
+                        "--output",
+                        str(out_dir / "net_95.tflite"),
+                        "--target",
+                        "imx95",
+                    ],
+                )
+                self.assertEqual((out_dir / "net_95_generic.tflite").read_bytes(), b"GENERIC_TFLITE_BYTES")
+                self.assertEqual(out_95.read_bytes(), b"NEUTRON_COMPILED_BYTES")
+
+                # 4. Non-zero exit code from neutron_compiler fails loudly
+                with (
+                    patch.object(conv_95, "_find_neutron_cli", return_value="/usr/local/bin/neutron_compiler"),
+                    patch("vendor_containers.nxp.cmon.app.converter.subprocess.run", return_value=Mock(returncode=2)),
+                ):
+                    with self.assertRaises(RuntimeError):
+                        conv_95.convert()
 
 
 if __name__ == '__main__':

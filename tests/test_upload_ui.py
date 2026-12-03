@@ -549,7 +549,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                     ('qualcomm', QualcommAdapter, {'Calibration Directory'}),
                     ('qaihub', QaiHubAdapter, {'Target Device'}),
                     ('hailo', HailoAdapter, {'Target Chip Architecture', 'Calibration Directory'}),
-                    ('nxp', NxpAdapter, {'Calibration Directory'}),
+                    ('nxp', NxpAdapter, {'Target SoC', 'Calibration Directory'}),
                     ('deepx', DeepxAdapter, {'Target NPU', 'Calibration Directory'}),
                 ):
                     with tempfile.TemporaryDirectory() as adv_tmp:

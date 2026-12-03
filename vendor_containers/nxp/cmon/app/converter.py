@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -69,6 +70,16 @@ class Converter:
                 f"Choose from: {list(PRECISION_MAP.keys())}"
             )
         self.dtype = PRECISION_MAP[self.precision_key]
+        target_cfg = self.cfg.get("target", {}) or {}
+        self.target_soc = str(target_cfg.get("soc") or "imx8mp").strip().lower()
+        if self.target_soc not in ("imx8mp", "imx95"):
+            raise ValueError(
+                f"Unsupported NXP target SoC '{self.target_soc}'. Supported targets: imx8mp, imx95."
+            )
+        if self.target_soc == "imx95" and self.precision_key != "int8":
+            raise ValueError(
+                "NXP i.MX 95 (eIQ Neutron NPU) requires full INT8 quantization (W8/A8)."
+            )
         self.representative_dataset = (
             create_representative_dataset(self.cfg)
             if self.precision_key == "int8"
@@ -148,6 +159,42 @@ class Converter:
             return out_file.parent, out_file
         return out_dir, out_dir / f"{out_name}.tflite"
 
+    def _find_neutron_cli(self) -> str:
+        for candidate in ("neutron_compiler", "neutron-compiler", "neutron-converter"):
+            found = shutil.which(candidate)
+            if found:
+                return found
+        venv_bin = Path("/opt/neutron/venv/bin/neutron_compiler")
+        if venv_bin.is_file():
+            return str(venv_bin)
+        raise FileNotFoundError(
+            "eIQ Neutron compiler CLI ('neutron_compiler') not found in PATH or /opt/neutron/venv/bin. "
+            "Rebuild the NXP container image (nxp-local:1.0)."
+        )
+
+    def _compile_neutron(self, generic_tflite: Path, compiled_tflite: Path) -> Path:
+        cli = self._find_neutron_cli()
+        cmd = [
+            cli,
+            "--input",
+            str(generic_tflite),
+            "--output",
+            str(compiled_tflite),
+            "--target",
+            self.target_soc,
+        ]
+        print(f"Compiling TFLite for {self.target_soc} with eIQ Neutron: {' '.join(cmd)}", flush=True)
+        res = subprocess.run(cmd, check=False)
+        if res.returncode != 0:
+            raise RuntimeError(
+                f"eIQ Neutron compilation failed with exit code {res.returncode} for target '{self.target_soc}'."
+            )
+        if not compiled_tflite.is_file() or compiled_tflite.stat().st_size == 0:
+            raise RuntimeError(
+                f"eIQ Neutron compiler exited 0 but did not produce expected output: {compiled_tflite}"
+            )
+        return compiled_tflite
+
     def convert(self) -> Path:
         output_dir, output_path = self._output_paths()
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -167,8 +214,14 @@ class Converter:
 
         tflite_model = converter.convert()
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_bytes(tflite_model)
-        print(f"Model converted to {output_path}", flush=True)
+        if self.target_soc == "imx95":
+            generic_path = output_path.with_name(f"{output_path.stem}_generic.tflite")
+            generic_path.write_bytes(tflite_model)
+            self._compile_neutron(generic_path, output_path)
+            print(f"Model compiled for {self.target_soc} to {output_path}", flush=True)
+        else:
+            output_path.write_bytes(tflite_model)
+            print(f"Model converted to {output_path}", flush=True)
         return output_path
 
 

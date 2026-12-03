@@ -32,11 +32,23 @@ class NxpAdapter(VendorAdapter):
 
     @property
     def export_hint(self) -> str:
-        return "Exports quantized .tflite (LiteRT) and SavedModel artifacts into the configured output directory."
+        return "Exports quantized .tflite (LiteRT) and SavedModel artifacts into the configured output directory (compiles with eIQ Neutron for imx95)."
 
     @property
     def config_fields(self) -> list[dict]:
         return [
+            {
+                "key": "target.soc",
+                "label": "Target SoC",
+                "type": "select",
+                "options": ["imx8mp", "imx95"],
+                "default": "imx95",
+                "required": False,
+                "advanced": False,
+                "help": "Target NXP SoC: imx8mp exports generic quantized .tflite; imx95 compiles INT8 .tflite for the eIQ Neutron NPU.",
+                "section": "Target",
+                "icon": "memory",
+            },
             self.calibration_folder_field(
                 "Optional folder of .png, .jpg, or .jpeg calibration images (synthetic calibration data is generated automatically if no folder is uploaded)."
             ),
@@ -74,6 +86,10 @@ class NxpAdapter(VendorAdapter):
         path_err = self.path_config_error(config)
         if path_err:
             return path_err
+        target = (config or {}).get("target") or {}
+        soc = str(target.get("soc") or "imx8mp").strip().lower()
+        if soc not in ("imx8mp", "imx95"):
+            return f"Unsupported NXP Target SoC '{soc}'. Select 'imx8mp' or 'imx95'."
         quant = (config or {}).get("quantization") or {}
         w_bw = quant.get("weights_bitwidth", 8)
         a_bw = quant.get("act_bitwidth", 8)
@@ -81,6 +97,11 @@ class NxpAdapter(VendorAdapter):
             return (
                 f"NXP eIQ / LiteRT converter does not support W{w_bw}/A{a_bw}. "
                 "Select W8/A8 (full INT8) or W16/A16 (FP16)."
+            )
+        if soc == "imx95" and (w_bw, a_bw) != (8, 8):
+            return (
+                "NXP i.MX 95 (eIQ Neutron NPU) requires full INT8 quantization (W8/A8). "
+                "Select W8/A8 or switch Target SoC to 'imx8mp' for FP16."
             )
         return None
 
