@@ -4,6 +4,11 @@ import os
 from pathlib import Path
 
 from app.core.model_inputs import validate_single_input
+from app.core.normalization import (
+    DEFAULT_NORMALIZATION_PRESET,
+    normalization_config_fields,
+    validate_normalization_config,
+)
 from app.vendors.base import VendorAdapter
 
 
@@ -40,6 +45,13 @@ class QualcommAdapter(VendorAdapter):
             self.calibration_folder_field(
                 "Optional folder of .png, .jpg, or .jpeg calibration images (synthetic calibration data is generated automatically if no folder is uploaded)."
             ),
+            *normalization_config_fields(
+                "calibration.normalization",
+                none_warning=(
+                    "No --custom_io uint8 input or normalization op will be added. "
+                    "Calibration tensors stay [0, 1] float32/float16."
+                ),
+            ),
             *self.quantization_fields(advanced=True),
             *self.output_fields(advanced=True),
         ]
@@ -67,6 +79,34 @@ class QualcommAdapter(VendorAdapter):
             return f"Qualcomm QAIRT does not support act_bitwidth={a_bw} (expected 8 or 16)."
         if f_bw not in (16, 32):
             return f"Qualcomm QAIRT does not support float_bitwidth={f_bw} (expected 16 or 32)."
+        cal = (config or {}).get("calibration") or {}
+        if isinstance(cal, dict) and "normalization" in cal:
+            norm_cfg = cal.get("normalization")
+            norm_err = validate_normalization_config(norm_cfg)
+            if norm_err:
+                return norm_err
+            preset = (
+                str(
+                    (norm_cfg or {}).get("preset")
+                    if (norm_cfg or {}).get("preset") is not None
+                    else DEFAULT_NORMALIZATION_PRESET
+                ).strip()
+                or DEFAULT_NORMALIZATION_PRESET
+            )
+            input_shape = cal.get("input_shape")
+            if preset != "none" and input_shape is not None:
+                is_valid_4d_rgb = (
+                    isinstance(input_shape, (list, tuple))
+                    and len(input_shape) == 4
+                    and all(not isinstance(d, bool) and isinstance(d, int) and d > 0 for d in input_shape)
+                    and input_shape[0] == 1
+                    and (input_shape[1] == 3 or input_shape[3] == 3)
+                )
+                if not is_valid_4d_rgb:
+                    return (
+                        "Qualcomm input normalization requires a 4D batch-1 RGB input shape "
+                        "([1, 3, H, W] or [1, H, W, 3]). Set Input Normalization to 'None' for other shapes."
+                    )
         return None
 
     def summarize_settings(self, config: dict) -> str:

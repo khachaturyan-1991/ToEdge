@@ -3,6 +3,10 @@ model:
 
 calibration:
   directory: calibration/
+  normalization:
+    preset: zero_one
+    mean: [0.0, 0.0, 0.0]
+    std: [255.0, 255.0, 255.0]
 
 quantization:
   weights_bitwidth: 8
