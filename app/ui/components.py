@@ -129,7 +129,9 @@ def render_config_form(
     (`value=False` by default, or auto-opened if `config_error()` flags an advanced setting).
     """
     slider_updaters: dict[str, Callable[[int], None]] = {}
+    field_updaters: dict[str, Callable[[object], None]] = {}
     select_updaters: dict[str, Callable] = {}
+    conditional_refreshers: list[Callable[[], None]] = []
     active_docker_ver = str(config.get("docker_version") or "").strip() or None
 
     if hasattr(adapter, "apply_config_defaults") and callable(adapter.apply_config_defaults):
@@ -147,7 +149,12 @@ def render_config_form(
             return "Default", "save-indicator saved advanced-status-pill"
         return f"{mod_count} modified", "save-indicator saving advanced-status-pill"
 
+    def _refresh_conditionals() -> None:
+        for refresh_fn in conditional_refreshers:
+            refresh_fn()
+
     def _refresh_advanced_state() -> None:
+        _refresh_conditionals()
         pill = adv_expansion_ref["pill"]
         exp = adv_expansion_ref["expansion"]
         if pill is not None:
@@ -209,7 +216,23 @@ def render_config_form(
             help_text = field.get("help", "")
             input_id = f"config-{key.replace('.', '-')}"
 
-            with ui_mod.element("div").classes("config-field"):
+            with ui_mod.element("div").classes("config-field") as field_row:
+                visible_when = field.get("visible_when")
+                if isinstance(visible_when, (tuple, list)) and len(visible_when) == 2:
+                    dep_key, dep_expected = visible_when
+
+                    def _sync_field_visibility(row=field_row, dk=dep_key, dv=dep_expected) -> None:
+                        actual = get_nested(config, dk)
+                        is_vis = (
+                            actual in dv
+                            if isinstance(dv, (list, tuple, set, frozenset))
+                            else actual == dv
+                        )
+                        row.set_visibility(bool(is_vis))
+
+                    _sync_field_visibility()
+                    conditional_refreshers.append(_sync_field_visibility)
+
                 with ui_mod.element("label").props(f'for="{input_id}"').classes("config-field-label"):
                     ui_mod.label(label)
                 with ui_mod.element("div").classes("config-field-control"):
@@ -219,8 +242,23 @@ def render_config_form(
                         else:
                             display_value = str(current_value) if current_value is not None else ""
                         control = ui_mod.input(value=display_value)
+
+                        def _set_text_val(new_val: object, ctrl=control) -> None:
+                            if isinstance(new_val, list):
+                                ctrl.value = json.dumps(new_val) if new_val else ""
+                            else:
+                                ctrl.value = str(new_val) if new_val is not None else ""
+                            ctrl.update()
+
+                        field_updaters[key] = _set_text_val
                     elif ftype == "number":
                         control = ui_mod.number(value=current_value or 0)
+
+                        def _set_num_val(new_val: object, ctrl=control) -> None:
+                            ctrl.value = new_val if new_val is not None else 0
+                            ctrl.update()
+
+                        field_updaters[key] = _set_num_val
                     elif ftype == "select":
                         if isinstance(current_value, dict):
                             current_value = current_value.get("label") or current_value.get("value")
@@ -229,6 +267,7 @@ def render_config_form(
                             options = list(options_fn(active_docker_ver))
                         else:
                             options = list(field.get("options", []))
+                        option_labels = field.get("option_labels")
                         is_explicit_empty = has_explicit and (
                             current_value is None
                             or (isinstance(current_value, str) and not current_value.strip())
@@ -236,16 +275,45 @@ def render_config_form(
                         if options and current_value not in options and not is_explicit_empty:
                             current_value = options[0]
                             set_nested(config, key, current_value)
-                        select_opts = options
+                        if isinstance(option_labels, dict):
+                            select_opts: list | dict = {
+                                opt: str(option_labels.get(opt, opt)) for opt in options
+                            }
+                        else:
+                            select_opts = options
                         select_val = current_value if current_value in options else None
                         control = ui_mod.select(options=select_opts, value=select_val)
 
-                        def _update_select(new_opts: list, new_val: object, ctrl=control):
-                            ctrl.options = list(new_opts)
-                            ctrl.value = new_val if new_val in new_opts else None
+                        def _update_select(
+                            new_opts: list | dict,
+                            new_val: object,
+                            ctrl=control,
+                            opt_lbls=option_labels,
+                        ) -> None:
+                            if isinstance(new_opts, dict):
+                                valid_keys = list(new_opts.keys())
+                                ctrl.options = dict(new_opts)
+                            elif isinstance(opt_lbls, dict):
+                                valid_keys = list(new_opts)
+                                ctrl.options = {
+                                    opt: str(opt_lbls.get(opt, opt)) for opt in valid_keys
+                                }
+                            else:
+                                valid_keys = list(new_opts)
+                                ctrl.options = valid_keys
+                            ctrl.value = new_val if new_val in valid_keys else None
+                            ctrl.update()
+
+                        def _set_select_val(
+                            new_val: object,
+                            ctrl=control,
+                            allowed=options,
+                        ) -> None:
+                            ctrl.value = new_val if new_val in allowed else None
                             ctrl.update()
 
                         select_updaters[key] = _update_select
+                        field_updaters[key] = _set_select_val
                     elif ftype == "slider":
                         _render_slider_field(
                             key,
@@ -256,6 +324,8 @@ def render_config_form(
                             slider_updaters,
                             ui_mod,
                         )
+                        if key in slider_updaters:
+                            field_updaters[key] = lambda v, fn=slider_updaters[key]: fn(int(v))
                         continue
                     elif ftype == "folder":
                         _render_folder_field(adapter, config, key, help_text, wrapped_autosave, ui_mod, run_mod)
@@ -269,7 +339,7 @@ def render_config_form(
                             field,
                             help_text,
                             wrapped_autosave,
-                            slider_updaters,
+                            field_updaters,
                             ui_mod,
                         )
                         continue
@@ -277,15 +347,54 @@ def render_config_form(
                         continue
 
                     control.props(f'outlined dense input-id="{input_id}"').classes("w-full")
+                    on_change_updates = field.get("on_change_updates")
                     if ftype == "select":
-                        control.on(
-                            "update:model-value",
-                            lambda _e, k=key, ctrl=control: wrapped_autosave(
-                                k, "" if ctrl.value is None else ctrl.value
-                            ),
-                        )
+                        def _handle_select_change(
+                            _e,
+                            k=key,
+                            ctrl=control,
+                            side_fn=on_change_updates,
+                        ) -> None:
+                            chosen = "" if ctrl.value is None else ctrl.value
+                            wrapped_autosave(k, chosen)
+                            if callable(side_fn):
+                                extra = side_fn(chosen) or {}
+                                for extra_k, extra_v in extra.items():
+                                    if extra_k == k:
+                                        continue
+                                    if extra_k in field_updaters:
+                                        field_updaters[extra_k](extra_v)
+                                    wrapped_autosave(extra_k, extra_v)
+
+                        control.on("update:model-value", _handle_select_change)
                     else:
                         control.on("update:model-value", lambda e, k=key: wrapped_autosave(k, e.args))
+
+                    warning_when = field.get("warning_when")
+                    if isinstance(warning_when, (tuple, list)) and len(warning_when) == 3:
+                        warn_key, warn_expected, warn_msg = warning_when
+                        warn_lbl = (
+                            ui_mod.label(f"▲ {warn_msg}")
+                            .classes("text-warning text-sm q-mt-xs config-field-warning")
+                            .props("role=status")
+                        )
+
+                        def _sync_field_warning(
+                            el=warn_lbl,
+                            wk=warn_key,
+                            wv=warn_expected,
+                        ) -> None:
+                            actual = get_nested(config, wk)
+                            show = (
+                                actual in wv
+                                if isinstance(wv, (list, tuple, set, frozenset))
+                                else actual == wv
+                            )
+                            el.set_visibility(bool(show))
+
+                        _sync_field_warning()
+                        conditional_refreshers.append(_sync_field_warning)
+
                     if help_text:
                         ui_mod.label(help_text).classes("config-field-help")
 
@@ -529,7 +638,7 @@ def _render_file_field(
     field: dict,
     help_text: str,
     autosave_fn,
-    slider_updaters: dict[str, Callable[[int], None]],
+    field_updaters: dict[str, Callable[[object], None]],
     ui_mod,
 ) -> None:
     accept_ext = field.get("accept", ".alls")
@@ -579,9 +688,9 @@ def _render_file_field(
             if callable(hook):
                 extra_updates = hook(dest_path) or {}
                 for extra_key, extra_val in extra_updates.items():
+                    if extra_key in field_updaters:
+                        field_updaters[extra_key](extra_val)
                     autosave_fn(extra_key, extra_val)
-                    if extra_key in slider_updaters:
-                        slider_updaters[extra_key](extra_val)
             file_status.set_text(f"Uploaded {event.file.name} → {target_rel}")
             file_status.classes(replace="text-sm text-positive")
             script_viewer.set_value(dest_path.read_text(encoding="utf-8", errors="replace"))
