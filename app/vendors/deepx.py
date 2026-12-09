@@ -6,6 +6,10 @@ import os
 from pathlib import Path
 
 from app.core.model_inputs import validate_single_input
+from app.core.normalization import (
+    normalization_config_fields,
+    validate_normalization_config,
+)
 from app.vendors.base import VendorAdapter
 
 DEEPX_TARGET_NPUS: list[str] = [
@@ -85,6 +89,13 @@ class DeepxAdapter(VendorAdapter):
                 "section": "Calibration",
                 "icon": "tune",
             },
+            *normalization_config_fields(
+                "calibration.normalization",
+                none_warning=(
+                    "No normalization step will be added to dx_config.json. "
+                    "Only use None if your ONNX model handles raw [0, 255] input internally."
+                ),
+            ),
             *self.output_fields(
                 "Directory where compiled .dxnn and dx_config.json artifacts are written.",
                 advanced=True,
@@ -105,6 +116,10 @@ class DeepxAdapter(VendorAdapter):
         method = str(cal.get("method") or "ema").strip().lower()
         if method not in ("ema", "minmax"):
             return f"Unsupported DEEPX calibration method '{method}' (expected 'ema' or 'minmax')."
+        if isinstance(cal, dict) and "normalization" in cal:
+            norm_err = validate_normalization_config(cal.get("normalization"))
+            if norm_err:
+                return norm_err
         return None
 
     def docker_image(self) -> str:

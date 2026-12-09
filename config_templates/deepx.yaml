@@ -8,6 +8,10 @@ calibration:
   directory: calibration/
   method: "ema"
   num_samples: 32
+  normalization:
+    preset: zero_one
+    mean: [0.0, 0.0, 0.0]
+    std: [255.0, 255.0, 255.0]
 
 output:
   directory: output/

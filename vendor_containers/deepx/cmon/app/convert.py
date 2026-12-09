@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 import shutil
 import subprocess
@@ -187,6 +188,61 @@ def _prepare_calibration_images(cal_dir: Path, out_dir: Path, height: int, width
     )
 
 
+_NORMALIZATION_PRESETS: dict[str, tuple[list[float], list[float]] | None] = {
+    "zero_one": ([0.0, 0.0, 0.0], [255.0, 255.0, 255.0]),
+    "imagenet": ([123.675, 116.28, 103.53], [58.395, 57.12, 57.375]),
+    "neg_one_one": ([127.5, 127.5, 127.5], [127.5, 127.5, 127.5]),
+    "caffe": ([123.675, 116.28, 103.53], [1.0, 1.0, 1.0]),
+    "clip": ([122.771, 116.746, 104.094], [68.501, 66.632, 70.323]),
+    "none": None,
+    "custom": None,
+}
+
+
+def _parse_rgb_triplet(value: object, name: str) -> list[float]:
+    if isinstance(value, str):
+        s = value.strip()
+        items: list[object] = json.loads(s) if s.startswith("[") else [p.strip() for p in s.split(",")]
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        raise ValueError(f"DEEPX normalization '{name}' must be a 3-element list of numbers.")
+    if not isinstance(items, list) or len(items) != 3:
+        raise ValueError(f"DEEPX normalization '{name}' must contain exactly 3 values.")
+    out: list[float] = []
+    for item in items:
+        if isinstance(item, bool) or item is None:
+            raise ValueError(f"DEEPX normalization '{name}' contains an invalid value: {item!r}.")
+        fval = float(item)
+        if not math.isfinite(fval):
+            raise ValueError(f"DEEPX normalization '{name}' values must be finite.")
+        out.append(fval)
+    return out
+
+
+def _resolve_normalization(
+    norm_cfg: dict | None,
+) -> tuple[str, list[float] | None, list[float] | None]:
+    cfg = norm_cfg or {}
+    if not isinstance(cfg, dict):
+        raise ValueError("calibration.normalization must be a YAML mapping (dict).")
+    raw_preset = cfg.get("preset")
+    preset = str(raw_preset if raw_preset is not None else "zero_one").strip() or "zero_one"
+    if preset not in _NORMALIZATION_PRESETS:
+        raise ValueError(f"Unsupported DEEPX normalization preset '{preset}'.")
+    if preset == "none":
+        return "none", None, None
+    if preset == "custom":
+        mean = _parse_rgb_triplet(cfg.get("mean"), "mean")
+        std = _parse_rgb_triplet(cfg.get("std"), "std")
+        if any(v <= 0.0 for v in std):
+            raise ValueError("DEEPX custom normalization 'std' values must all be > 0.")
+        return "custom", mean, std
+    vals = _NORMALIZATION_PRESETS[preset]
+    assert vals is not None
+    return preset, list(vals[0]), list(vals[1])
+
+
 def build_dxcom_config(
     *,
     input_name: str,
@@ -196,14 +252,22 @@ def build_dxcom_config(
     dataset_dir: Path,
     calibration_method: str,
     calibration_num: int,
+    normalization: dict | None = None,
 ) -> dict:
     """Build the JSON configuration dictionary consumed by `dxcom -c dx_config.json`."""
     is_nchw = input_shape[1] in (1, 3) and input_shape[3] not in (1, 3)
+    preset, mean, std = _resolve_normalization(normalization)
+
     preprocessings: list[dict] = [
         {"resize": {"width": int(width), "height": int(height)}},
         {"convertColor": {"form": "BGR2RGB"}},
-        {"div": {"x": 255.0}},
     ]
+    if preset == "zero_one":
+        preprocessings.append({"div": {"x": 255.0}})
+    elif preset != "none":
+        assert mean is not None and std is not None
+        preprocessings.append({"normalize": {"mean": mean, "std": std}})
+
     if is_nchw:
         preprocessings.append({"transpose": {"axis": [2, 0, 1]}})
     preprocessings.append({"expandDim": {"axis": 0}})
@@ -286,6 +350,7 @@ def run_deepx_compile(cfg: dict) -> Path:
         dataset_dir=dataset_dir,
         calibration_method=cal_method,
         calibration_num=cal_num,
+        normalization=cal_cfg.get("normalization"),
     )
     dx_config_path = out_dir / "dx_config.json"
     dx_config_path.write_text(json.dumps(dx_config, indent=2), encoding="utf-8")
