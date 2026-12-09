@@ -1,5 +1,7 @@
 """Hailo (Dataflow Compiler) vendor adapter."""
 
+import json
+import math
 import os
 import re
 from pathlib import Path
@@ -27,6 +29,73 @@ COMPRESSION_LEVEL_LABELS: dict[int, str] = {
 
 HAILO_CHIPS_DFC_3: list[str] = ["hailo8", "hailo8l", "hailo8r"]
 HAILO_CHIPS_DFC_5: list[str] = ["hailo10h", "hailo15h", "hailo15l"]
+
+HAILO_NORMALIZATION_PRESETS: dict[str, tuple[list[float], list[float]] | None] = {
+    "zero_one": ([0.0, 0.0, 0.0], [255.0, 255.0, 255.0]),
+    "imagenet": ([123.675, 116.28, 103.53], [58.395, 57.12, 57.375]),
+    "neg_one_one": ([127.5, 127.5, 127.5], [127.5, 127.5, 127.5]),
+    "caffe": ([123.675, 116.28, 103.53], [1.0, 1.0, 1.0]),
+    "clip": ([122.771, 116.746, 104.094], [68.501, 66.632, 70.323]),
+    "none": None,
+    "custom": None,
+}
+
+HAILO_NORMALIZATION_LABELS: dict[str, str] = {
+    "zero_one": "[0, 1] — YOLO",
+    "imagenet": "ImageNet — PyTorch/timm",
+    "neg_one_one": "[-1, 1] — MobileNet/TF/ViT",
+    "caffe": "Mean-only — Caffe/VGG/SSD",
+    "clip": "CLIP / OpenCLIP",
+    "none": "None — no on-chip normalization",
+    "custom": "Custom",
+}
+
+HAILO_NORMALIZATION_NONE_WARNING = (
+    "Calibration data stays uint8 [0, 255]. "
+    "Only use None if your ONNX model handles raw [0, 255] input internally."
+)
+
+
+def parse_rgb_float_triplet(value: object) -> list[float] | None:
+    """Parse an RGB `[v0, v1, v2]` triplet (list/tuple, JSON array string, or comma-separated string) into 3 finite floats."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        s = value.strip()
+        if not s:
+            return None
+        if s.startswith("["):
+            try:
+                loaded = json.loads(s)
+            except (json.JSONDecodeError, ValueError):
+                return None
+            if not isinstance(loaded, list):
+                return None
+            items: list[object] = loaded
+        else:
+            items = [part.strip() for part in s.split(",")]
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        return None
+
+    if len(items) != 3:
+        return None
+
+    parsed: list[float] = []
+    for item in items:
+        if isinstance(item, bool) or item is None:
+            return None
+        if isinstance(item, str) and not item.strip():
+            return None
+        try:
+            fval = float(item)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(fval):
+            return None
+        parsed.append(fval)
+    return parsed
 
 
 def supported_hailo_chips(sdk_version: str | None = None) -> list[str]:
@@ -150,6 +219,50 @@ class HailoAdapter(VendorAdapter):
                 "icon": "description",
             },
             {
+                "key": "optimize.normalization.preset",
+                "label": "Input Normalization",
+                "type": "select",
+                "options": list(HAILO_NORMALIZATION_PRESETS.keys()),
+                "option_labels": dict(HAILO_NORMALIZATION_LABELS),
+                "default": "zero_one",
+                "required": False,
+                "advanced": True,
+                "warning_when": (
+                    "optimize.normalization.preset",
+                    "none",
+                    HAILO_NORMALIZATION_NONE_WARNING,
+                ),
+                "help": "On-chip RGB input normalization baked into the compiled Hailo model (RGB [0, 255] scale).",
+                "section": "Calibration",
+                "icon": "tune",
+            },
+            {
+                "key": "optimize.normalization.mean",
+                "label": "Normalization Mean (RGB)",
+                "type": "text",
+                "default": [0.0, 0.0, 0.0],
+                "optional": True,
+                "required": False,
+                "advanced": True,
+                "visible_when": ("optimize.normalization.preset", "custom"),
+                "help": "3 RGB channel means on [0, 255] scale (e.g. [123.675, 116.28, 103.53]).",
+                "section": "Calibration",
+                "icon": "tune",
+            },
+            {
+                "key": "optimize.normalization.std",
+                "label": "Normalization Std (RGB)",
+                "type": "text",
+                "default": [255.0, 255.0, 255.0],
+                "optional": True,
+                "required": False,
+                "advanced": True,
+                "visible_when": ("optimize.normalization.preset", "custom"),
+                "help": "3 positive RGB channel standard deviations on [0, 255] scale (e.g. [58.395, 57.12, 57.375]).",
+                "section": "Calibration",
+                "icon": "tune",
+            },
+            {
                 "key": "optimize.flavor.optimization_level",
                 "label": "Optimization Level",
                 "type": "slider",
@@ -228,6 +341,37 @@ class HailoAdapter(VendorAdapter):
                     f"Unsupported Hailo compiler_optimization_level '{comp_lvl}' "
                     "(expected '0', '1', '2', or 'max')."
                 )
+        opt_cfg = (config or {}).get("optimize") or {}
+        if isinstance(opt_cfg, dict) and "normalization" in opt_cfg:
+            norm_cfg = opt_cfg.get("normalization")
+            if norm_cfg is not None and not isinstance(norm_cfg, dict):
+                return "Hailo optimize.normalization must be a YAML mapping (dict)."
+            if isinstance(norm_cfg, dict):
+                raw_preset = norm_cfg.get("preset")
+                preset = str(raw_preset if raw_preset is not None else "zero_one").strip() or "zero_one"
+                if preset not in HAILO_NORMALIZATION_PRESETS:
+                    return (
+                        f"Unsupported Hailo normalization preset '{preset}' "
+                        f"(expected one of {', '.join(HAILO_NORMALIZATION_PRESETS)})."
+                    )
+                if preset == "custom":
+                    parsed_mean = parse_rgb_float_triplet(norm_cfg.get("mean"))
+                    if parsed_mean is None:
+                        return (
+                            "Hailo custom normalization requires 'optimize.normalization.mean' "
+                            "to contain 3 finite numbers (e.g. [123.675, 116.28, 103.53])."
+                        )
+                    parsed_std = parse_rgb_float_triplet(norm_cfg.get("std"))
+                    if parsed_std is None:
+                        return (
+                            "Hailo custom normalization requires 'optimize.normalization.std' "
+                            "to contain 3 finite numbers > 0 (e.g. [58.395, 57.12, 57.375])."
+                        )
+                    if any(v <= 0.0 for v in parsed_std):
+                        return (
+                            "Hailo custom normalization requires every 'optimize.normalization.std' "
+                            "value to be > 0."
+                        )
         return None
 
     def sync_config_with_inputs(self, config: dict, model_path: str, inputs: list[dict]) -> dict:
