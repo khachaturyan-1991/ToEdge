@@ -827,14 +827,26 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                         ]
                         self.assertEqual(len(h_btns), 1)
                         h_btn = h_btns[0]
+                        c_btns = [
+                            e for e in hailo_card.descendants()
+                            if isinstance(e, ui.button) and e.text == 'Cancel'
+                        ]
+                        self.assertEqual(len(c_btns), 1)
+                        c_btn = c_btns[0]
                         self.assertTrue(h_btn.enabled)
+                        self.assertFalse(c_btn.enabled)
                         click_handlers = [
                             ev.handler for ev in h_btn._event_listeners.values()
                             if ev.type == 'click'
                         ]
+                        cancel_handlers = [
+                            ev.handler for ev in c_btn._event_listeners.values()
+                            if ev.type == 'click'
+                        ]
                         self.assertTrue(click_handlers)
+                        self.assertTrue(cancel_handlers)
 
-                        # 1st click: existing 5.3.0 is deleted, build fails -> card resets to Not installed & button stays enabled
+                        # 1st click: existing 5.3.0 is deleted, build fails -> card resets to Not installed & Install re-enabled / Cancel disabled
                         res1 = click_handlers[0](SimpleNamespace())
                         if asyncio.iscoroutine(res1) or asyncio.isfuture(res1):
                             await res1
@@ -842,6 +854,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                         await asyncio.sleep(0.05)
                         await _flush_nicegui_tasks()
                         self.assertTrue(h_btn.enabled)
+                        self.assertFalse(c_btn.enabled)
                         self.assertEqual(h_btn.text, 'Install')
                         card_texts_after_fail = [
                             e.text for e in hailo_card.descendants() if isinstance(e, ui.label)
@@ -849,7 +862,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                         self.assertIn('▲ Not installed', card_texts_after_fail)
                         self.assertIn('Simulated Hailo build error', card_texts_after_fail)
 
-                        # 2nd click: retry install succeeds cleanly without "already running" block
+                        # 2nd click: retry install succeeds cleanly
                         res2 = click_handlers[0](SimpleNamespace())
                         if asyncio.iscoroutine(res2) or asyncio.isfuture(res2):
                             await res2
@@ -857,11 +870,57 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                         await asyncio.sleep(0.05)
                         await _flush_nicegui_tasks()
                         self.assertTrue(h_btn.enabled)
+                        self.assertFalse(c_btn.enabled)
                         self.assertEqual(h_btn.text, 'Install / Build Version')
                         card_texts_after_ok = [
                             e.text for e in hailo_card.descendants() if isinstance(e, ui.label)
                         ]
                         self.assertTrue(any('● Ready' in t for t in card_texts_after_ok))
+
+                        # 3rd click: during an active blocking build, Install is disabled and Cancel is enabled;
+                        # clicking Cancel interrupts it and flips Cancel -> disabled, Install -> enabled
+                        import threading as _threading
+                        build_started = _threading.Event()
+                        allow_finish = _threading.Event()
+
+                        def blocking_job_start(self_job, *args, **kwargs):
+                            self_job.status = 'running'
+                            build_started.set()
+                            allow_finish.wait(timeout=2.0)
+                            self_job.status = 'cancelled' if self_job.cancelled else 'completed'
+
+                        async def threaded_io(fn, *a, **kw):
+                            return await asyncio.to_thread(fn, *a, **kw)
+
+                        with (
+                            patch.object(pages.run, 'io_bound', threaded_io),
+                            patch.object(pages.ImageBuildJob, 'start', blocking_job_start),
+                            patch.object(pages, 'cancel_active_build', side_effect=lambda s: allow_finish.set() or True) as mock_cancel,
+                        ):
+                            res3 = click_handlers[0](SimpleNamespace())
+                            if asyncio.iscoroutine(res3) or asyncio.isfuture(res3):
+                                asyncio.create_task(res3)
+                            for _ in range(40):
+                                if build_started.is_set():
+                                    break
+                                await asyncio.sleep(0.01)
+                            self.assertTrue(build_started.is_set())
+                            self.assertFalse(h_btn.enabled)
+                            self.assertTrue(c_btn.enabled)
+
+                            cres = cancel_handlers[0](SimpleNamespace())
+                            if asyncio.iscoroutine(cres) or asyncio.isfuture(cres):
+                                await cres
+                            await asyncio.sleep(0.05)
+                            await _flush_nicegui_tasks()
+                            mock_cancel.assert_called_once_with('hailo')
+                            self.assertTrue(h_btn.enabled)
+                            self.assertFalse(c_btn.enabled)
+                            card_texts_after_cancel = [
+                                e.text for e in hailo_card.descendants() if isinstance(e, ui.label)
+                            ]
+                            self.assertIn('Installation cancelled.', card_texts_after_cancel)
+
                         await _flush_nicegui_tasks()
                         rcol.delete()
 

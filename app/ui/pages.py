@@ -46,6 +46,7 @@ from app.core.image_builder import (
     DEFAULT_DX_COM_VERSION,
     ImageBuildJob,
     available_disk_gb,
+    cancel_active_build,
     configure_qaihub_token,
     extract_hailo_wheel_version,
     extract_qualcomm_zip_version,
@@ -235,7 +236,8 @@ def install_sdks_page(vendor: str | None = None):
                                     zip_status.classes(replace="text-sm text-positive")
                                     build_status.set_text(f"Archive ready — click 'Install' to build {target_img}")
                                     build_status.classes(replace="text-sm text-warning")
-                                    install_btn.enable()
+                                    if get_active_build_job(slug) is None:
+                                        install_btn.enable()
                                 except Exception as exc:
                                     zip_status.set_text(f"Archive upload failed: {exc}")
                                     zip_status.classes(replace="text-sm text-negative")
@@ -333,7 +335,8 @@ def install_sdks_page(vendor: str | None = None):
                                     whl_status.classes(replace="text-sm text-positive")
                                     build_status.set_text(f"Wheel ready — click 'Install' to build {target_img}")
                                     build_status.classes(replace="text-sm text-warning")
-                                    install_btn.enable()
+                                    if get_active_build_job(slug) is None:
+                                        install_btn.enable()
                                 except Exception as exc:
                                     whl_status.set_text(f"Wheel upload failed: {exc}")
                                     whl_status.classes(replace="text-sm text-negative")
@@ -464,12 +467,19 @@ def install_sdks_page(vendor: str | None = None):
                         remove_btn = ui.button("Remove", icon="delete").props("outline color=negative")
                         remove_btn.set_visibility(is_ready)
 
+                        cancel_btn = ui.button("Cancel", icon="stop").props("outline color=negative")
+
                         install_btn = ui.button(
                             "Install / Build Version" if is_ready else "Install",
                             icon="build",
                         ).props("color=primary")
-                        if not _can_enable_install():
+                        if active_job is not None:
                             install_btn.disable()
+                            cancel_btn.enable()
+                        else:
+                            cancel_btn.disable()
+                            if not _can_enable_install():
+                                install_btn.disable()
 
                 with ui.expansion(
                     "Build log", icon="terminal", value=(active_job is not None)
@@ -628,19 +638,24 @@ def install_sdks_page(vendor: str | None = None):
                             (os.environ.get("DX_COM_VERSION") or "").strip() or DEFAULT_DX_COM_VERSION
                         )
 
+                    install_btn.disable()
+                    cancel_btn.enable()
                     build_log_expansion.set_value(True)
                     build_status.set_text(f"Installing {target_tag}…")
                     build_status.classes(replace="text-sm")
                     job = ImageBuildJob(slug, vendor_dir, target_tag, buildargs=buildargs)
                     build_jobs[slug] = job
                     log_widgets[slug].set_value("")
-                    if _can_enable_install():
-                        install_btn.enable()
                     try:
                         await run.io_bound(job.start)
-                        if build_jobs.get(slug) is not job or job.cancelled:
+                        if build_jobs.get(slug) is not job:
                             return
                         refresh_build_logs()
+                        if job.cancelled or job.status == "cancelled":
+                            _sync_vendor_ready_ui(target_tag, force_ready=False)
+                            build_status.set_text("Installation cancelled.")
+                            build_status.classes(replace="text-sm text-warning")
+                            return
                         if job.status == "completed":
                             if slug == "qaihub":
                                 if qaihub_save_btn is not None:
@@ -676,10 +691,27 @@ def install_sdks_page(vendor: str | None = None):
                             build_status.set_text(f"Failed: {exc}")
                             build_status.classes(replace="text-sm text-negative")
                     finally:
+                        cancel_btn.disable()
                         if _can_enable_install():
                             install_btn.enable()
 
+                async def cancel_sdk_build():
+                    cancel_btn.disable()
+                    build_status.set_text(f"Cancelling {info['name']} installation…")
+                    build_status.classes(replace="text-sm text-warning")
+                    active = build_jobs.get(slug)
+                    if active is not None:
+                        active.cancelled = True
+                    await run.io_bound(cancel_active_build, slug)
+                    refresh_build_logs()
+                    _sync_vendor_ready_ui(image_tag, force_ready=False)
+                    build_status.set_text("Installation cancelled.")
+                    build_status.classes(replace="text-sm text-warning")
+                    if _can_enable_install():
+                        install_btn.enable()
+
                 install_btn.on_click(run_sdk_build)
+                cancel_btn.on_click(cancel_sdk_build)
 
         for slug, info in VENDORS.items():
             if not info["enabled"] or info["adapter"] is None:
@@ -728,10 +760,16 @@ def install_sdks_page(vendor: str | None = None):
                     with ui.row().classes("items-center gap-3"):
                         onnx_remove_btn = ui.button("Remove", icon="delete").props("outline color=negative")
                         onnx_remove_btn.set_visibility(is_ready)
+                        onnx_cancel_btn = ui.button("Cancel", icon="stop").props("outline color=negative")
                         onnx_install_btn = ui.button(
                             "Rebuild Utility Container" if is_ready else "Install Utility Container",
                             icon="build",
                         ).props("color=primary")
+                        if active_onnx_job is not None:
+                            onnx_install_btn.disable()
+                            onnx_cancel_btn.enable()
+                        else:
+                            onnx_cancel_btn.disable()
 
                 with ui.expansion(
                     "Build log", icon="terminal", value=(active_onnx_job is not None)
@@ -745,16 +783,17 @@ def install_sdks_page(vendor: str | None = None):
                     )
 
                 async def run_onnx_build():
+                    onnx_install_btn.disable()
+                    onnx_cancel_btn.enable()
                     onnx_log_expansion.set_value(True)
                     onnx_build_status.set_text(f"Installing {onnx_tag}…")
                     onnx_build_status.classes(replace="text-sm")
                     job = ImageBuildJob("onnx", onnx_context_dir(), onnx_tag)
                     build_jobs["onnx"] = job
                     log_widgets["onnx"].set_value("")
-                    onnx_install_btn.enable()
                     try:
                         await run.io_bound(job.start)
-                        if build_jobs.get("onnx") is not job or job.cancelled:
+                        if build_jobs.get("onnx") is not job:
                             return
                         refresh_build_logs()
                         updated_vers = list_installed_vendor_versions(onnx_repo)
@@ -773,7 +812,10 @@ def install_sdks_page(vendor: str | None = None):
                             "Rebuild Utility Container" if now_ready else "Install Utility Container"
                         )
                         onnx_remove_btn.set_visibility(now_ready)
-                        if job.status == "completed":
+                        if job.cancelled or job.status == "cancelled":
+                            onnx_build_status.set_text("Installation cancelled.")
+                            onnx_build_status.classes(replace="text-sm text-warning")
+                        elif job.status == "completed":
                             onnx_build_status.set_text(f"Installed {onnx_tag}")
                             onnx_build_status.classes(replace="text-sm text-positive")
                         else:
@@ -784,7 +826,21 @@ def install_sdks_page(vendor: str | None = None):
                             onnx_build_status.set_text(f"Failed: {exc}")
                             onnx_build_status.classes(replace="text-sm text-negative")
                     finally:
+                        onnx_cancel_btn.disable()
                         onnx_install_btn.enable()
+
+                async def cancel_onnx_build():
+                    onnx_cancel_btn.disable()
+                    onnx_build_status.set_text("Cancelling utility container installation…")
+                    onnx_build_status.classes(replace="text-sm text-warning")
+                    active = build_jobs.get("onnx")
+                    if active is not None:
+                        active.cancelled = True
+                    await run.io_bound(cancel_active_build, "onnx")
+                    refresh_build_logs()
+                    onnx_build_status.set_text("Installation cancelled.")
+                    onnx_build_status.classes(replace="text-sm text-warning")
+                    onnx_install_btn.enable()
 
                 async def remove_onnx_image():
                     onnx_remove_btn.disable()
@@ -808,6 +864,7 @@ def install_sdks_page(vendor: str | None = None):
                         onnx_install_btn.enable()
 
                 onnx_install_btn.on_click(run_onnx_build)
+                onnx_cancel_btn.on_click(cancel_onnx_build)
                 onnx_remove_btn.on_click(remove_onnx_image)
 
         _render_onnx_utility_card()
