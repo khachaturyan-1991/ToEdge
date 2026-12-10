@@ -213,15 +213,26 @@ def collect_protected_workspace_subdirs(
         if rid:
             protected_jobs.add((root / "output" / ".jobs" / rid).resolve())
 
-    # 3. In-memory active jobs
+    # 3. In-memory active jobs (export and analytics)
     with _VENDOR_LOCKS_GUARD:
-        active_jobs_list = list(_ACTIVE_JOBS.values())
+        active_jobs_list: list[object] = list(_ACTIVE_JOBS.values())
+    try:
+        from app.core.analytics import list_active_analytics_jobs
+
+        active_jobs_list.extend(list_active_analytics_jobs())
+    except Exception:
+        pass
     for job in active_jobs_list:
-        if job._job_dir is not None:
-            protected_jobs.add(job._job_dir.resolve())
-        if job.run_id:
-            protected_jobs.add((root / "output" / ".jobs" / job.run_id).resolve())
-        _protect_model_rel((job.config.get("model") or {}).get("path"))
+        job_dir_attr = getattr(job, "_job_dir", None)
+        if isinstance(job_dir_attr, Path):
+            protected_jobs.add(job_dir_attr.resolve())
+        job_run_id = getattr(job, "run_id", None)
+        if job_run_id:
+            protected_jobs.add((root / "output" / ".jobs" / str(job_run_id)).resolve())
+            protected_jobs.add((root / "output" / ".jobs" / f"analytics_{job_run_id}").resolve())
+        job_cfg = getattr(job, "config", None)
+        if isinstance(job_cfg, dict):
+            _protect_model_rel((job_cfg.get("model") or {}).get("path"))
 
     # 4. SQLite history records
     eff_db = db_path
@@ -803,7 +814,7 @@ def cancel_active_workspace_run(
     target_slug = vendor_slug or (str(state.get("vendor_slug") or "").strip() if isinstance(state, dict) else "")
     target_run_id = str(state.get("run_id") or "").strip() if isinstance(state, dict) else ""
 
-    matching_jobs: list[ConversionJob] = []
+    matching_jobs: list[object] = []
     with _VENDOR_LOCKS_GUARD:
         for slug, job in list(_ACTIVE_JOBS.items()):
             job_root = job._workspace_root.resolve() if isinstance(job._workspace_root, Path) else None
@@ -813,6 +824,20 @@ def cancel_active_workspace_run(
                 or (target_run_id and job.run_id == target_run_id)
             ):
                 matching_jobs.append(job)
+
+    try:
+        from app.core.analytics import list_active_analytics_jobs
+
+        for ajob in list_active_analytics_jobs():
+            ajob_root = ajob._workspace_root.resolve() if isinstance(ajob._workspace_root, Path) else None
+            if (
+                (ajob_root is not None and ajob_root == root_resolved)
+                or (target_slug and ajob.vendor_slug == target_slug)
+                or (target_run_id and ajob.run_id == target_run_id)
+            ):
+                matching_jobs.append(ajob)
+    except Exception:
+        pass
 
     for job in matching_jobs:
         job.cancel(runner_factory=runner_factory)
@@ -844,10 +869,16 @@ def shutdown_active_jobs(runner_factory=DockerRunner) -> list[str]:
     """Stop and remove all currently running owned worker containers on application shutdown."""
     cancelled_ids: list[str] = []
     with _VENDOR_LOCKS_GUARD:
-        jobs = list(_ACTIVE_JOBS.values())
+        jobs: list[object] = list(_ACTIVE_JOBS.values())
+    try:
+        from app.core.analytics import list_active_analytics_jobs
+
+        jobs.extend(list_active_analytics_jobs())
+    except Exception:
+        pass
     for job in jobs:
-        if job.cancel(runner_factory=runner_factory) and job.run_id:
-            cancelled_ids.append(job.run_id)
+        if job.cancel(runner_factory=runner_factory) and getattr(job, "run_id", None):
+            cancelled_ids.append(str(job.run_id))
 
     vc_dir = PROJECT_ROOT / "vendor_containers"
     if vc_dir.is_dir():

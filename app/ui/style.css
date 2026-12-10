@@ -871,6 +871,74 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
     color: var(--text-muted);
 }
 
+/* ── Analytics Panel (Pre-Compile Noise & Sensitivity) ─────── */
+.analytics-panel-box {
+    margin-top: 8px;
+    padding: 16px 18px;
+    border-radius: var(--radius-input);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-field-readonly);
+    box-shadow: var(--highlight-field-inner);
+    transition: border-color var(--transition-base),
+                background-color var(--transition-base);
+}
+
+.analytics-panel-box:hover {
+    border-color: var(--border-hover);
+}
+
+.analytics-panel-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.analytics-panel-heading {
+    flex: 1 1 260px;
+    min-width: 0;
+}
+
+.analytics-panel-title {
+    font-size: 0.90rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    line-height: 1.35;
+}
+
+.analytics-panel-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.analytics-status-line {
+    margin-top: 12px;
+    color: var(--text-secondary);
+    line-height: 1.45;
+}
+
+.analytics-snr-pills {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.analytics-snr-pill {
+    margin-bottom: 0 !important;
+    padding: 4px 10px !important;
+    font-size: 0.74rem !important;
+}
+
+.analytics-log-expansion {
+    border-top: 1px solid var(--border-subtle);
+    padding-top: 6px;
+}
+
 /* ── NiceGUI overrides ─────────────────────────────────────── */
 .nicegui-content {
     padding: 0 !important;

@@ -2,7 +2,10 @@ from pathlib import Path
 import argparse
 import yaml
 
-from app.converter import Converter, ROOT
+try:
+    from .converter import Converter, ROOT
+except ImportError:
+    from app.converter import Converter, ROOT
 
 
 def resolve_config_path(config_path: str | Path) -> Path:

@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from nicegui import ui, run as ng_run
 
+from app.core.analytics import is_vendor_analytics_running, load_analytics_summary
 from app.core.calibration_pipeline import (
     ALLOWED_IMAGE_EXTS,
     deduplicate_image_filename,
@@ -121,6 +122,7 @@ def render_config_form(
     ui_mod=ui,
     run_mod=ng_run,
     extra_advanced_renderer: Callable[[], None] | None = None,
+    analytics_handlers: dict | None = None,
 ) -> dict[str, Callable]:
     """
     Build sectioned configuration controls from `adapter.config_fields`:
@@ -215,6 +217,17 @@ def render_config_form(
             label = field["label"]
             help_text = field.get("help", "")
             input_id = f"config-{key.replace('.', '-')}"
+
+            if ftype == "analytics_panel":
+                _render_analytics_panel(
+                    adapter,
+                    config,
+                    field,
+                    analytics_handlers,
+                    select_updaters,
+                    ui_mod,
+                )
+                continue
 
             with ui_mod.element("div").classes("config-field") as field_row:
                 visible_when = field.get("visible_when")
@@ -735,3 +748,244 @@ def _render_file_field(
             .classes("w-full")
         )
     script_expansion.set_visibility(has_existing)
+
+
+def _format_analytics_timestamp(raw_ts: object) -> str:
+    text = str(raw_ts or "").strip()
+    if not text:
+        return ""
+    cleaned = text.replace("T", " ")
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1]
+    elif cleaned.endswith("+00:00"):
+        cleaned = cleaned[:-6]
+    if "." in cleaned:
+        head, _, tail = cleaned.partition(".")
+        tz_part = ""
+        for sep in ("+", "-"):
+            if sep in tail:
+                idx = tail.find(sep)
+                tz_part = tail[idx:]
+                break
+        cleaned = f"{head}{tz_part}"
+    return f"{cleaned.strip()} UTC" if cleaned.strip() else ""
+
+
+def _format_analytics_summary_status(summary: dict | None) -> str:
+    if not isinstance(summary, dict):
+        return ""
+    parts: list[str] = []
+    ts_str = _format_analytics_timestamp(summary.get("generated_at"))
+    if ts_str:
+        parts.append(f"Last run: {ts_str}")
+    dc = summary.get("data_count")
+    bs = summary.get("batch_size")
+    if isinstance(dc, int) and dc > 0:
+        if isinstance(bs, int) and bs > 0:
+            parts.append(f"{dc} sample{'' if dc == 1 else 's'} (batch {bs})")
+        else:
+            parts.append(f"{dc} sample{'' if dc == 1 else 's'}")
+    total_layers = summary.get("total_layers")
+    if isinstance(total_layers, int) and total_layers > 0:
+        parts.append(f"{total_layers} layers")
+    return " · ".join(parts)
+
+
+def _render_analytics_panel(
+    adapter,
+    config: dict,
+    field: dict,
+    analytics_handlers: dict | None,
+    select_updaters: dict[str, Callable],
+    ui_mod,
+) -> None:
+    """Render a vendor-agnostic pre-compile layer noise & sensitivity analysis card control."""
+    handlers = analytics_handlers if isinstance(analytics_handlers, dict) else {}
+    slug = str(getattr(adapter, "slug", None) or "vendor")
+    report_url = str(handlers.get("report_url") or f"/api/vendor/{slug}/analytics-report")
+    on_run = handlers.get("on_run")
+    on_cancel = handlers.get("on_cancel")
+    autoscroll_fn = handlers.get("autoscroll_fn")
+
+    def _default_get_state() -> dict:
+        is_running = is_vendor_analytics_running(slug)
+        is_busy = get_export_lock(slug).locked()
+        report_exists = False
+        try:
+            rpath = adapter.analytics_report_path(config)
+            report_exists = bool(
+                isinstance(rpath, Path) and rpath.is_file() and rpath.stat().st_size > 0
+            )
+        except Exception:
+            report_exists = False
+        return {
+            "is_running": is_running,
+            "is_busy": is_busy,
+            "can_run": not is_running and not is_busy,
+            "report_exists": report_exists,
+            "summary": load_analytics_summary(adapter, config),
+            "status_message": None,
+            "status_tone": "neutral",
+            "logs": "",
+        }
+
+    get_state: Callable[[], dict] = (
+        handlers["get_state"] if callable(handlers.get("get_state")) else _default_get_state
+    )
+
+    label = str(field.get("label") or "Layer Noise & Sensitivity Analysis")
+    help_text = str(field.get("help") or "")
+
+    with ui_mod.element("div").classes("analytics-panel-box"):
+        with ui_mod.element("div").classes("analytics-panel-header"):
+            with ui_mod.element("div").classes("analytics-panel-heading"):
+                ui_mod.label(label).classes("analytics-panel-title")
+                if help_text:
+                    ui_mod.label(help_text).classes("config-field-help").style("margin-top:4px;")
+            with ui_mod.element("div").classes("analytics-panel-actions"):
+                cancel_btn = ui_mod.button("Cancel Analysis", icon="stop").props(
+                    "outline color=negative"
+                )
+                cancel_btn.set_visibility(False)
+                run_btn = ui_mod.button("Run Analysis", icon="analytics").props("color=primary")
+                open_btn = ui_mod.button("Open Report", icon="open_in_new").props(
+                    "outline color=primary"
+                )
+
+        status_lbl = ui_mod.label("No analysis report generated yet.").classes(
+            "analytics-status-line text-sm"
+        )
+        pills_box = ui_mod.element("div").classes("analytics-snr-pills")
+        pills_box.set_visibility(False)
+
+        with ui_mod.expansion("Analysis log", icon="terminal", value=False).classes(
+            "w-full q-mt-sm analytics-log-expansion"
+        ) as log_expansion:
+            log_textarea = (
+                ui_mod.textarea(value="")
+                .props("readonly outlined")
+                .classes("w-full log-output-textarea")
+            )
+
+    if callable(on_run):
+        run_btn.on_click(on_run)
+    if callable(on_cancel):
+        cancel_btn.on_click(on_cancel)
+
+    def _refresh_panel() -> None:
+        st = get_state() or {}
+        is_running = bool(st.get("is_running"))
+        is_busy = bool(st.get("is_busy"))
+        can_run = bool(st.get("can_run", True)) and not is_running and not is_busy
+        report_exists = bool(st.get("report_exists"))
+        summary = st.get("summary") if isinstance(st.get("summary"), dict) else None
+        status_msg = str(st.get("status_message") or "").strip()
+        status_tone = str(st.get("status_tone") or "neutral").strip()
+
+        if is_running:
+            run_btn.set_text("Analyzing…")
+            run_btn.props("loading color=primary")
+            run_btn.set_enabled(False)
+        else:
+            run_btn.set_text("Run Analysis")
+            run_btn.props(remove="loading")
+            run_btn.set_enabled(can_run)
+
+        cancel_btn.set_visibility(is_running)
+        cancel_btn.set_enabled(is_running)
+
+        if report_exists:
+            open_btn.props(f'outline color=primary href="{report_url}" target="_blank"')
+            open_btn.set_enabled(True)
+        else:
+            open_btn.props(remove="href")
+            open_btn.set_enabled(False)
+
+        summary_line = _format_analytics_summary_status(summary)
+        if is_running:
+            status_lbl.set_text(status_msg or "● Running layer noise analysis…")
+            status_lbl.classes(replace="analytics-status-line text-sm")
+        elif status_msg:
+            tone_cls = (
+                " text-negative"
+                if status_tone == "negative"
+                else " text-warning"
+                if status_tone == "warning"
+                else " text-positive"
+                if status_tone == "positive"
+                else ""
+            )
+            display_msg = (
+                f"{status_msg} · {summary_line}"
+                if (summary_line and status_tone == "positive")
+                else status_msg
+            )
+            status_lbl.set_text(display_msg)
+            status_lbl.classes(replace=f"analytics-status-line text-sm{tone_cls}")
+        elif summary_line:
+            status_lbl.set_text(summary_line)
+            status_lbl.classes(replace="analytics-status-line text-sm")
+        elif report_exists:
+            status_lbl.set_text("● Profiler HTML report available.")
+            status_lbl.classes(replace="analytics-status-line text-sm text-positive")
+        else:
+            status_lbl.set_text("No analysis report generated yet.")
+            status_lbl.classes(replace="analytics-status-line text-sm")
+
+        pills_box.clear()
+        if isinstance(summary, dict):
+            try:
+                threshold = float(summary.get("low_snr_threshold_db", 10.0) or 10.0)
+            except (TypeError, ValueError):
+                threshold = 10.0
+            raw_low = summary.get("low_snr_layers")
+            low_layers = (
+                [item for item in raw_low if isinstance(item, dict)]
+                if isinstance(raw_low, list)
+                else []
+            )
+            note = str(summary.get("note") or "").strip()
+            pills_box.set_visibility(True)
+            with pills_box:
+                if low_layers:
+                    for item in low_layers[:8]:
+                        lname = str(item.get("name") or "layer")
+                        snr_val = item.get("snr_db")
+                        snr_txt = (
+                            f"{float(snr_val):.1f} dB"
+                            if isinstance(snr_val, (int, float)) and not isinstance(snr_val, bool)
+                            else "? dB"
+                        )
+                        ui_mod.label(f"▲ {lname}: {snr_txt}").classes(
+                            "save-indicator warning analytics-snr-pill"
+                        )
+                    if len(low_layers) > 8:
+                        ui_mod.label(
+                            f"+{len(low_layers) - 8} more (< {threshold:g} dB)"
+                        ).classes("save-indicator warning analytics-snr-pill")
+                elif note:
+                    ui_mod.label(
+                        "● Report ready — open report for interactive layer SNR charts"
+                    ).classes("model-profile-pill analytics-snr-pill")
+                else:
+                    ui_mod.label(f"● All layers ≥ {threshold:g} dB").classes(
+                        "save-indicator saved analytics-snr-pill"
+                    )
+        else:
+            pills_box.set_visibility(False)
+
+    def _refresh_logs(*, open_drawer: bool = False) -> None:
+        if open_drawer:
+            log_expansion.set_value(True)
+        st = get_state() or {}
+        logs_txt = str(st.get("logs") or "")
+        if callable(autoscroll_fn):
+            autoscroll_fn(log_textarea, logs_txt)
+        elif getattr(log_textarea, "value", None) != logs_txt:
+            log_textarea.set_value(logs_txt)
+
+    select_updaters["__refresh_analytics_panel__"] = _refresh_panel
+    select_updaters["__refresh_analytics_logs__"] = _refresh_logs
+    initial_state = get_state() or {}
+    _refresh_panel()
+    _refresh_logs(open_drawer=bool(initial_state.get("is_running")))

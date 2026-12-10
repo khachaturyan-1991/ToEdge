@@ -14,6 +14,14 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from nicegui import app, ui, run
 import tempfile
 
+from app.core.analytics import (
+    AnalyticsJob,
+    _has_local_calibration_data,
+    cancel_active_analytics,
+    get_active_analytics_job,
+    is_vendor_analytics_running,
+    load_analytics_summary,
+)
 from app.core.calibration_pipeline import (
     ALLOWED_IMAGE_EXTS,
     SYNTHETIC_CALIBRATION_BADGE,
@@ -950,6 +958,20 @@ def vendor_config_page(slug: str):
 
         export_job = None
         terminal_export_message: str | None = None
+        analytics_job: AnalyticsJob | None = (
+            get_active_analytics_job(slug) if getattr(adapter, "supports_analytics", False) else None
+        )
+        analytics_status_message: str | None = None
+        analytics_status_tone: str = "neutral"
+        analytics_was_running: bool = bool(
+            analytics_job is not None and analytics_job.status == "running"
+        )
+
+        def _safe_notify(message: str, *, notify_type: str = "info") -> None:
+            try:
+                ui.notify(message, type=notify_type)
+            except Exception:
+                pass
         initial_model_path = str(config.get("model", {}).get("path", "") or "").strip()
         initial_inputs = (config.get("model", {}) or {}).get("inputs") or []
         if not initial_model_path:
@@ -1070,22 +1092,43 @@ def vendor_config_page(slug: str):
                 return True
             return is_vendor_export_running(slug)
 
+        def _is_analytics_active() -> bool:
+            if not getattr(adapter, "supports_analytics", False):
+                return False
+            if analytics_was_running:
+                return True
+            if analytics_job is not None and analytics_job.status == "running":
+                return True
+            return is_vendor_analytics_running(slug)
+
         def _is_upload_or_export_busy() -> bool:
-            return _is_export_active() or get_export_lock(slug).locked()
+            return _is_export_active() or _is_analytics_active() or get_export_lock(slug).locked()
 
         def _has_unreconciled_run() -> bool:
             return read_active_run_state(adapter.cmon_dir) is not None
+
+        def _refresh_analytics_ui() -> None:
+            refresh_panel = select_updaters.get("__refresh_analytics_panel__")
+            if callable(refresh_panel):
+                refresh_panel()
 
         def update_export_state(preserve_terminal_status: bool = False):
             calibration_badge.set_visibility(_should_show_synthetic_badge())
             refresh_adv = select_updaters.get("__refresh_advanced_state__")
             if callable(refresh_adv):
                 refresh_adv()
+            _refresh_analytics_ui()
             if _is_export_active():
                 export_button.props("color=negative")
                 export_button.set_enabled(False)
                 cancel_button.set_visibility(True)
                 export_status.set_text("Exporting…")
+                return
+            if _is_analytics_active():
+                export_button.props("color=negative")
+                export_button.set_enabled(False)
+                cancel_button.set_visibility(False)
+                export_status.set_text("Running layer noise analysis…")
                 return
             if get_export_lock(slug).locked():
                 export_button.props("color=negative")
@@ -1241,8 +1284,8 @@ def vendor_config_page(slug: str):
 
         async def upload_model(event):
             nonlocal model_error, model_profile, model_revision, terminal_export_message
-            if _is_export_active():
-                export_status.set_text(f"Cannot upload a model while a {info['name']} export is running.")
+            if _is_export_active() or _is_analytics_active():
+                export_status.set_text(f"Cannot upload a model while a {info['name']} job is running.")
                 uploader.reset()
                 return
             terminal_export_message = None
@@ -1433,13 +1476,145 @@ def vendor_config_page(slug: str):
         ui.timer(0.1, inspect_current_model, once=True)
 
         def refresh_export():
+            nonlocal analytics_was_running
             if export_job is not None:
                 _autoscroll_log_textarea(export_log, "".join(list(export_job.logs)))
+            if analytics_job is not None:
+                refresh_logs_fn = select_updaters.get("__refresh_analytics_logs__")
+                if callable(refresh_logs_fn):
+                    refresh_logs_fn()
+                now_running = _is_analytics_active()
+                if analytics_was_running and not now_running:
+                    analytics_was_running = False
+                    update_export_state(preserve_terminal_status=True)
+                else:
+                    analytics_was_running = now_running
+
+        def get_analytics_preflight_error() -> str | None:
+            preflight_err = get_preflight_error()
+            if preflight_err:
+                return preflight_err
+            if getattr(adapter, "uses_local_calibration", True) and not _has_local_calibration_data(
+                adapter.cmon_dir, config
+            ):
+                return (
+                    "Upload calibration images in the Calibration section before running layer noise analysis."
+                )
+            return None
+
+        def _get_analytics_ui_state() -> dict:
+            is_running = _is_analytics_active()
+            is_busy = _is_export_active() or get_export_lock(slug).locked()
+            report_exists = False
+            try:
+                rpath = adapter.analytics_report_path(config)
+                report_exists = bool(
+                    isinstance(rpath, Path)
+                    and is_approved_artifact_path(rpath, extra_roots=(adapter.cmon_dir,))
+                    and rpath.is_file()
+                    and not rpath.is_symlink()
+                    and rpath.stat().st_size > 0
+                )
+            except Exception:
+                report_exists = False
+            return {
+                "is_running": is_running,
+                "is_busy": is_busy,
+                "can_run": not is_running and not is_busy,
+                "report_exists": report_exists,
+                "summary": load_analytics_summary(adapter, config),
+                "status_message": analytics_status_message,
+                "status_tone": analytics_status_tone,
+                "logs": "".join(list(analytics_job.logs)) if analytics_job is not None else "",
+            }
+
+        async def run_analytics_action():
+            nonlocal analytics_job, analytics_status_message, analytics_status_tone, analytics_was_running
+            if _is_analytics_active() or _is_upload_or_export_busy():
+                msg = f"Another {info['name']} job is already running."
+                analytics_status_message = msg
+                analytics_status_tone = "warning"
+                _safe_notify(msg, notify_type="warning")
+                _refresh_analytics_ui()
+                return
+
+            preflight_err = get_analytics_preflight_error()
+            if preflight_err:
+                analytics_status_message = preflight_err
+                analytics_status_tone = "warning"
+                _safe_notify(preflight_err, notify_type="warning")
+                _refresh_analytics_ui()
+                return
+
+            analytics_status_message = "● Running layer noise analysis…"
+            analytics_status_tone = "neutral"
+            current_job = AnalyticsJob(slug, config)
+            analytics_job = current_job
+            analytics_was_running = True
+            uploader.disable()
+            model_pick_btn.disable()
+            export_button.disable()
+            _refresh_analytics_ui()
+            refresh_logs_fn = select_updaters.get("__refresh_analytics_logs__")
+            if callable(refresh_logs_fn):
+                refresh_logs_fn(open_drawer=True)
+            try:
+                await run.io_bound(current_job.start, adapter)
+                if callable(refresh_logs_fn):
+                    refresh_logs_fn()
+                if current_job.status == "completed":
+                    analytics_status_message = "● Analysis complete"
+                    analytics_status_tone = "positive"
+                    _safe_notify(
+                        "Layer noise analysis complete — report is ready.",
+                        notify_type="positive",
+                    )
+                elif current_job.status == "cancelled":
+                    analytics_status_message = current_job.error or "Analysis cancelled by user."
+                    analytics_status_tone = "warning"
+                    _safe_notify(analytics_status_message, notify_type="warning")
+                else:
+                    analytics_status_message = current_job.error or "Analysis failed."
+                    analytics_status_tone = "negative"
+                    _safe_notify(analytics_status_message, notify_type="negative")
+            except Exception as exc:
+                analytics_status_message = f"Analysis failed: {exc}"
+                analytics_status_tone = "negative"
+                _safe_notify(analytics_status_message, notify_type="negative")
+            finally:
+                analytics_was_running = False
+                uploader.enable()
+                model_pick_btn.enable()
+                update_export_state(preserve_terminal_status=True)
+
+        async def cancel_analytics_action():
+            nonlocal analytics_status_message, analytics_status_tone, analytics_was_running
+            try:
+                if analytics_job is not None and analytics_job.status in ("running", "unknown"):
+                    ok = await run.io_bound(analytics_job.cancel)
+                    if not ok:
+                        analytics_status_message = (
+                            analytics_job.error or "Cancellation failed; worker status is unknown."
+                        )
+                        analytics_status_tone = "negative"
+                    else:
+                        analytics_status_message = "Analysis cancelled by user."
+                        analytics_status_tone = "warning"
+                else:
+                    await run.io_bound(cancel_active_analytics, slug)
+                    analytics_status_message = "Analysis cancelled by user."
+                    analytics_status_tone = "warning"
+            except Exception as exc:
+                analytics_status_message = f"Cancellation failed: {exc}"
+                analytics_status_tone = "negative"
+            analytics_was_running = False
+            _safe_notify(analytics_status_message, notify_type=analytics_status_tone)
+            update_export_state(preserve_terminal_status=True)
 
         async def export_model():
             nonlocal export_job, terminal_export_message
-            if _is_export_active():
-                export_status.set_text(f"Another {info['name']} export is already running.")
+            if _is_export_active() or _is_analytics_active():
+                export_status.set_text(f"Another {info['name']} job is already running.")
                 export_button.set_enabled(False)
                 return
             preflight_err = get_preflight_error()
@@ -1459,6 +1634,7 @@ def vendor_config_page(slug: str):
             current_job = ConversionJob(slug, config)
             export_job = current_job
             export_log.set_value("")
+            _refresh_analytics_ui()
             try:
                 await run.io_bound(current_job.start, adapter)
                 refresh_export()
@@ -1532,6 +1708,18 @@ def vendor_config_page(slug: str):
                 label_ref.classes(replace="save-indicator missing")
             update_export_state()
 
+        analytics_handlers = (
+            {
+                "report_url": f"/api/vendor/{slug}/analytics-report",
+                "on_run": run_analytics_action,
+                "on_cancel": cancel_analytics_action,
+                "get_state": _get_analytics_ui_state,
+                "autoscroll_fn": _autoscroll_log_textarea,
+            }
+            if getattr(adapter, "supports_analytics", False)
+            else None
+        )
+
         select_updaters.update(
             render_config_form(
                 adapter,
@@ -1540,6 +1728,7 @@ def vendor_config_page(slug: str):
                 ui_mod=ui,
                 run_mod=run,
                 extra_advanced_renderer=_render_sdk_environment_section,
+                analytics_handlers=analytics_handlers,
             )
             or {}
         )
@@ -1636,6 +1825,67 @@ def build_history_download_response(run_id: str, db_path: Path | str | None = No
             "Content-Length": str(total_size),
         },
     )
+
+
+@app.get("/api/vendor/{slug}/analytics-report")
+def get_vendor_analytics_report(slug: str):
+    """HTTP endpoint serving the standalone HTML layer noise / sensitivity report for `slug`."""
+    info = VENDORS.get(slug)
+    adapter = info.get("adapter") if isinstance(info, dict) else None
+    if (
+        not info
+        or not info.get("enabled", True)
+        or adapter is None
+        or not getattr(adapter, "supports_analytics", False)
+    ):
+        raise HTTPException(
+            status_code=404,
+            detail="Analytics report is not supported for this vendor.",
+        )
+
+    try:
+        cfg = load_config(str(adapter.active_config_path))
+    except (FileNotFoundError, ValueError):
+        try:
+            cfg = load_config(str(adapter.config_template_path))
+        except Exception:
+            cfg = {}
+
+    try:
+        report_path = adapter.analytics_report_path(cfg)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=403,
+            detail="Analytics report path is outside approved workspace directory.",
+        ) from exc
+
+    if report_path is None or not isinstance(report_path, Path):
+        raise HTTPException(status_code=404, detail="Analytics report is not configured.")
+
+    if report_path.is_symlink() or not is_approved_artifact_path(
+        report_path, extra_roots=(adapter.cmon_dir,)
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Analytics report path is outside approved workspace directory.",
+        )
+
+    try:
+        report_resolved = report_path.resolve()
+        report_resolved.relative_to(adapter.cmon_dir.resolve())
+    except (OSError, ValueError) as exc:
+        raise HTTPException(
+            status_code=403,
+            detail="Analytics report path is outside approved workspace directory.",
+        ) from exc
+
+    if not report_resolved.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Analytics report has not been generated yet.",
+        )
+
+    return FileResponse(path=str(report_resolved), media_type="text/html")
 
 
 @app.get("/api/history/{run_id}/download")
