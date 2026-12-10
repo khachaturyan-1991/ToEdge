@@ -46,6 +46,11 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="Path to YAML config file.",
     )
+    parser.add_argument(
+        "--analyze-only",
+        action="store_true",
+        help="Run Parse -> Optimize -> analyze_noise and generate Hailo Profiler HTML report without compiling .hef.",
+    )
 
     return parser.parse_args()
 
@@ -54,7 +59,11 @@ def main() -> None:
     args = parse_args()
     cfg = load_yaml(args.config)
 
-    output_path = Converter(cfg).run_pipeline()
+    converter = Converter(cfg)
+    if getattr(args, "analyze_only", False):
+        output_path = converter.run_analytics()
+    else:
+        output_path = converter.run_pipeline()
 
     print(f"Output: {output_path}")
 

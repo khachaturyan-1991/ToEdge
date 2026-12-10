@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 import inspect
 import json
+import math
 import os
+import re
+import subprocess
+import tempfile
 
 os.environ["LC_ALL"] = "C"
 os.environ["LANG"] = "C"
@@ -160,6 +165,253 @@ def extract_hailo_profile_metrics(profile_export: object) -> tuple[float | None,
     return latency_ms, fps
 
 
+LOW_SNR_THRESHOLD_DB = 10.0
+
+_HAILO_NORM_PRESETS: dict[str, tuple[list[float], list[float]] | None] = {
+    "zero_one": ([0.0, 0.0, 0.0], [255.0, 255.0, 255.0]),
+    "imagenet": ([123.675, 116.28, 103.53], [58.395, 57.12, 57.375]),
+    "neg_one_one": ([127.5, 127.5, 127.5], [127.5, 127.5, 127.5]),
+    "caffe": ([123.675, 116.28, 103.53], [1.0, 1.0, 1.0]),
+    "clip": ([122.771, 116.746, 104.094], [68.501, 66.632, 70.323]),
+    "none": None,
+    "custom": None,
+}
+
+_ACTIVE_NORM_LINE_RE = re.compile(
+    r"^(\s*(?:([A-Za-z_][A-Za-z0-9_]*)\s*=\s*)?)normalization\s*\((.*)\)\s*(#.*)?$"
+)
+
+
+def _parse_triplet_for_alls(raw: object, label: str) -> list[float]:
+    if isinstance(raw, str):
+        s = raw.strip()
+        items: list[object] = json.loads(s) if s.startswith("[") else [p.strip() for p in s.split(",")]
+    elif isinstance(raw, (list, tuple)):
+        items = list(raw)
+    else:
+        raise ValueError(f"Hailo normalization '{label}' must contain 3 finite numbers.")
+    if not isinstance(items, list) or len(items) != 3:
+        raise ValueError(f"Hailo normalization '{label}' must contain 3 finite numbers.")
+    out: list[float] = []
+    for item in items:
+        if isinstance(item, bool) or item is None:
+            raise ValueError(f"Hailo normalization '{label}' contains invalid value {item!r}.")
+        fval = float(item)
+        if not math.isfinite(fval):
+            raise ValueError(f"Hailo normalization '{label}' values must be finite.")
+        out.append(fval)
+    return out
+
+
+def patch_alls_normalization(script_text: str, norm_cfg: dict | None) -> str:
+    """
+    Patch `normalization([m0, m1, m2], [s0, s1, s2])` in memory without modifying on-disk `.alls`:
+    - `preset == 'none'`: remove active (non-commented) `normalization(...)` lines.
+    - Otherwise replace active `normalization(...)` in place (preserving layer name & command order),
+      or prepend `normalization1 = normalization(...)` at the top if absent.
+    """
+    if norm_cfg is None or not isinstance(norm_cfg, dict):
+        return script_text
+
+    raw_preset = norm_cfg.get("preset")
+    preset = str(raw_preset if raw_preset is not None else "zero_one").strip() or "zero_one"
+    if preset not in _HAILO_NORM_PRESETS:
+        raise ValueError(f"Unsupported Hailo normalization preset '{preset}'.")
+
+    lines = script_text.splitlines()
+    if preset == "none":
+        kept = [
+            line
+            for line in lines
+            if line.lstrip().startswith("#") or not _ACTIVE_NORM_LINE_RE.match(line)
+        ]
+        return "\n".join(kept).strip()
+
+    if preset == "custom":
+        mean = _parse_triplet_for_alls(norm_cfg.get("mean"), "mean")
+        std = _parse_triplet_for_alls(norm_cfg.get("std"), "std")
+        if any(v <= 0.0 for v in std):
+            raise ValueError("Hailo custom normalization 'std' values must all be > 0.")
+    else:
+        vals = _HAILO_NORM_PRESETS[preset]
+        assert vals is not None
+        mean, std = list(vals[0]), list(vals[1])
+
+    fmt_mean = f"[{', '.join(f'{v:g}' if v.is_integer() and v != 0 else str(float(v)) for v in mean)}]"
+    fmt_std = f"[{', '.join(f'{v:g}' if v.is_integer() and v != 0 else str(float(v)) for v in std)}]"
+
+    replaced = False
+    patched_lines: list[str] = []
+    for line in lines:
+        if line.lstrip().startswith("#"):
+            patched_lines.append(line)
+            continue
+        m = _ACTIVE_NORM_LINE_RE.match(line)
+        if m:
+            if not replaced:
+                prefix = m.group(1) or "normalization1 = "
+                comment = f" {m.group(4)}" if m.group(4) else ""
+                patched_lines.append(f"{prefix}normalization({fmt_mean}, {fmt_std}){comment}")
+                replaced = True
+            continue
+        patched_lines.append(line)
+
+    if not replaced:
+        header = f"normalization1 = normalization({fmt_mean}, {fmt_std})"
+        patched_lines = [header, *patched_lines] if any(l.strip() for l in patched_lines) else [header]
+
+    return "\n".join(patched_lines).strip()
+
+
+def _coerce_finite_snr(val: object) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        fval = float(val)
+        return fval if math.isfinite(fval) else None
+    if isinstance(val, np.ndarray):
+        if val.size == 0:
+            return None
+        try:
+            fval = float(np.mean(val.astype(np.float64)))
+            return fval if math.isfinite(fval) else None
+        except Exception:
+            return None
+    if isinstance(val, (list, tuple)) and val:
+        nums = [
+            float(x)
+            for x in val
+            if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(float(x))
+        ]
+        if nums:
+            return sum(nums) / len(nums)
+    return None
+
+
+def _extract_snr_from_layer_entry(entry: object) -> float | None:
+    if not isinstance(entry, dict):
+        return _coerce_finite_snr(entry)
+    for direct_key in ("snr_db", "snr", "output_snr", "mean_snr", "noise_snr"):
+        if direct_key in entry:
+            snr = _coerce_finite_snr(entry[direct_key])
+            if snr is not None:
+                return snr
+    for nested_key in ("noise", "analyze_noise", "noise_analysis", "statistics", "accuracy", "output"):
+        sub = entry.get(nested_key)
+        if isinstance(sub, dict):
+            for direct_key in ("snr_db", "snr", "output_snr", "mean_snr", "noise_snr"):
+                if direct_key in sub:
+                    snr = _coerce_finite_snr(sub[direct_key])
+                    if snr is not None:
+                        return snr
+    return None
+
+
+def extract_hailo_layer_snr(
+    runner: object,
+    *,
+    threshold_db: float = LOW_SNR_THRESHOLD_DB,
+) -> tuple[list[dict[str, object]], int, str | None]:
+    """
+    Best-effort extraction of per-layer SNR (dB) from a Hailo `ClientRunner` after `analyze_noise()`.
+    Returns `(low_snr_layers, total_layers, note)`. Never raises.
+    """
+    layer_snrs: dict[str, float] = {}
+    hn_total_layers = 0
+
+    # 1. Inspect HN dict for total layer count and any embedded noise fields
+    try:
+        get_hn = getattr(runner, "get_hn_dict", None)
+        hn = get_hn() if callable(get_hn) else None
+        if isinstance(hn, dict) and isinstance(hn.get("layers"), dict):
+            hn_layers = hn["layers"]
+            hn_total_layers = len(hn_layers)
+            for lname, linfo in hn_layers.items():
+                snr = _extract_snr_from_layer_entry(linfo)
+                if snr is not None:
+                    layer_snrs[str(lname)] = snr
+    except Exception:
+        pass
+
+    # 2. Inspect params_statistics / get_params_statistics() if exposed by DFC
+    for attr_name in ("get_params_statistics", "params_statistics", "noise_results", "get_noise_results"):
+        if layer_snrs:
+            break
+        try:
+            attr = getattr(runner, attr_name, None)
+            stats = attr() if callable(attr) else attr
+            if isinstance(stats, dict):
+                candidate_map = (
+                    stats["layers"]
+                    if isinstance(stats.get("layers"), dict)
+                    else stats
+                )
+                for lname, linfo in candidate_map.items():
+                    snr = _extract_snr_from_layer_entry(linfo)
+                    if snr is not None:
+                        layer_snrs[str(lname)] = snr
+        except Exception:
+            pass
+
+    # 3. Inspect runner.profile() output (dict or 4-tuple accuracy_data / summary_json) if no SNR map was found yet
+    if not layer_snrs:
+        try:
+            prof_fn = getattr(runner, "profile", None)
+            prof = prof_fn() if callable(prof_fn) else None
+            prof_candidates: list[object] = []
+            if isinstance(prof, (tuple, list)):
+                if len(prof) >= 4 and prof[3] is not None:
+                    prof_candidates.append(prof[3])
+                if len(prof) >= 1 and prof[0] is not None:
+                    prof_candidates.append(prof[0])
+            elif prof is not None:
+                prof_candidates.append(prof)
+
+            for cand in prof_candidates:
+                if isinstance(cand, (bytes, bytearray)):
+                    cand = cand.decode("utf-8", errors="replace")
+                if isinstance(cand, str) and cand.strip().startswith("{"):
+                    try:
+                        cand = json.loads(cand)
+                    except json.JSONDecodeError:
+                        continue
+                if not isinstance(cand, dict):
+                    continue
+                for section_key in ("layers", "layer_stats", "layer_noise", "accuracy", "noise"):
+                    sec = cand.get(section_key)
+                    if isinstance(sec, dict):
+                        for lname, linfo in sec.items():
+                            snr = _extract_snr_from_layer_entry(linfo)
+                            if snr is not None:
+                                layer_snrs[str(lname)] = snr
+                if not layer_snrs:
+                    for lname, linfo in cand.items():
+                        if isinstance(linfo, dict):
+                            snr = _extract_snr_from_layer_entry(linfo)
+                            if snr is not None:
+                                layer_snrs[str(lname)] = snr
+                if layer_snrs:
+                    break
+        except Exception:
+            pass
+
+    if not layer_snrs:
+        return (
+            [],
+            hn_total_layers,
+            "Per-layer SNR values were not exposed directly by this DFC runner; open analytics_report.html for interactive layer SNR charts.",
+        )
+
+    total_layers = max(hn_total_layers, len(layer_snrs))
+    low_snr_layers = [
+        {"name": name, "snr_db": round(float(snr), 2)}
+        for name, snr in layer_snrs.items()
+        if snr < threshold_db
+    ]
+    low_snr_layers.sort(key=lambda item: (float(item["snr_db"]), str(item["name"])))
+    return low_snr_layers, total_layers, None
+
+
 class Converter:
     def __init__(self, config: str | Path | dict):
         self._configure_sdk_path()
@@ -169,6 +421,7 @@ class Converter:
             self.cfg = self._load_yaml(config)
 
         self.io = None
+        self._last_parsed_runner = None
 
     @staticmethod
     def _load_yaml(config: str | Path) -> dict:
@@ -177,10 +430,13 @@ class Converter:
 
     @staticmethod
     def _configure_sdk_path() -> None:
-        from hailo_sdk_common.paths_manager.paths import SDKPaths
+        try:
+            from hailo_sdk_common.paths_manager.paths import SDKPaths as _SDKPaths
+        except ImportError:
+            return
 
-        SDKPaths.is_release = property(lambda self: True)
-        SDKPaths.is_internal = property(lambda self: False)
+        _SDKPaths.is_release = property(lambda self: True)
+        _SDKPaths.is_internal = property(lambda self: False)
 
     @staticmethod
     def debug_sdk_paths() -> None:
@@ -286,7 +542,11 @@ class Converter:
             dtype=np.uint8,
         )
 
-    def _load_calib_dataset(self, io: tuple) -> np.ndarray:
+    def _load_calib_dataset_with_path(
+        self,
+        io: tuple,
+        fallback_dir: Path | None = None,
+    ) -> tuple[np.ndarray, Path]:
         calib_cfg = self.cfg.get("inputs", {}).get("calibration", {}) or {}
         mode = calib_cfg.get("mode", "npy")
 
@@ -313,24 +573,36 @@ class Converter:
             if resolved.is_dir():
                 data_npy = resolved / "data.npy"
                 if data_npy.is_file():
-                    dataset = np.load(data_npy)
-                else:
-                    files = sorted(resolved.glob("*.npy"))
-                    if not files:
-                        raise FileNotFoundError(f"No .npy calibration files found in {resolved}")
-                    arrays = [np.load(f) for f in files]
-                    dataset = np.concatenate(
-                        [a if a.ndim == 4 else a[None] for a in arrays],
-                        axis=0,
-                    )
-            else:
-                dataset = np.load(resolved)
-            return dataset
+                    return np.load(data_npy), data_npy
+                files = sorted(resolved.glob("*.npy"))
+                if not files:
+                    raise FileNotFoundError(f"No .npy calibration files found in {resolved}")
+                arrays = [np.load(f) for f in files]
+                dataset = np.concatenate(
+                    [a if a.ndim == 4 else a[None] for a in arrays],
+                    axis=0,
+                )
+                target_dir = fallback_dir or resolved
+                target_dir.mkdir(parents=True, exist_ok=True)
+                stacked_path = target_dir / "data.npy"
+                if not stacked_path.is_file():
+                    np.save(stacked_path, dataset)
+                return dataset, stacked_path
+            return np.load(resolved), resolved
 
         if mode == "random":
-            return self._make_random_calib_dataset(io)
+            dataset = self._make_random_calib_dataset(io)
+            target_dir = fallback_dir or (ROOT / "output")
+            target_dir.mkdir(parents=True, exist_ok=True)
+            rand_path = target_dir / ".random_calib_data.npy"
+            np.save(rand_path, dataset)
+            return dataset, rand_path
 
         raise ValueError(f"Unsupported calibration mode: {mode}")
+
+    def _load_calib_dataset(self, io: tuple) -> np.ndarray:
+        dataset, _ = self._load_calib_dataset_with_path(io)
+        return dataset
 
     def onnx2har(
         self,
@@ -425,15 +697,20 @@ class Converter:
             )
 
         runner.save_har(str(output_har_path))
+        self._last_parsed_runner = runner
         return output_har_path
 
     def _extract_har_io(self, runner: ClientRunner):
         hn = runner.get_hn_dict()
+        if not isinstance(hn, dict) or not isinstance(hn.get("layers"), dict):
+            return {}, {}
 
         inputs = {}
         outputs = {}
 
         for name, layer in hn["layers"].items():
+            if not isinstance(layer, dict):
+                continue
             shape = layer.get("output_shapes") or layer.get("output_shape")
             if shape is None:
                 continue
@@ -441,7 +718,7 @@ class Converter:
             if isinstance(shape[0], list):
                 shape = shape[0]
 
-            if layer["type"] == "input_layer":
+            if layer.get("type") == "input_layer":
                 inputs[name] = shape
 
             if layer.get("is_output", False):
@@ -449,41 +726,48 @@ class Converter:
 
         return inputs, outputs
 
-    def optimize_har(
+    def _run_optimize_stage(
         self,
         input_har_path: str | Path | None = None,
         output_har_path: str | Path | None = None,
-    ) -> Path:
-        _, default_parsed_har, default_optimized_har, _ = self._output_paths()
-        input_har_path = self._resolve(input_har_path) if input_har_path else default_parsed_har
-        output_har_path = self._resolve(output_har_path) if output_har_path else default_optimized_har
+        *,
+        allow_in_memory_runner: bool = False,
+    ) -> tuple[ClientRunner, Path, np.ndarray, Path]:
+        output_dir, default_parsed_har, default_optimized_har, _ = self._output_paths()
+        resolved_in = self._resolve(input_har_path) if input_har_path else default_parsed_har
+        resolved_out = self._resolve(output_har_path) if output_har_path else default_optimized_har
 
-        if input_har_path is None or not input_har_path.is_file():
-            raise FileNotFoundError(f"Input HAR not found: {input_har_path}")
-
-        if output_har_path is None:
+        if resolved_out is None:
             raise ValueError("Output HAR path is not configured")
 
-        output_har_path.parent.mkdir(parents=True, exist_ok=True)
+        if resolved_in is not None and resolved_in.is_file():
+            runner = ClientRunner(har=str(resolved_in))
+        elif allow_in_memory_runner and self._last_parsed_runner is not None:
+            runner = self._last_parsed_runner
+        else:
+            raise FileNotFoundError(f"Input HAR not found: {resolved_in}")
 
-        runner = ClientRunner(har=str(input_har_path))
+        resolved_out.parent.mkdir(parents=True, exist_ok=True)
         io = self._extract_har_io(runner)
 
         opt_cfg = self.cfg.get("optimize", {}) or {}
         script_parts: list[str] = []
 
+        base_script = ""
         model_script_path = opt_cfg.get("model_script")
         if model_script_path:
             resolved_script_path = self._resolve(model_script_path)
-
             if resolved_script_path is None or not resolved_script_path.is_file():
                 raise FileNotFoundError(
                     f"Model script not found: {resolved_script_path}"
                 )
+            base_script = self._read_script(resolved_script_path).strip()
 
-            script_parts.append(
-                self._read_script(resolved_script_path).strip()
-            )
+        if "normalization" in opt_cfg and opt_cfg.get("normalization") is not None:
+            base_script = patch_alls_normalization(base_script, opt_cfg.get("normalization"))
+
+        if base_script:
+            script_parts.append(base_script)
 
         flavor = opt_cfg.get("flavor", {})
         if flavor:
@@ -501,10 +785,9 @@ class Converter:
             effective_script = "\n".join(
                 part for part in script_parts if part
             ) + "\n"
-
             runner.load_model_script(effective_script)
 
-        calibration_dataset = self._load_calib_dataset(io)
+        calibration_dataset, calib_path = self._load_calib_dataset_with_path(io, output_dir)
 
         print(
             "Calibration dataset:",
@@ -515,9 +798,20 @@ class Converter:
         )
 
         runner.optimize(calibration_dataset)
-        runner.save_har(str(output_har_path))
+        runner.save_har(str(resolved_out))
+        return runner, resolved_out, calibration_dataset, calib_path
 
-        return output_har_path
+    def optimize_har(
+        self,
+        input_har_path: str | Path | None = None,
+        output_har_path: str | Path | None = None,
+    ) -> Path:
+        _, resolved_out, _, _ = self._run_optimize_stage(
+            input_har_path=input_har_path,
+            output_har_path=output_har_path,
+            allow_in_memory_runner=False,
+        )
+        return resolved_out
 
     def compile_har(
         self,
@@ -641,5 +935,124 @@ class Converter:
                 )
 
             raise ValueError("No valid input provided: expected model.path, inputs.onnx, har, or optimized_har")
+        finally:
+            os.chdir(prev_cwd)
+
+    def run_analytics(self) -> Path:
+        """
+        Run Parse -> Optimize -> analyze_noise (skipping .hef compilation), invoke `hailo profiler`
+        to generate `<output_dir>/analytics_report.html`, and atomically write `<output_dir>/analytics_summary.json`.
+        """
+        output_dir, parsed_har, optimized_har, _ = self._output_paths()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        report_path = output_dir / "analytics_report.html"
+        summary_path = output_dir / "analytics_summary.json"
+
+        prev_cwd = Path.cwd()
+        try:
+            os.chdir(output_dir)
+            inputs = self.cfg.get("inputs", {}) or {}
+            onnx_file = self._onnx_path()
+
+            if onnx_file:
+                parsed = self.onnx2har(onnx_path=onnx_file, output_har_path=parsed_har)
+                runner, optimized, calibration_dataset, calib_path = self._run_optimize_stage(
+                    input_har_path=parsed,
+                    output_har_path=optimized_har,
+                    allow_in_memory_runner=True,
+                )
+            elif inputs.get("har"):
+                runner, optimized, calibration_dataset, calib_path = self._run_optimize_stage(
+                    input_har_path=self._resolve(inputs["har"]),
+                    output_har_path=optimized_har,
+                    allow_in_memory_runner=False,
+                )
+            elif inputs.get("optimized_har"):
+                opt_in = self._resolve(inputs["optimized_har"])
+                if opt_in is None or not opt_in.is_file():
+                    raise FileNotFoundError(f"Optimized HAR not found: {opt_in}")
+                runner = ClientRunner(har=str(opt_in))
+                io = self._extract_har_io(runner)
+                calibration_dataset, calib_path = self._load_calib_dataset_with_path(io, output_dir)
+                optimized = opt_in
+            else:
+                raise ValueError(
+                    "No valid input provided: expected model.path, inputs.onnx, har, or optimized_har"
+                )
+
+            analytics_cfg = self.cfg.get("analytics", {}) or {}
+            raw_dc = analytics_cfg.get("data_count", 16)
+            raw_bs = analytics_cfg.get("batch_size", 2)
+            requested_dc = max(1, int(raw_dc if raw_dc is not None else 16))
+            requested_bs = max(1, int(raw_bs if raw_bs is not None else 2))
+
+            available_samples = (
+                int(calibration_dataset.shape[0])
+                if calibration_dataset.ndim >= 1 and calibration_dataset.shape[0] > 0
+                else 1
+            )
+            data_count = max(1, min(requested_dc, available_samples))
+            batch_size = max(1, min(requested_bs, data_count))
+
+            print(
+                f"Running Hailo layer noise analysis (data_count={data_count}, batch_size={batch_size})...",
+                flush=True,
+            )
+            runner.analyze_noise(
+                str(calib_path),
+                batch_size=batch_size,
+                data_count=data_count,
+            )
+            runner.save_har(str(optimized))
+
+            print(f"Generating Hailo Profiler HTML report at {report_path}...", flush=True)
+            subprocess.run(
+                ["hailo", "profiler", str(optimized), "--out-path", str(report_path)],
+                check=True,
+            )
+
+            low_snr_layers, total_layers, note = extract_hailo_layer_snr(
+                runner,
+                threshold_db=LOW_SNR_THRESHOLD_DB,
+            )
+            model_name = (
+                str(
+                    (self.cfg.get("output") or {}).get("name")
+                    or (self.cfg.get("parser") or {}).get("net_name")
+                    or (onnx_file.stem if onnx_file is not None else "model")
+                ).strip()
+                or "model"
+            )
+            summary_payload: dict[str, object] = {
+                "model_name": model_name,
+                "generated_at": datetime.now(timezone.utc).isoformat(),
+                "data_count": data_count,
+                "batch_size": batch_size,
+                "report_file": report_path.name,
+                "low_snr_threshold_db": LOW_SNR_THRESHOLD_DB,
+                "low_snr_layers": low_snr_layers,
+                "total_layers": total_layers,
+            }
+            if note is not None:
+                summary_payload["note"] = note
+
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(output_dir),
+                prefix=".analytics_summary.",
+                suffix=".tmp",
+            )
+            tmp_path = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(summary_payload, f, indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp_path, summary_path)
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
+
+            print(f"Hailo analytics summary written to {summary_path}", flush=True)
+            return report_path
         finally:
             os.chdir(prev_cwd)
