@@ -175,9 +175,10 @@ def normalization_config_fields(
     *,
     section: str = "Calibration",
     icon: str = "tune",
+    advanced: bool = True,
 ) -> list[dict]:
     """
-    Build the 3 `Advanced` UI field descriptors for `<prefix>.preset`, `<prefix>.mean`,
+    Build the 3 UI field descriptors for `<prefix>.preset`, `<prefix>.mean`,
     and `<prefix>.std`.
     """
     clean_prefix = prefix.strip().rstrip(".")
@@ -209,7 +210,7 @@ def normalization_config_fields(
             "option_labels": dict(NORMALIZATION_PRESET_LABELS),
             "default": DEFAULT_NORMALIZATION_PRESET,
             "required": False,
-            "advanced": True,
+            "advanced": advanced,
             "warning_when": (preset_key, "none", none_warning),
             "on_change_updates": _on_preset_change,
             "help": "RGB [0, 255]-scale input normalization applied during model compilation.",
@@ -223,7 +224,7 @@ def normalization_config_fields(
             "default": [0.0, 0.0, 0.0],
             "optional": True,
             "required": False,
-            "advanced": True,
+            "advanced": advanced,
             "visible_when": (preset_key, "custom"),
             "help": "3 RGB channel means on [0, 255] scale (e.g. [123.675, 116.28, 103.53]).",
             "section": section,
@@ -236,7 +237,7 @@ def normalization_config_fields(
             "default": [255.0, 255.0, 255.0],
             "optional": True,
             "required": False,
-            "advanced": True,
+            "advanced": advanced,
             "visible_when": (preset_key, "custom"),
             "help": "3 positive RGB channel standard deviations on [0, 255] scale (e.g. [58.395, 57.12, 57.375]).",
             "section": section,

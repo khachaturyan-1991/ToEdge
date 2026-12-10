@@ -2027,7 +2027,16 @@ class ExportTests(unittest.TestCase):
         expected_top = {
             "qualcomm": ["calibration.directory"],
             "qaihub": ["target.device"],
-            "hailo": ["hardware.hw_arch", "calibration.directory"],
+            "hailo": [
+                "hardware.hw_arch",
+                "calibration.directory",
+                "optimize.normalization.preset",
+                "optimize.normalization.mean",
+                "optimize.normalization.std",
+                "analytics.data_count",
+                "analytics.batch_size",
+                "analytics.action",
+            ],
             "nxp": ["target.soc", "calibration.directory"],
             "deepx": ["target.npu", "calibration.directory"],
         }

@@ -570,3 +570,20 @@ class VendorAdapter(ABC):
     @abstractmethod
     def docker_command(self, config_path: Path) -> list[str]:
         """Return the command to execute inside the conversion container."""
+
+    @property
+    def supports_analytics(self) -> bool:
+        """Return True if this vendor supports pre-compile layer noise / sensitivity analytics."""
+        return False
+
+    def analytics_docker_command(self, config_path: Path) -> list[str] | None:
+        """Return the container command to run layer noise / sensitivity analytics, or None if unsupported."""
+        return None
+
+    def analytics_report_path(self, config: dict) -> Path | None:
+        """Return the host path to the generated HTML analytics report, or None if unsupported."""
+        return None
+
+    def analytics_summary_path(self, config: dict) -> Path | None:
+        """Return the host path to the generated JSON analytics summary, or None if unsupported."""
+        return None

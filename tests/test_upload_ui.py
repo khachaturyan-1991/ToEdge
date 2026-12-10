@@ -548,7 +548,20 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                 for slug, adapter_cls, expected_top_labels in (
                     ('qualcomm', QualcommAdapter, {'Calibration Directory'}),
                     ('qaihub', QaiHubAdapter, {'Target Device'}),
-                    ('hailo', HailoAdapter, {'Target Chip Architecture', 'Calibration Directory'}),
+                    (
+                        'hailo',
+                        HailoAdapter,
+                        {
+                            'Target Chip Architecture',
+                            'Calibration Directory',
+                            'Input Normalization',
+                            'Normalization Mean (RGB)',
+                            'Normalization Std (RGB)',
+                            'Calibration Sample Count',
+                            'Analysis Batch Size',
+                            'Layer Noise & Sensitivity Analysis',
+                        },
+                    ),
                     ('nxp', NxpAdapter, {'Target SoC', 'Calibration Directory'}),
                     ('deepx', DeepxAdapter, {'Target NPU', 'Calibration Directory'}),
                 ):

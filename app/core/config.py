@@ -24,6 +24,7 @@ DICT_SECTIONS: frozenset[str] = frozenset({
     "outputs",
     "project",
     "profile",
+    "analytics",
 })
 
 
