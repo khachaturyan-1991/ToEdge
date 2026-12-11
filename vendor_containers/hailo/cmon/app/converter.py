@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import tempfile
+import zipfile
 
 os.environ["LC_ALL"] = "C"
 os.environ["LANG"] = "C"
@@ -263,6 +264,37 @@ def patch_alls_normalization(script_text: str, norm_cfg: dict | None) -> str:
     return "\n".join(patched_lines).strip()
 
 
+def patch_alls_layer_overrides(script_text: str, overrides: list[str] | str | None) -> str:
+    """
+    Append each non-empty `.alls` override line in memory if an identical active
+    (non-commented) line is not already present. Never modifies `.alls` files on disk.
+    """
+    if not overrides:
+        return script_text
+    if isinstance(overrides, str):
+        candidate_lines = [ln.strip() for ln in overrides.splitlines() if ln.strip()]
+    elif isinstance(overrides, list):
+        candidate_lines = [str(ln).strip() for ln in overrides if isinstance(ln, str) and ln.strip()]
+    else:
+        return script_text
+
+    if not candidate_lines:
+        return script_text
+
+    lines = script_text.splitlines() if script_text else []
+    active_existing = {
+        line.split("#", 1)[0].strip()
+        for line in lines
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+    for ov in candidate_lines:
+        if ov not in active_existing:
+            lines.append(ov)
+            active_existing.add(ov)
+
+    return "\n".join(lines).strip()
+
+
 def _coerce_finite_snr(val: object) -> float | None:
     if isinstance(val, bool) or val is None:
         return None
@@ -309,31 +341,76 @@ def _extract_snr_from_layer_entry(entry: object) -> float | None:
 
 def extract_hailo_layer_snr(
     runner: object,
+    har_path: str | Path | None = None,
     *,
     threshold_db: float = LOW_SNR_THRESHOLD_DB,
 ) -> tuple[list[dict[str, object]], int, str | None]:
     """
-    Best-effort extraction of per-layer SNR (dB) from a Hailo `ClientRunner` after `analyze_noise()`.
+    Best-effort extraction of per-layer SNR (dB) and layer type from a Hailo `ClientRunner`
+    and/or saved `.har` archive after `analyze_noise()`.
     Returns `(low_snr_layers, total_layers, note)`. Never raises.
     """
     layer_snrs: dict[str, float] = {}
+    layer_types: dict[str, str] = {}
     hn_total_layers = 0
 
-    # 1. Inspect HN dict for total layer count and any embedded noise fields
+    def _record_layer_type(lname: str, linfo: object) -> None:
+        if lname in layer_types or not isinstance(linfo, dict):
+            return
+        raw_t = linfo.get("layer_type") or linfo.get("type")
+        if isinstance(raw_t, str) and raw_t.strip():
+            layer_types[lname] = raw_t.strip()
+
+    def _scan_layer_map(candidate_map: object) -> None:
+        if not isinstance(candidate_map, dict):
+            return
+        for lname, linfo in candidate_map.items():
+            key = str(lname)
+            _record_layer_type(key, linfo)
+            if key not in layer_snrs:
+                snr = _extract_snr_from_layer_entry(linfo)
+                if snr is not None:
+                    layer_snrs[key] = snr
+
+    # 1. Inspect HN dict for total layer count, layer types, and any embedded noise fields
     try:
         get_hn = getattr(runner, "get_hn_dict", None)
         hn = get_hn() if callable(get_hn) else None
         if isinstance(hn, dict) and isinstance(hn.get("layers"), dict):
             hn_layers = hn["layers"]
-            hn_total_layers = len(hn_layers)
-            for lname, linfo in hn_layers.items():
-                snr = _extract_snr_from_layer_entry(linfo)
-                if snr is not None:
-                    layer_snrs[str(lname)] = snr
+            hn_total_layers = max(hn_total_layers, len(hn_layers))
+            _scan_layer_map(hn_layers)
     except Exception:
         pass
 
-    # 2. Inspect params_statistics / get_params_statistics() if exposed by DFC
+    # 2. Inspect saved HAR archive (zip containing *.hn and noise/profiler JSON stats)
+    if har_path is not None:
+        try:
+            hp = Path(har_path)
+            if hp.is_file() and zipfile.is_zipfile(hp):
+                with zipfile.ZipFile(hp, "r") as zf:
+                    for member in zf.namelist():
+                        lower_m = member.lower()
+                        if not (lower_m.endswith(".hn") or lower_m.endswith(".json")):
+                            continue
+                        try:
+                            payload = json.loads(zf.read(member).decode("utf-8", errors="replace"))
+                        except Exception:
+                            continue
+                        if not isinstance(payload, dict):
+                            continue
+                        if isinstance(payload.get("layers"), dict):
+                            hn_total_layers = max(hn_total_layers, len(payload["layers"]))
+                            _scan_layer_map(payload["layers"])
+                        for section_key in ("layer_stats", "layer_noise", "accuracy", "noise"):
+                            if isinstance(payload.get(section_key), dict):
+                                _scan_layer_map(payload[section_key])
+                        if not lower_m.endswith(".hn"):
+                            _scan_layer_map(payload)
+        except Exception:
+            pass
+
+    # 3. Inspect params_statistics / get_params_statistics() if exposed by DFC
     for attr_name in ("get_params_statistics", "params_statistics", "noise_results", "get_noise_results"):
         if layer_snrs:
             break
@@ -346,14 +423,11 @@ def extract_hailo_layer_snr(
                     if isinstance(stats.get("layers"), dict)
                     else stats
                 )
-                for lname, linfo in candidate_map.items():
-                    snr = _extract_snr_from_layer_entry(linfo)
-                    if snr is not None:
-                        layer_snrs[str(lname)] = snr
+                _scan_layer_map(candidate_map)
         except Exception:
             pass
 
-    # 3. Inspect runner.profile() output (dict or 4-tuple accuracy_data / summary_json) if no SNR map was found yet
+    # 4. Inspect runner.profile() output (dict or 4-tuple accuracy_data / summary_json) if no SNR map was found yet
     if not layer_snrs:
         try:
             prof_fn = getattr(runner, "profile", None)
@@ -380,16 +454,9 @@ def extract_hailo_layer_snr(
                 for section_key in ("layers", "layer_stats", "layer_noise", "accuracy", "noise"):
                     sec = cand.get(section_key)
                     if isinstance(sec, dict):
-                        for lname, linfo in sec.items():
-                            snr = _extract_snr_from_layer_entry(linfo)
-                            if snr is not None:
-                                layer_snrs[str(lname)] = snr
+                        _scan_layer_map(sec)
                 if not layer_snrs:
-                    for lname, linfo in cand.items():
-                        if isinstance(linfo, dict):
-                            snr = _extract_snr_from_layer_entry(linfo)
-                            if snr is not None:
-                                layer_snrs[str(lname)] = snr
+                    _scan_layer_map(cand)
                 if layer_snrs:
                     break
         except Exception:
@@ -404,7 +471,11 @@ def extract_hailo_layer_snr(
 
     total_layers = max(hn_total_layers, len(layer_snrs))
     low_snr_layers = [
-        {"name": name, "snr_db": round(float(snr), 2)}
+        {
+            "name": name,
+            "snr_db": round(float(snr), 2),
+            "layer_type": layer_types.get(name, "unknown"),
+        }
         for name, snr in layer_snrs.items()
         if snr < threshold_db
     ]
@@ -766,6 +837,9 @@ class Converter:
         if "normalization" in opt_cfg and opt_cfg.get("normalization") is not None:
             base_script = patch_alls_normalization(base_script, opt_cfg.get("normalization"))
 
+        if opt_cfg.get("layer_overrides"):
+            base_script = patch_alls_layer_overrides(base_script, opt_cfg.get("layer_overrides"))
+
         if base_script:
             script_parts.append(base_script)
 
@@ -1013,6 +1087,7 @@ class Converter:
 
             low_snr_layers, total_layers, note = extract_hailo_layer_snr(
                 runner,
+                har_path=optimized,
                 threshold_db=LOW_SNR_THRESHOLD_DB,
             )
             model_name = (

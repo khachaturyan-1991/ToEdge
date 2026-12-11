@@ -304,8 +304,8 @@ class HailoWorkerRunAnalyticsTests(unittest.TestCase):
             self.assertEqual(
                 summary["low_snr_layers"],
                 [
-                    {"name": "conv_worst", "snr_db": 5.15},
-                    {"name": "conv_sensitive", "snr_db": 8.42},
+                    {"name": "conv_worst", "snr_db": 5.15, "layer_type": "conv"},
+                    {"name": "conv_sensitive", "snr_db": 8.42, "layer_type": "conv"},
                 ],
             )
             self.assertNotIn("note", summary)
@@ -1009,6 +1009,166 @@ class OnnxQuantSensitivityTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 summary["low_snr_layers"],
                 [{"name": "Conv_sensitive", "snr_db": 7.15}],
+            )
+
+
+class HailoSmartDefaultsAndSuggestionsTests(unittest.IsolatedAsyncioTestCase):
+    def test_on_model_uploaded_compression_level_smart_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon_dir = Path(tmp)
+
+            class SmartHailo(HailoAdapter):
+                @property
+                def active_config_path(self) -> Path:
+                    return cmon_dir / "config.yaml"
+
+            adapter = SmartHailo()
+
+            # < 20M params -> compression_level=0
+            self.assertEqual(
+                adapter.on_model_uploaded({}, {"ok": True, "profile": {"params": {"total_params": 5_000_000}}}),
+                {"optimize.flavor.compression_level": 0},
+            )
+            # >= 20M params -> compression_level=1
+            self.assertEqual(
+                adapter.on_model_uploaded({}, {"ok": True, "profile": {"params": {"total_params": 25_000_000}}}),
+                {"optimize.flavor.compression_level": 1},
+            )
+            # Missing profile -> {}
+            self.assertEqual(adapter.on_model_uploaded({}, None), {})
+
+            # If .alls already explicitly sets compression_level, do not override it
+            alls_path = cmon_dir / "model_script.alls"
+            alls_path.write_text(
+                "model_optimization_flavor(optimization_level=2, compression_level=3)\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                adapter.on_model_uploaded(
+                    {"optimize": {"model_script": "model_script.alls"}},
+                    {"ok": True, "profile": {"params": {"total_params": 5_000_000}}},
+                ),
+                {},
+            )
+
+    def test_suggest_analytics_overrides_and_patch_alls_layer_overrides(self):
+        adapter = HailoAdapter()
+        summary = {
+            "low_snr_layers": [
+                {"name": "input_layer1", "snr_db": 4.0, "layer_type": "input_layer"},
+                {"name": "conv_worst", "snr_db": 5.15, "layer_type": "conv"},
+                {"name": "fc_head", "snr_db": 8.4, "layer_type": "fc"},
+            ]
+        }
+
+        # Standard Hailo arch generates quantization_param(..., precision_mode=a16_w16)
+        sug = adapter.suggest_analytics_overrides(summary, {"hardware": {"hw_arch": "hailo10h"}})
+        self.assertEqual(sug["target_key"], "optimize.layer_overrides")
+        self.assertEqual(
+            sug["lines"],
+            [
+                "quantization_param(conv_worst, precision_mode=a16_w16)",
+                "quantization_param(fc_head, precision_mode=a16_w16)",
+            ],
+        )
+        self.assertIsNone(sug["note"])
+
+        # Hailo-15L returns note with empty lines
+        sug_15l = adapter.suggest_analytics_overrides(summary, {"hardware": {"hw_arch": "hailo15l"}})
+        self.assertEqual(sug_15l["lines"], [])
+        self.assertIn("Hailo-15L", sug_15l["note"])
+
+        # patch_alls_layer_overrides deduplicates against active lines and leaves commented lines alone
+        base_script = (
+            "normalization1 = normalization([0.0, 0.0, 0.0], [255.0, 255.0, 255.0])\n"
+            "quantization_param(conv_worst, precision_mode=a16_w16)\n"
+        )
+        patched = hailo_converter_mod.patch_alls_layer_overrides(
+            base_script,
+            [
+                "quantization_param(conv_worst, precision_mode=a16_w16)",
+                "quantization_param(fc_head, precision_mode=a16_w16)",
+            ],
+        )
+        self.assertEqual(patched.count("quantization_param(conv_worst, precision_mode=a16_w16)"), 1)
+        self.assertIn("quantization_param(fc_head, precision_mode=a16_w16)", patched)
+
+    async def test_apply_suggested_overrides_button_updates_config_yaml(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon_dir = Path(tmp)
+
+            class UiSugHailo(HailoAdapter):
+                @property
+                def active_config_path(self) -> Path:
+                    return cmon_dir / "config.yaml"
+
+            adapter = UiSugHailo()
+            _write_rgb_onnx(cmon_dir / "models" / "m.onnx", [1, 3, 32, 32])
+            (cmon_dir / "calibration").mkdir(parents=True, exist_ok=True)
+            np.save(cmon_dir / "calibration" / "data.npy", np.zeros((4, 32, 32, 3), dtype=np.uint8))
+
+            save_config(
+                {
+                    "hardware": {"hw_arch": "hailo10h"},
+                    "model": {
+                        "path": "models/m.onnx",
+                        "inputs": [{"name": "images", "shape": [1, 3, 32, 32], "dtype": "float32"}],
+                    },
+                    "calibration": {"directory": "calibration/"},
+                    "analytics": {"data_count": 4, "batch_size": 2},
+                    "output": {"directory": "output/", "name": "m"},
+                },
+                str(adapter.active_config_path),
+            )
+            out_dir = cmon_dir / "output"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "analytics_report.html").write_text("<html>Report</html>", encoding="utf-8")
+            (out_dir / "analytics_summary.json").write_text(
+                json.dumps(
+                    {
+                        "model_name": "m",
+                        "generated_at": "2026-12-11T12:00:00+00:00",
+                        "data_count": 4,
+                        "batch_size": 2,
+                        "report_file": "analytics_report.html",
+                        "low_snr_threshold_db": 10.0,
+                        "low_snr_layers": [{"name": "conv23", "snr_db": 6.8, "layer_type": "conv"}],
+                        "total_layers": 12,
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            h_info = dict(pages.VENDORS["hailo"], adapter=adapter, enabled=True)
+            with (
+                patch.dict(pages.VENDORS, hailo=h_info),
+                patch.object(core, "loop", asyncio.get_running_loop()),
+                patch.object(pages, "check_vendor_image", return_value=None),
+                patch.object(pages.ui, "timer"),
+            ):
+                temp_client = Client(page("/_test_hailo_apply_overrides"), request=None)
+                try:
+                    with temp_client:
+                        with ui.column():
+                            pages.vendor_config_page("hailo")
+                        apply_btn = next(
+                            e for e in temp_client.elements.values()
+                            if isinstance(e, ui.button) and e.text == "Apply Suggested Overrides"
+                        )
+                        click_handlers = [
+                            ev.handler for ev in apply_btn._event_listeners.values()
+                            if ev.type == "click"
+                        ]
+                        self.assertTrue(click_handlers)
+                        click_handlers[0](None)
+                    await asyncio.sleep(0.02)
+                finally:
+                    temp_client.delete()
+
+            saved_cfg = load_config(str(adapter.active_config_path))
+            self.assertEqual(
+                saved_cfg["optimize"]["layer_overrides"],
+                ["quantization_param(conv23, precision_mode=a16_w16)"],
             )
 
 

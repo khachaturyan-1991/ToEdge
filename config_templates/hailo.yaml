@@ -38,6 +38,7 @@ optimize:
   flavor:
     optimization_level: 2
     compression_level: 1
+  layer_overrides: []
 
 compile:
   compiler_optimization_level: max

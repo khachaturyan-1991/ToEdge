@@ -237,6 +237,10 @@ class VendorAdapter(ABC):
         """Update canonical model/calibration keys and any vendor-specific YAML keys."""
         return config_with_inputs(config, model_path, inputs)
 
+    def on_model_uploaded(self, config: dict, model_profile: dict | None) -> dict[str, object]:
+        """Optional hook called after ONNX upload & profiling; returns `{dotted_key: value}` config updates."""
+        return {}
+
     def prepare_calibration(self, config: dict, dest_dir: Path | None = None) -> int:
         """Convert staged calibration/images/* into vendor .npy tensor(s) in dest_dir."""
         cal_dir = dest_dir or (self.cmon_dir / "calibration")
@@ -681,3 +685,10 @@ class VendorAdapter(ABC):
     def analytics_summary_path(self, config: dict) -> Path | None:
         """Return the host path to the generated JSON analytics summary, or None if unsupported."""
         return None
+
+    def suggest_analytics_overrides(self, summary: dict | None, config: dict) -> dict:
+        """
+        Optional hook returning analytics-driven override suggestions:
+        `{"target_key": str, "lines": list[str], "note": str | None}` (or `{}` if none).
+        """
+        return {}

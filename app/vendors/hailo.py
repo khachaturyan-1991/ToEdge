@@ -259,6 +259,18 @@ class HailoAdapter(VendorAdapter):
                 "icon": "compress",
             },
             {
+                "key": "optimize.layer_overrides",
+                "label": "Per-Layer .alls Overrides",
+                "type": "text",
+                "default": [],
+                "optional": True,
+                "required": False,
+                "advanced": True,
+                "help": "Optional list of .alls override commands (e.g. quantization_param(layer, precision_mode=a16_w16)) applied in memory.",
+                "section": "Calibration",
+                "icon": "tune",
+            },
+            {
                 "key": "parser.end_node_names",
                 "label": "End Node Names",
                 "type": "text",
@@ -312,6 +324,24 @@ class HailoAdapter(VendorAdapter):
             norm_err = validate_normalization_config(opt_cfg.get("normalization"))
             if norm_err:
                 return norm_err
+        if isinstance(opt_cfg, dict) and "layer_overrides" in opt_cfg:
+            raw_overrides = opt_cfg.get("layer_overrides")
+            if raw_overrides is not None:
+                if isinstance(raw_overrides, str):
+                    override_lines = [ln.strip() for ln in raw_overrides.splitlines() if ln.strip()]
+                elif isinstance(raw_overrides, list):
+                    if not all(isinstance(item, str) for item in raw_overrides):
+                        return "Hailo 'optimize.layer_overrides' must be a list of strings."
+                    override_lines = [item.strip() for item in raw_overrides if item.strip()]
+                else:
+                    return "Hailo 'optimize.layer_overrides' must be a list of strings or a newline-separated string."
+                for line in override_lines:
+                    if "\x00" in line or "\n" in line or "\r" in line:
+                        return "Hailo 'optimize.layer_overrides' contains invalid control characters."
+                    if line.count("(") != line.count(")"):
+                        return f"Malformed Hailo .alls override (unbalanced parentheses): {line!r}"
+                    if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*(\([^)]*\)|=)", line):
+                        return f"Invalid Hailo .alls override syntax: {line!r}"
         analytics_cfg = (config or {}).get("analytics")
         if analytics_cfg is not None:
             if not isinstance(analytics_cfg, dict):
@@ -333,6 +363,30 @@ class HailoAdapter(VendorAdapter):
             updated["parser"]["start_node_names"] = [inp["name"]]
             updated["parser"]["net_input_shapes"] = {inp["name"]: inp["shape"]}
         return updated
+
+    def on_model_uploaded(self, config: dict, model_profile: dict | None) -> dict[str, object]:
+        """Set default `compression_level` (0 if < 20M params, else 1) unless `.alls` already sets it."""
+        if not isinstance(model_profile, dict):
+            return {}
+        prof = model_profile.get("profile") if isinstance(model_profile.get("profile"), dict) else model_profile
+        params = prof.get("params") if isinstance(prof, dict) else None
+        total_params = params.get("total_params") if isinstance(params, dict) else None
+        if isinstance(total_params, bool) or not isinstance(total_params, (int, float)):
+            return {}
+
+        raw_script = str(((config or {}).get("optimize") or {}).get("model_script") or "model_script.alls").strip()
+        if raw_script:
+            try:
+                alls_path = resolve_cmon_path(self.cmon_dir, raw_script)
+            except ValueError:
+                alls_path = None
+            if alls_path is not None and alls_path.is_file():
+                flavor = parse_alls_flavor(alls_path)
+                if "compression_level" in flavor:
+                    return {}
+
+        default_comp = 0 if int(total_params) < 20_000_000 else 1
+        return {"optimize.flavor.compression_level": default_comp}
 
     def prepare_calibration(self, config: dict, dest_dir: Path | None = None) -> int:
         if isinstance(config.get("inputs"), dict) and isinstance(config["inputs"].get("calibration"), dict):
@@ -376,6 +430,48 @@ class HailoAdapter(VendorAdapter):
 
     def analytics_summary_path(self, config: dict) -> Path:
         return self._analytics_output_file(config, "analytics_summary.json")
+
+    def suggest_analytics_overrides(self, summary: dict | None, config: dict) -> dict:
+        """
+        Suggest 16-bit (`precision_mode=a16_w16`) `.alls` overrides for `< 10 dB` layers
+        when supported by the target `hardware.hw_arch`. Never auto-applies overrides.
+        """
+        if not isinstance(summary, dict):
+            return {}
+        raw_low = summary.get("low_snr_layers")
+        if not isinstance(raw_low, list) or not raw_low:
+            return {}
+
+        hw_arch = str(((config or {}).get("hardware") or {}).get("hw_arch") or "").strip().lower()
+        if hw_arch == "hailo15l":
+            return {
+                "target_key": "optimize.layer_overrides",
+                "lines": [],
+                "note": "16-bit (a16_w16) overrides are not supported on Hailo-15L.",
+            }
+
+        unsupported_types = {"input_layer", "output_layer", "const", "constant"}
+        lines: list[str] = []
+        seen_names: set[str] = set()
+        for item in raw_low:
+            if not isinstance(item, dict):
+                continue
+            lname = str(item.get("name") or "").strip()
+            if not lname or lname in seen_names:
+                continue
+            ltype = str(item.get("layer_type") or "unknown").strip().lower()
+            if ltype in unsupported_types:
+                continue
+            seen_names.add(lname)
+            lines.append(f"quantization_param({lname}, precision_mode=a16_w16)")
+
+        if not lines:
+            return {}
+        return {
+            "target_key": "optimize.layer_overrides",
+            "lines": lines,
+            "note": None,
+        }
 
     def apply_alls_flavor(self, alls_path: Path) -> dict[str, int]:
         """Return config key updates for optimization_level and compression_level parsed from a .alls script."""

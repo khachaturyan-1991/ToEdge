@@ -450,6 +450,7 @@ def render_config_form(
 
     select_updaters["__refresh_advanced_state__"] = _refresh_advanced_state
     select_updaters["__advanced_expansion__"] = adv_expansion_ref["expansion"]
+    select_updaters["__field_updaters__"] = field_updaters
     return select_updaters
 
 
@@ -811,6 +812,7 @@ def _render_analytics_panel(
     install_url = str(handlers.get("install_url") or "/install")
     on_run = handlers.get("on_run")
     on_cancel = handlers.get("on_cancel")
+    on_apply_suggestion = handlers.get("on_apply_suggestion")
     autoscroll_fn = handlers.get("autoscroll_fn")
 
     def _resolve_default_requirement_label() -> str:
@@ -900,6 +902,8 @@ def _render_analytics_panel(
         )
         pills_box = ui_mod.element("div").classes("analytics-snr-pills")
         pills_box.set_visibility(False)
+        suggestion_box = ui_mod.element("div").classes("analytics-suggestion-box q-mt-sm")
+        suggestion_box.set_visibility(False)
 
         with ui_mod.expansion("Analysis log", icon="terminal", value=False).classes(
             "w-full q-mt-sm analytics-log-expansion"
@@ -1036,6 +1040,44 @@ def _render_analytics_panel(
                     )
         else:
             pills_box.set_visibility(False)
+
+        suggestion_box.clear()
+        suggestion = st.get("suggestion")
+        if suggestion is None and isinstance(summary, dict) and hasattr(adapter, "suggest_analytics_overrides"):
+            try:
+                suggestion = adapter.suggest_analytics_overrides(summary, config)
+            except Exception:
+                suggestion = {}
+        if isinstance(suggestion, dict) and suggestion:
+            sug_lines = [str(x).strip() for x in (suggestion.get("lines") or []) if str(x).strip()]
+            sug_note = str(suggestion.get("note") or "").strip()
+            target_key = str(suggestion.get("target_key") or "").strip()
+            if sug_lines and target_key:
+                suggestion_box.set_visibility(True)
+                with suggestion_box:
+                    with ui_mod.row().classes("items-center justify-between w-full gap-2"):
+                        ui_mod.label(f"Suggested overrides ({len(sug_lines)}):").classes(
+                            "text-sm text-weight-medium"
+                        )
+                        apply_btn = ui_mod.button(
+                            "Apply Suggested Overrides",
+                            icon="auto_fix_high",
+                        ).props("outline dense color=primary")
+                        if callable(on_apply_suggestion):
+                            apply_btn.on_click(
+                                lambda _e=None, tk=target_key, ln=list(sug_lines): on_apply_suggestion(tk, ln)
+                            )
+                    ui_mod.label("\n".join(sug_lines[:5]) + ("\n…" if len(sug_lines) > 5 else "")).classes(
+                        "text-xs font-mono q-mt-xs"
+                    ).style("white-space: pre-wrap; color: var(--text-secondary);")
+            elif sug_note:
+                suggestion_box.set_visibility(True)
+                with suggestion_box:
+                    ui_mod.label(f"▲ {sug_note}").classes("text-warning text-sm")
+            else:
+                suggestion_box.set_visibility(False)
+        else:
+            suggestion_box.set_visibility(False)
 
     def _refresh_logs(*, open_drawer: bool = False) -> None:
         if open_drawer:

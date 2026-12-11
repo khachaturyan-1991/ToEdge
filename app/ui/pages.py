@@ -1335,6 +1335,21 @@ def vendor_config_page(slug: str):
                 if revision == model_revision:
                     model_profile = prof_result if prof_result.get("ok") else None
                     await apply_inspection(relative.as_posix(), inputs)
+                    if hasattr(adapter, "on_model_uploaded") and callable(adapter.on_model_uploaded):
+                        upload_updates = adapter.on_model_uploaded(config, model_profile) or {}
+                        if isinstance(upload_updates, dict) and upload_updates:
+                            field_updaters = select_updaters.get("__field_updaters__") or {}
+                            for upd_key, upd_val in upload_updates.items():
+                                _autosave(upd_key, upd_val)
+                                if isinstance(field_updaters, dict) and upd_key in field_updaters:
+                                    field_updaters[upd_key](upd_val)
+                            if "optimize.flavor.compression_level" in upload_updates:
+                                _safe_notify(
+                                    f"Default compression_level set to {upload_updates['optimize.flavor.compression_level']} based on model size",
+                                    notify_type="info",
+                                )
+                            else:
+                                _safe_notify("Applied model-based default settings", notify_type="info")
             except Exception as exc:
                 if promoted and destination is not None and destination.parent.is_dir():
                     import shutil as _shutil
@@ -1564,6 +1579,12 @@ def vendor_config_page(slug: str):
                 )
             except Exception:
                 report_exists = False
+            summary = load_analytics_summary(adapter, config)
+            suggestion = (
+                adapter.suggest_analytics_overrides(summary, config)
+                if hasattr(adapter, "suggest_analytics_overrides") and callable(adapter.suggest_analytics_overrides)
+                else {}
+            )
             return {
                 "is_running": is_running,
                 "is_busy": is_busy,
@@ -1571,11 +1592,24 @@ def vendor_config_page(slug: str):
                 "requirement_label": req_lbl,
                 "can_run": img_ready and not is_running and not is_busy,
                 "report_exists": report_exists,
-                "summary": load_analytics_summary(adapter, config),
+                "summary": summary,
+                "suggestion": suggestion,
                 "status_message": analytics_status_message,
                 "status_tone": analytics_status_tone,
                 "logs": "".join(list(analytics_job.logs)) if analytics_job is not None else "",
             }
+
+        def apply_analytics_suggestion(target_key: str, lines: list[str]) -> None:
+            if not target_key or not lines:
+                return
+            _autosave(target_key, list(lines))
+            field_updaters = select_updaters.get("__field_updaters__") or {}
+            if isinstance(field_updaters, dict) and target_key in field_updaters:
+                field_updaters[target_key](list(lines))
+            _safe_notify(
+                f"Applied {len(lines)} suggested override(s) to {target_key}",
+                notify_type="positive",
+            )
 
         async def run_analytics_action():
             nonlocal analytics_job, analytics_status_message, analytics_status_tone, analytics_was_running
@@ -1767,6 +1801,7 @@ def vendor_config_page(slug: str):
                 "requirement_label": _analytics_requirement_label(),
                 "on_run": run_analytics_action,
                 "on_cancel": cancel_analytics_action,
+                "on_apply_suggestion": apply_analytics_suggestion,
                 "get_state": _get_analytics_ui_state,
                 "autoscroll_fn": _autoscroll_log_textarea,
             }
