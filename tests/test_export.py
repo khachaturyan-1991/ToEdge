@@ -2025,7 +2025,11 @@ class ExportTests(unittest.TestCase):
             "deepx": DeepxAdapter(),
         }
         expected_top = {
-            "qualcomm": ["calibration.directory"],
+            "qualcomm": [
+                "calibration.directory",
+                "analytics.data_count",
+                "analytics.action",
+            ],
             "qaihub": ["target.device"],
             "hailo": [
                 "hardware.hw_arch",
@@ -2037,8 +2041,18 @@ class ExportTests(unittest.TestCase):
                 "analytics.batch_size",
                 "analytics.action",
             ],
-            "nxp": ["target.soc", "calibration.directory"],
-            "deepx": ["target.npu", "calibration.directory"],
+            "nxp": [
+                "target.soc",
+                "calibration.directory",
+                "analytics.data_count",
+                "analytics.action",
+            ],
+            "deepx": [
+                "target.npu",
+                "calibration.directory",
+                "analytics.data_count",
+                "analytics.action",
+            ],
         }
         expected_required = {
             "qualcomm": [],

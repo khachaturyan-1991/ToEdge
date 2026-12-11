@@ -4,7 +4,12 @@ import os
 from pathlib import Path
 
 from app.core.model_inputs import validate_single_input
-from app.vendors.base import VendorAdapter
+from app.core.onnx_profiler import onnx_docker_image
+from app.vendors.base import (
+    VendorAdapter,
+    onnx_analytics_config_fields,
+    validate_positive_analytics_int,
+)
 
 
 class NxpAdapter(VendorAdapter):
@@ -52,6 +57,7 @@ class NxpAdapter(VendorAdapter):
             self.calibration_folder_field(
                 "Optional folder of .png, .jpg, or .jpeg calibration images (synthetic calibration data is generated automatically if no folder is uploaded)."
             ),
+            *onnx_analytics_config_fields(),
             {
                 "key": "quantization.weights_bitwidth",
                 "label": "Weights Bitwidth",
@@ -103,7 +109,32 @@ class NxpAdapter(VendorAdapter):
                 "NXP i.MX 95 (eIQ Neutron NPU) requires full INT8 quantization (W8/A8). "
                 "Select W8/A8 or switch Target SoC to 'imx8mp' for FP16."
             )
+        analytics_cfg = (config or {}).get("analytics")
+        if analytics_cfg is not None:
+            if not isinstance(analytics_cfg, dict):
+                return "NXP 'analytics' configuration must be a YAML mapping (dict)."
+            dc_err = validate_positive_analytics_int(
+                analytics_cfg.get("data_count"), "analytics.data_count", "NXP"
+            )
+            if dc_err:
+                return dc_err
         return None
+
+    @property
+    def supports_analytics(self) -> bool:
+        return True
+
+    def analytics_docker_image(self) -> str:
+        return onnx_docker_image()
+
+    def analytics_docker_command(self, config_path: Path) -> list[str]:
+        return ["python", "/opt/onnx_profiler/app/sensitivity.py", "--config", str(config_path)]
+
+    def analytics_report_path(self, config: dict) -> Path:
+        return self._resolve_analytics_output_file(config, "analytics_report.html")
+
+    def analytics_summary_path(self, config: dict) -> Path:
+        return self._resolve_analytics_output_file(config, "analytics_summary.json")
 
     def docker_image(self) -> str:
         return os.environ.get("NXP_IMAGE") or "nxp-local:1.0"

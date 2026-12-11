@@ -134,6 +134,7 @@ def render_config_form(
     field_updaters: dict[str, Callable[[object], None]] = {}
     select_updaters: dict[str, Callable] = {}
     conditional_refreshers: list[Callable[[], None]] = []
+    analytics_input_controls: list[object] = []
     active_docker_ver = str(config.get("docker_version") or "").strip() or None
 
     if hasattr(adapter, "apply_config_defaults") and callable(adapter.apply_config_defaults):
@@ -225,6 +226,7 @@ def render_config_form(
                     field,
                     analytics_handlers,
                     select_updaters,
+                    analytics_input_controls,
                     ui_mod,
                 )
                 continue
@@ -360,6 +362,8 @@ def render_config_form(
                         continue
 
                     control.props(f'outlined dense input-id="{input_id}"').classes("w-full")
+                    if section == "Analytics" or key.startswith("analytics."):
+                        analytics_input_controls.append(control)
                     on_change_updates = field.get("on_change_updates")
                     if ftype == "select":
                         def _handle_select_change(
@@ -797,19 +801,48 @@ def _render_analytics_panel(
     field: dict,
     analytics_handlers: dict | None,
     select_updaters: dict[str, Callable],
+    analytics_input_controls: list[object],
     ui_mod,
 ) -> None:
     """Render a vendor-agnostic pre-compile layer noise & sensitivity analysis card control."""
     handlers = analytics_handlers if isinstance(analytics_handlers, dict) else {}
     slug = str(getattr(adapter, "slug", None) or "vendor")
     report_url = str(handlers.get("report_url") or f"/api/vendor/{slug}/analytics-report")
+    install_url = str(handlers.get("install_url") or "/install")
     on_run = handlers.get("on_run")
     on_cancel = handlers.get("on_cancel")
     autoscroll_fn = handlers.get("autoscroll_fn")
 
+    def _resolve_default_requirement_label() -> str:
+        explicit_lbl = handlers.get("requirement_label")
+        if isinstance(explicit_lbl, str) and explicit_lbl.strip():
+            return explicit_lbl.strip()
+        lbl_fn = getattr(adapter, "analytics_image_requirement_label", None)
+        if callable(lbl_fn):
+            lbl = lbl_fn()
+            if isinstance(lbl, str) and lbl.strip():
+                return lbl.strip()
+        img_fn = getattr(adapter, "analytics_docker_image", None)
+        if callable(img_fn):
+            img = img_fn()
+            if isinstance(img, str) and img.strip():
+                return img.strip()
+        return str(adapter.docker_image())
+
+    def _resolve_default_image_ready() -> bool:
+        if "analytics_image_ready" in handlers:
+            return bool(handlers["analytics_image_ready"])
+        img_fn = getattr(adapter, "analytics_docker_image", None)
+        target_img = img_fn() if callable(img_fn) else adapter.docker_image()
+        try:
+            return check_vendor_image(target_img, allow_any_repo_tag=True) is None
+        except TypeError:
+            return check_vendor_image(target_img) is None
+
     def _default_get_state() -> dict:
         is_running = is_vendor_analytics_running(slug)
         is_busy = get_export_lock(slug).locked()
+        img_ready = _resolve_default_image_ready()
         report_exists = False
         try:
             rpath = adapter.analytics_report_path(config)
@@ -821,7 +854,9 @@ def _render_analytics_panel(
         return {
             "is_running": is_running,
             "is_busy": is_busy,
-            "can_run": not is_running and not is_busy,
+            "analytics_image_ready": img_ready,
+            "requirement_label": _resolve_default_requirement_label(),
+            "can_run": img_ready and not is_running and not is_busy,
             "report_exists": report_exists,
             "summary": load_analytics_summary(adapter, config),
             "status_message": None,
@@ -835,8 +870,16 @@ def _render_analytics_panel(
 
     label = str(field.get("label") or "Layer Noise & Sensitivity Analysis")
     help_text = str(field.get("help") or "")
+    default_req_label = _resolve_default_requirement_label()
 
     with ui_mod.element("div").classes("analytics-panel-box"):
+        with ui_mod.element("div").classes("analytics-missing-banner").props("role=status") as missing_banner:
+            missing_lbl = ui_mod.label(f"▲ Requires {default_req_label} —").classes(
+                "text-warning text-sm"
+            )
+            ui_mod.link("Install SDKs", install_url).classes("analytics-install-link text-sm")
+        missing_banner.set_visibility(False)
+
         with ui_mod.element("div").classes("analytics-panel-header"):
             with ui_mod.element("div").classes("analytics-panel-heading"):
                 ui_mod.label(label).classes("analytics-panel-title")
@@ -876,11 +919,31 @@ def _render_analytics_panel(
         st = get_state() or {}
         is_running = bool(st.get("is_running"))
         is_busy = bool(st.get("is_busy"))
-        can_run = bool(st.get("can_run", True)) and not is_running and not is_busy
+        if "analytics_image_ready" in st:
+            image_ready = bool(st.get("analytics_image_ready"))
+        elif "analytics_image_ready" in handlers:
+            image_ready = bool(handlers["analytics_image_ready"])
+        else:
+            image_ready = True
+        req_lbl = str(st.get("requirement_label") or default_req_label).strip() or default_req_label
+
+        can_run = image_ready and bool(st.get("can_run", True)) and not is_running and not is_busy
         report_exists = bool(st.get("report_exists"))
         summary = st.get("summary") if isinstance(st.get("summary"), dict) else None
         status_msg = str(st.get("status_message") or "").strip()
         status_tone = str(st.get("status_tone") or "neutral").strip()
+
+        missing_lbl.set_text(f"▲ Requires {req_lbl} —")
+        missing_banner.set_visibility(not image_ready)
+
+        inputs_enabled = image_ready and not is_running
+        for ctrl in analytics_input_controls:
+            if hasattr(ctrl, "set_enabled") and callable(ctrl.set_enabled):
+                ctrl.set_enabled(inputs_enabled)
+            elif not inputs_enabled and hasattr(ctrl, "disable") and callable(ctrl.disable):
+                ctrl.disable()
+            elif inputs_enabled and hasattr(ctrl, "enable") and callable(ctrl.enable):
+                ctrl.enable()
 
         if is_running:
             run_btn.set_text("Analyzing…")

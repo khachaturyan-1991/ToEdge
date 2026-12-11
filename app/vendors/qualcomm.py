@@ -9,7 +9,12 @@ from app.core.normalization import (
     normalization_config_fields,
     validate_normalization_config,
 )
-from app.vendors.base import VendorAdapter
+from app.core.onnx_profiler import onnx_docker_image
+from app.vendors.base import (
+    VendorAdapter,
+    onnx_analytics_config_fields,
+    validate_positive_analytics_int,
+)
 
 
 class QualcommAdapter(VendorAdapter):
@@ -45,6 +50,7 @@ class QualcommAdapter(VendorAdapter):
             self.calibration_folder_field(
                 "Optional folder of .png, .jpg, or .jpeg calibration images (synthetic calibration data is generated automatically if no folder is uploaded)."
             ),
+            *onnx_analytics_config_fields(),
             *normalization_config_fields(
                 "calibration.normalization",
                 none_warning=(
@@ -55,6 +61,22 @@ class QualcommAdapter(VendorAdapter):
             *self.quantization_fields(advanced=True),
             *self.output_fields(advanced=True),
         ]
+
+    @property
+    def supports_analytics(self) -> bool:
+        return True
+
+    def analytics_docker_image(self) -> str:
+        return onnx_docker_image()
+
+    def analytics_docker_command(self, config_path: Path) -> list[str]:
+        return ["python", "/opt/onnx_profiler/app/sensitivity.py", "--config", str(config_path)]
+
+    def analytics_report_path(self, config: dict) -> Path:
+        return self._resolve_analytics_output_file(config, "analytics_report.html")
+
+    def analytics_summary_path(self, config: dict) -> Path:
+        return self._resolve_analytics_output_file(config, "analytics_summary.json")
 
     def docker_image(self) -> str:
         return os.environ.get("QAIRT_IMAGE") or "qairt-local:2.45"
@@ -107,6 +129,15 @@ class QualcommAdapter(VendorAdapter):
                         "Qualcomm input normalization requires a 4D batch-1 RGB input shape "
                         "([1, 3, H, W] or [1, H, W, 3]). Set Input Normalization to 'None' for other shapes."
                     )
+        analytics_cfg = (config or {}).get("analytics")
+        if analytics_cfg is not None:
+            if not isinstance(analytics_cfg, dict):
+                return "Qualcomm 'analytics' configuration must be a YAML mapping (dict)."
+            dc_err = validate_positive_analytics_int(
+                analytics_cfg.get("data_count"), "analytics.data_count", "Qualcomm"
+            )
+            if dc_err:
+                return dc_err
         return None
 
     def summarize_settings(self, config: dict) -> str:

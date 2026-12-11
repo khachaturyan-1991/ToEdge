@@ -305,17 +305,31 @@ class AnalyticsJob:
                 if isinstance(cfg_error, str) and cfg_error.strip():
                     raise ValueError(cfg_error)
 
-            # Resolve target Docker image and verify availability
-            if hasattr(adapter, "resolve_docker_image") and callable(adapter.resolve_docker_image):
-                resolved_img = adapter.resolve_docker_image(self.config)
-                target_image = resolved_img if isinstance(resolved_img, str) else adapter.docker_image()
+            # Resolve target analytics Docker image via adapter.analytics_docker_image() and verify availability
+            if hasattr(adapter, "analytics_docker_image") and callable(adapter.analytics_docker_image):
+                raw_analytics_img = adapter.analytics_docker_image()
+                analytics_image = (
+                    raw_analytics_img
+                    if isinstance(raw_analytics_img, str) and raw_analytics_img.strip()
+                    else adapter.docker_image()
+                )
             else:
-                selected_ver = str(self.config.get("docker_version") or "").strip()
-                if selected_ver and hasattr(adapter, "image_for_version") and callable(adapter.image_for_version):
-                    resolved_img = adapter.image_for_version(selected_ver)
-                    target_image = resolved_img if isinstance(resolved_img, str) else adapter.docker_image()
-                else:
-                    target_image = adapter.docker_image()
+                analytics_image = adapter.docker_image()
+
+            base_vendor_image = (
+                adapter.docker_image()
+                if hasattr(adapter, "docker_image") and callable(adapter.docker_image)
+                else analytics_image
+            )
+            if (
+                analytics_image == base_vendor_image
+                and hasattr(adapter, "resolve_docker_image")
+                and callable(adapter.resolve_docker_image)
+            ):
+                resolved_img = adapter.resolve_docker_image(self.config)
+                target_image = resolved_img if isinstance(resolved_img, str) else analytics_image
+            else:
+                target_image = analytics_image
 
             effective_checker = image_checker
             if effective_checker is None and (
@@ -326,6 +340,12 @@ class AnalyticsJob:
             if callable(effective_checker):
                 img_err = effective_checker(target_image)
                 if isinstance(img_err, str) and img_err.strip():
+                    req_lbl_fn = getattr(adapter, "analytics_image_requirement_label", None)
+                    req_lbl = req_lbl_fn() if callable(req_lbl_fn) else None
+                    if isinstance(req_lbl, str) and req_lbl.strip():
+                        raise RuntimeError(
+                            f"Analytics requires {req_lbl} — install it on /install first."
+                        )
                     raise RuntimeError(img_err)
 
             uses_local_cal = (
@@ -426,10 +446,20 @@ class AnalyticsJob:
                 "toedge.vendor_slug": slug,
                 "toedge.workspace": str(root.resolve()),
             }
+            raw_volumes = (
+                adapter.docker_volumes(job_dir)
+                if hasattr(adapter, "docker_volumes") and callable(adapter.docker_volumes)
+                else None
+            )
+            volumes = (
+                dict(raw_volumes)
+                if isinstance(raw_volumes, dict) and raw_volumes
+                else {str(root): {"bind": "/workspace/cmon", "mode": "rw"}}
+            )
             run_kwargs: dict[str, object] = dict(
                 command=command,
-                volumes=adapter.docker_volumes(job_dir),
-                environment={"PYTHONUNBUFFERED": "1"},
+                volumes=volumes,
+                environment={"PYTHONUNBUFFERED": "1", "CMON_ROOT": "/workspace/cmon"},
                 working_dir="/workspace/cmon",
                 name=container_name,
             )

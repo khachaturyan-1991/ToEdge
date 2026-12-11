@@ -546,7 +546,15 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                     return False
 
                 for slug, adapter_cls, expected_top_labels in (
-                    ('qualcomm', QualcommAdapter, {'Calibration Directory'}),
+                    (
+                        'qualcomm',
+                        QualcommAdapter,
+                        {
+                            'Calibration Directory',
+                            'Calibration Sample Count',
+                            'Quantization Sensitivity Analysis',
+                        },
+                    ),
                     ('qaihub', QaiHubAdapter, {'Target Device'}),
                     (
                         'hailo',
@@ -562,8 +570,26 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                             'Layer Noise & Sensitivity Analysis',
                         },
                     ),
-                    ('nxp', NxpAdapter, {'Target SoC', 'Calibration Directory'}),
-                    ('deepx', DeepxAdapter, {'Target NPU', 'Calibration Directory'}),
+                    (
+                        'nxp',
+                        NxpAdapter,
+                        {
+                            'Target SoC',
+                            'Calibration Directory',
+                            'Calibration Sample Count',
+                            'Quantization Sensitivity Analysis',
+                        },
+                    ),
+                    (
+                        'deepx',
+                        DeepxAdapter,
+                        {
+                            'Target NPU',
+                            'Calibration Directory',
+                            'Calibration Sample Count',
+                            'Quantization Sensitivity Analysis',
+                        },
+                    ),
                 ):
                     with tempfile.TemporaryDirectory() as adv_tmp:
                         acmon = Path(adv_tmp)

@@ -1,4 +1,4 @@
-"""Unit tests for the Hailo Analytics workflow (no Hailo SDK or Docker daemon required)."""
+"""Unit tests for Hailo and AIMET-ONNX quantization sensitivity analytics (no SDKs or Docker required)."""
 
 from __future__ import annotations
 
@@ -26,11 +26,16 @@ from app.core.analytics import (
 from app.core.config import load_config, save_config
 from app.core.converter import get_export_lock
 from app.core.history_db import init_db, list_conversions
+from app.core.onnx_profiler import onnx_docker_image
 from app.ui import pages
+from app.vendors.deepx import DeepxAdapter
 from app.vendors.hailo import HailoAdapter
 from app.vendors.nxp import NxpAdapter
+from app.vendors.qaihub import QaiHubAdapter
+from app.vendors.qualcomm import QualcommAdapter
 from vendor_containers.hailo.cmon.app import converter as hailo_converter_mod
 from vendor_containers.hailo.cmon.app import main as hailo_main_mod
+from vendor_containers.onnx.cmon.app import sensitivity as onnx_sensitivity_mod
 
 
 def _write_rgb_onnx(path: Path, shape: list[int] | None = None) -> None:
@@ -46,13 +51,13 @@ def _write_rgb_onnx(path: Path, shape: list[int] | None = None) -> None:
 class HailoAnalyticsAdapterTests(unittest.TestCase):
     def test_section_order_and_vendor_adapter_defaults(self):
         hailo = HailoAdapter()
-        nxp = NxpAdapter()
+        qaihub = QaiHubAdapter()
 
         # Non-analytics vendor defaults
-        self.assertFalse(nxp.supports_analytics)
-        self.assertIsNone(nxp.analytics_docker_command(Path("/workspace/cmon/config.yaml")))
-        self.assertIsNone(nxp.analytics_report_path({}))
-        self.assertIsNone(nxp.analytics_summary_path({}))
+        self.assertFalse(qaihub.supports_analytics)
+        self.assertIsNone(qaihub.analytics_docker_command(Path("/workspace/cmon/config.yaml")))
+        self.assertIsNone(qaihub.analytics_report_path({}))
+        self.assertIsNone(qaihub.analytics_summary_path({}))
 
         # Hailo basic (top-level) sections appear in exact order: Hardware -> Calibration -> Analytics (above Advanced)
         basic_fields = [f for f in hailo.config_fields if not f.get("advanced", False)]
@@ -490,10 +495,10 @@ class AnalyticsJobAndRouteTests(unittest.IsolatedAsyncioTestCase):
 
             h_info = dict(pages.VENDORS["hailo"], adapter=adapter, enabled=True)
             with patch.dict(pages.VENDORS, hailo=h_info):
-                # 1. Unsupported vendor (nxp) and unknown vendor -> 404
-                with self.assertRaises(HTTPException) as ctx_nxp:
-                    pages.get_vendor_analytics_report("nxp")
-                self.assertEqual(ctx_nxp.exception.status_code, 404)
+                # 1. Unsupported vendor (qaihub) and unknown vendor -> 404
+                with self.assertRaises(HTTPException) as ctx_qaihub:
+                    pages.get_vendor_analytics_report("qaihub")
+                self.assertEqual(ctx_qaihub.exception.status_code, 404)
 
                 with self.assertRaises(HTTPException) as ctx_unknown:
                     pages.get_vendor_analytics_report("nonexistent")
@@ -576,25 +581,435 @@ class AnalyticsJobAndRouteTests(unittest.IsolatedAsyncioTestCase):
                     patch.object(pages, "check_vendor_image", return_value=None),
                     patch.object(pages.ui, "timer"),
                 ):
-                    with Client(page("/_test_hailo_analytics"), request=None) as temp_client:
+                    temp_client = Client(page("/_test_hailo_analytics"), request=None)
+                    try:
+                        with temp_client:
+                            with ui.column():
+                                pages.vendor_config_page("hailo")
+                            run_btn = next(
+                                e for e in temp_client.elements.values()
+                                if isinstance(e, ui.button) and e.text == "Run Analysis"
+                            )
+                            open_btn = next(
+                                e for e in temp_client.elements.values()
+                                if isinstance(e, ui.button) and e.text == "Open Report"
+                            )
+                            self.assertTrue(run_btn.enabled)
+                            self.assertTrue(open_btn.enabled)
+                            self.assertEqual(open_btn._props.get("href"), "/api/vendor/hailo/analytics-report")
+                            self.assertEqual(open_btn._props.get("target"), "_blank")
+                            pill_texts = [e.text for e in temp_client.elements.values() if isinstance(e, ui.label)]
+                            self.assertTrue(any("conv23: 6.8 dB" in t for t in pill_texts))
+                        await asyncio.sleep(0.02)
+                    finally:
+                        temp_client.delete()
+
+
+class OnnxQuantSensitivityTests(unittest.IsolatedAsyncioTestCase):
+    def test_onnx_analytics_adapters_sections_validation_and_vendor_isolation(self):
+        expected_onnx_img = onnx_docker_image()
+
+        # Hailo keeps its own native SDK image; QaiHub keeps supports_analytics=False
+        hailo = HailoAdapter()
+        self.assertTrue(hailo.supports_analytics)
+        self.assertEqual(hailo.analytics_docker_image(), hailo.docker_image())
+        self.assertIsNone(hailo.analytics_image_requirement_label())
+
+        qaihub = QaiHubAdapter()
+        self.assertFalse(qaihub.supports_analytics)
+        self.assertIsNone(qaihub.analytics_image_requirement_label())
+
+        vendor_cases = (
+            ("qualcomm", QualcommAdapter, ["Calibration", "Analytics"], {}),
+            ("nxp", NxpAdapter, ["Target", "Calibration", "Analytics"], {"target": {"soc": "imx95"}}),
+            ("deepx", DeepxAdapter, ["Target", "Calibration", "Analytics"], {"target": {"npu": "DX-M1"}}),
+        )
+        for slug, adapter_cls, expected_basic_sections, base_cfg in vendor_cases:
+            with self.subTest(vendor=slug), tempfile.TemporaryDirectory() as tmp:
+                cmon_root = Path(tmp)
+
+                class LocalAdapter(adapter_cls):
+                    @property
+                    def active_config_path(self) -> Path:
+                        return cmon_root / "config.yaml"
+
+                adapter = LocalAdapter()
+                self.assertTrue(adapter.supports_analytics)
+                self.assertEqual(adapter.analytics_docker_image(), expected_onnx_img)
+                self.assertEqual(
+                    adapter.analytics_image_requirement_label(),
+                    f"ONNX Utilities ({expected_onnx_img})",
+                )
+                cfg_arg = Path("/workspace/cmon/output/.jobs/analytics_abc/config.yaml")
+                self.assertEqual(
+                    adapter.analytics_docker_command(cfg_arg),
+                    [
+                        "python",
+                        "/opt/onnx_profiler/app/sensitivity.py",
+                        "--config",
+                        "/workspace/cmon/output/.jobs/analytics_abc/config.yaml",
+                    ],
+                )
+                self.assertEqual(
+                    adapter.analytics_report_path({}),
+                    cmon_root / "output" / "analytics_report.html",
+                )
+                self.assertEqual(
+                    adapter.analytics_summary_path({}),
+                    cmon_root / "output" / "analytics_summary.json",
+                )
+
+                # Analytics section sits directly above Advanced
+                basic_fields = [f for f in adapter.config_fields if not f.get("advanced", False)]
+                adv_fields = [f for f in adapter.config_fields if f.get("advanced", False)]
+                self.assertTrue(adv_fields)
+                basic_sections: list[str] = []
+                for field in basic_fields:
+                    sec = field["section"]
+                    if not basic_sections or basic_sections[-1] != sec:
+                        basic_sections.append(sec)
+                self.assertEqual(basic_sections, expected_basic_sections)
+
+                analytics_fields = [f for f in basic_fields if f["section"] == "Analytics"]
+                self.assertEqual(
+                    [f["key"] for f in analytics_fields],
+                    ["analytics.data_count", "analytics.action"],
+                )
+                self.assertEqual(analytics_fields[0]["default"], 8)
+                self.assertEqual(analytics_fields[1]["type"], "analytics_panel")
+
+                tpl = load_config(str(adapter.config_template_path))
+                self.assertEqual(tpl["analytics"], {"data_count": 8})
+
+                # analytics.data_count validation (> 0 int)
+                self.assertIsNone(adapter.config_error({**base_cfg, "analytics": {"data_count": 8}}))
+                self.assertIsNone(adapter.config_error({**base_cfg, "analytics": {"data_count": "16"}}))
+                for invalid_analytics in (
+                    "bad",
+                    {"data_count": 0},
+                    {"data_count": -2},
+                    {"data_count": True},
+                    {"data_count": 1.5},
+                    {"data_count": "nan"},
+                ):
+                    err = adapter.config_error({**base_cfg, "analytics": invalid_analytics})
+                    self.assertIsNotNone(err)
+                    self.assertIn("analytics", err)
+
+    def test_analytics_job_launches_onnx_image_and_fails_cleanly_when_image_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cmon_dir = root / "qualcomm_cmon"
+            cmon_dir.mkdir(parents=True, exist_ok=True)
+            db_path = root / "history.db"
+            init_db(db_path)
+
+            class LocalQualcomm(QualcommAdapter):
+                @property
+                def active_config_path(self) -> Path:
+                    return cmon_dir / "config.yaml"
+
+            adapter = LocalQualcomm()
+            _write_rgb_onnx(cmon_dir / "models" / "qnet.onnx", [1, 3, 16, 16])
+            cal_dir = cmon_dir / "calibration"
+            cal_dir.mkdir(parents=True, exist_ok=True)
+            for idx in range(3):
+                np.save(
+                    cal_dir / f"{idx:05d}.npy",
+                    np.full((1, 3, 16, 16), 0.25 * (idx + 1), dtype=np.float32),
+                )
+
+            cfg = {
+                "docker_version": "2.45",
+                "model": {"path": "models/qnet.onnx"},
+                "calibration": {"directory": "calibration/"},
+                "analytics": {"data_count": 3},
+                "output": {"directory": "output/", "name": "qnet"},
+            }
+
+            # 1. Missing onnx-local:1.0 fails cleanly before launching DockerRunner
+            missing_factory = Mock()
+            missing_job = AnalyticsJob("qualcomm", cfg)
+            missing_job.start(
+                adapter,
+                runner_factory=missing_factory,
+                image_checker=lambda img: f"Image {img} missing",
+            )
+            self.assertEqual(missing_job.status, "failed")
+            self.assertIn("ONNX Utilities", missing_job.error)
+            self.assertIn("/install", missing_job.error)
+            missing_factory.assert_not_called()
+
+            # 2. Installed onnx-local:1.0 launches onnx_docker_image() (not qairt-local:2.45)
+            checked_images: list[str] = []
+            runner = Mock()
+
+            def _fake_run_container(image, **kwargs):
+                self.assertEqual(image, onnx_docker_image())
+                self.assertEqual(
+                    kwargs["volumes"],
+                    {str(cmon_dir): {"bind": "/workspace/cmon", "mode": "rw"}},
+                )
+                cmd = kwargs["command"]
+                self.assertEqual(cmd[:2], ["python", "/opt/onnx_profiler/app/sensitivity.py"])
+                container_cfg_rel = Path(cmd[cmd.index("--config") + 1]).relative_to("/workspace/cmon")
+                snap_cfg = load_config(str(cmon_dir / container_cfg_rel))
+                run_out = cmon_dir / snap_cfg["output"]["directory"]
+                run_out.mkdir(parents=True, exist_ok=True)
+                (run_out / "analytics_report.html").write_text("<html>AIMET Report</html>", encoding="utf-8")
+                (run_out / "analytics_summary.json").write_text(
+                    json.dumps(
+                        {
+                            "model_name": "qnet",
+                            "generated_at": "2026-12-11T11:00:00+00:00",
+                            "data_count": 3,
+                            "report_file": "analytics_report.html",
+                            "low_snr_threshold_db": 10.0,
+                            "low_snr_layers": [],
+                            "total_layers": 6,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                return "onnx-sens-cid"
+
+            runner.run_container.side_effect = _fake_run_container
+            runner.stream_logs.return_value = [b"Running AIMET-ONNX QuantAnalyzer...\n"]
+            runner.wait.return_value = 0
+
+            with patch.dict(os.environ, {"TOEDGE_HISTORY_DB": str(db_path)}):
+                ok_job = run_vendor_analytics(
+                    adapter,
+                    cfg,
+                    runner_factory=lambda: runner,
+                    image_checker=lambda img: checked_images.append(img) and None,
+                )
+                self.assertEqual(ok_job.status, "completed", msg=ok_job.error)
+                self.assertEqual(checked_images, [onnx_docker_image()])
+                self.assertTrue((cmon_dir / "output" / "analytics_report.html").is_file())
+                self.assertEqual(list_conversions(db_path=db_path), [])
+
+    async def test_analytics_panel_ui_disabled_with_install_link_when_onnx_image_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon_dir = Path(tmp)
+
+            class UiQualcomm(QualcommAdapter):
+                @property
+                def active_config_path(self) -> Path:
+                    return cmon_dir / "config.yaml"
+
+            adapter = UiQualcomm()
+            _write_rgb_onnx(cmon_dir / "models" / "m.onnx", [1, 3, 16, 16])
+            save_config(
+                {
+                    "model": {
+                        "path": "models/m.onnx",
+                        "inputs": [{"name": "images", "shape": [1, 3, 16, 16], "dtype": "float32"}],
+                    },
+                    "calibration": {"directory": "calibration/"},
+                    "analytics": {"data_count": 8},
+                    "output": {"directory": "output/", "name": "m"},
+                },
+                str(adapter.active_config_path),
+            )
+
+            def _selective_image_check(img: str, allow_any_repo_tag: bool = False):
+                # Qualcomm conversion image is ready, but onnx-local:1.0 is NOT installed
+                if "onnx-local" in str(img):
+                    return "not installed"
+                return None
+
+            q_info = dict(pages.VENDORS["qualcomm"], adapter=adapter, enabled=True)
+            with (
+                patch.dict(pages.VENDORS, qualcomm=q_info),
+                patch.object(core, "loop", asyncio.get_running_loop()),
+                patch.object(pages, "check_vendor_image", side_effect=_selective_image_check),
+                patch.object(pages.ui, "timer"),
+            ):
+                temp_client = Client(page("/_test_qualcomm_missing_onnx"), request=None)
+                try:
+                    with temp_client:
                         with ui.column():
-                            pages.vendor_config_page("hailo")
+                            pages.vendor_config_page("qualcomm")
+
                         run_btn = next(
                             e for e in temp_client.elements.values()
                             if isinstance(e, ui.button) and e.text == "Run Analysis"
                         )
-                        open_btn = next(
+                        self.assertFalse(run_btn.enabled)
+
+                        sample_inputs = [
                             e for e in temp_client.elements.values()
-                            if isinstance(e, ui.button) and e.text == "Open Report"
+                            if isinstance(e, ui.number) and int(e.value or 0) == 8
+                        ]
+                        self.assertTrue(sample_inputs)
+                        self.assertFalse(sample_inputs[0].enabled)
+
+                        banners = [
+                            e for e in temp_client.elements.values()
+                            if "analytics-missing-banner" in getattr(e, "_classes", [])
+                        ]
+                        self.assertEqual(len(banners), 1)
+                        self.assertTrue(banners[0].visible)
+
+                        labels = [e.text for e in banners[0].descendants() if isinstance(e, ui.label)]
+                        self.assertTrue(
+                            any("Requires ONNX Utilities (onnx-local:1.0)" in t for t in labels),
+                            f"Missing expected ONNX Utilities requirement banner in {labels}",
                         )
-                        self.assertTrue(run_btn.enabled)
-                        self.assertTrue(open_btn.enabled)
-                        self.assertEqual(open_btn._props.get("href"), "/api/vendor/hailo/analytics-report")
-                        self.assertEqual(open_btn._props.get("target"), "_blank")
-                        pill_texts = [e.text for e in temp_client.elements.values() if isinstance(e, ui.label)]
-                        self.assertTrue(any("conv23: 6.8 dB" in t for t in pill_texts))
+
+                        banner_links = [
+                            e for e in banners[0].descendants()
+                            if isinstance(e, ui.link)
+                            and (
+                                e._props.get("href") == "/install"
+                                or getattr(e, "target", None) == "/install"
+                            )
+                        ]
+                        self.assertEqual(len(banner_links), 1)
+                        self.assertEqual(banner_links[0].text, "Install SDKs")
                     await asyncio.sleep(0.02)
+                finally:
                     temp_client.delete()
+
+    def test_onnx_sensitivity_worker_sqnr_callbacks_report_and_atomic_summary(self):
+        # 1. Direct SQNR math verification
+        ref_out = [[np.array([1.0, 1.0], dtype=np.float32)]]
+        exact_sqnr = onnx_sensitivity_mod.compute_sqnr_db(ref_out, ref_out)
+        self.assertEqual(exact_sqnr, 100.0)
+
+        # Signal power = 1^2 + 1^2 = 2.0; Noise power = (-0.1)^2 + (0.1)^2 = 0.02 -> 10*log10(100) = 20.0 dB
+        noisy_out = [[np.array([0.9, 1.1], dtype=np.float32)]]
+        self.assertAlmostEqual(
+            onnx_sensitivity_mod.compute_sqnr_db(ref_out, noisy_out),
+            20.0,
+            places=5,
+        )
+
+        # 2. End-to-end sensitivity.py run with dynamic-batch ONNX, NHWC .npy adaptation, and mocked QuantAnalyzer
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon_root = Path(tmp)
+            model_path = cmon_root / "models" / "dyn_net.onnx"
+            model_path.parent.mkdir(parents=True, exist_ok=True)
+            inp = helper.make_tensor_value_info("images", TensorProto.FLOAT, ["batch", 3, 8, 8])
+            out = helper.make_tensor_value_info("logits", TensorProto.FLOAT, ["batch", 3, 8, 8])
+            node = helper.make_node("Identity", ["images"], ["logits"], name="Conv_0")
+            onnx.save(helper.make_model(helper.make_graph([node], "dyn_net", [inp], [out])), str(model_path))
+            orig_model_bytes = model_path.read_bytes()
+
+            # Write 5 per-sample NHWC (1, 8, 8, 3) calibration .npy files (like NXP) while data_count=3
+            cal_dir = cmon_root / "calibration"
+            cal_dir.mkdir(parents=True, exist_ok=True)
+            for idx in range(5):
+                np.save(
+                    cal_dir / f"{idx:05d}.npy",
+                    np.ones((1, 8, 8, 3), dtype=np.float32) * 0.5,
+                )
+
+            cfg_file = cmon_root / "config.yaml"
+            save_config(
+                {
+                    "project": {"workdir": str(cmon_root)},
+                    "model": {"path": "models/dyn_net.onnx"},
+                    "calibration": {"directory": "calibration/"},
+                    "quantization": {"weights_bitwidth": 8, "act_bitwidth": 8},
+                    "analytics": {"data_count": 3},
+                    "output": {"directory": "output", "name": "dyn_net"},
+                },
+                str(cfg_file),
+            )
+
+            evaluated_scores: list[float] = []
+            forward_runs: list[tuple[int, ...]] = []
+
+            class FakeSession:
+                def __init__(self, scale: float):
+                    self.scale = scale
+
+                def run(self, _out_names, feed_dict):
+                    arr = feed_dict["images"]
+                    forward_runs.append(arr.shape)
+                    return [arr * self.scale]
+
+            fake_analyzer = MagicMock()
+            fake_sim = object()
+            fake_analyzer.create_quantsim_and_encodings.return_value = fake_sim
+            fake_analyzer.check_model_sensitivity_to_quantization.return_value = (100.0, 14.2, 12.8)
+            fake_analyzer.perform_per_layer_analysis_by_enabling_quantizers.return_value = {
+                "Conv_ok": 22.4,
+                "Conv_sensitive": 7.15,
+            }
+            fake_analyzer.perform_per_layer_analysis_by_disabling_quantizers.return_value = {
+                "Conv_ok": 12.9,
+                "Conv_sensitive": 21.8,
+            }
+            fake_analyzer.perform_per_layer_mse_loss.return_value = {
+                "Conv_ok": 1.2e-4,
+                "Conv_sensitive": 4.5e-2,
+            }
+
+            def _fake_export_hist(_sim, results_dir: str):
+                act_dir = Path(results_dir) / "activations_pdf"
+                act_dir.mkdir(parents=True, exist_ok=True)
+                (act_dir / "Conv_sensitive_output_q0.html").write_text(
+                    "<html><body>AIMET Histogram Plot</body></html>",
+                    encoding="utf-8",
+                )
+
+            fake_analyzer.export_per_layer_stats_histogram.side_effect = _fake_export_hist
+
+            def _fake_quant_analyzer_ctor(model, dummy_input, forward_pass_callback, eval_callback):
+                # Dummy input must be pinned to batch=1 NCHW (1, 3, 8, 8)
+                self.assertEqual(dummy_input["images"].shape, (1, 3, 8, 8))
+                fwd_fn = getattr(forward_pass_callback, "func", forward_pass_callback)
+                ev_fn = getattr(eval_callback, "func", eval_callback)
+                fwd_fn(FakeSession(1.0))
+                # 1st eval caches FP32 baseline (100 dB) when ort is None; 2nd eval with 10% error = 20 dB
+                evaluated_scores.append(ev_fn(FakeSession(1.0)))
+                evaluated_scores.append(ev_fn(FakeSession(0.9)))
+                return fake_analyzer
+
+            with (
+                patch.object(onnx_sensitivity_mod, "ort", None),
+                patch.object(onnx_sensitivity_mod, "QuantAnalyzer", side_effect=_fake_quant_analyzer_ctor),
+            ):
+                report_path = onnx_sensitivity_mod.run_onnx_sensitivity(cfg_file)
+
+            # Source ONNX file on disk was not mutated
+            self.assertEqual(model_path.read_bytes(), orig_model_bytes)
+
+            # Callbacks executed on 3 adapted NCHW samples and produced exact 20.0 dB SQNR
+            self.assertTrue(all(shape == (1, 3, 8, 8) for shape in forward_runs))
+            self.assertEqual(evaluated_scores[0], 100.0)
+            self.assertAlmostEqual(evaluated_scores[1], 20.0, places=4)
+
+            fake_analyzer.enable_per_layer_mse_loss.assert_called_once()
+            self.assertEqual(
+                fake_analyzer.enable_per_layer_mse_loss.call_args.kwargs["num_batches"],
+                3,
+            )
+            fake_analyzer.export_per_layer_stats_histogram.assert_called_once()
+
+            # Verify self-contained HTML report and atomic analytics_summary.json
+            self.assertEqual(report_path, cmon_root / "output" / "analytics_report.html")
+            html_text = report_path.read_text(encoding="utf-8")
+            self.assertIn("Conv_sensitive", html_text)
+            self.assertIn("7.15 dB", html_text)
+            self.assertIn("4.500000e-02", html_text)
+            self.assertIn("AIMET Histogram Plot", html_text)
+
+            summary_path = cmon_root / "output" / "analytics_summary.json"
+            self.assertTrue(summary_path.is_file())
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            self.assertEqual(summary["model_name"], "dyn_net")
+            self.assertEqual(summary["data_count"], 3)
+            self.assertEqual(summary["report_file"], "analytics_report.html")
+            self.assertEqual(summary["low_snr_threshold_db"], 10.0)
+            self.assertEqual(summary["total_layers"], 2)
+            self.assertEqual(
+                summary["low_snr_layers"],
+                [{"name": "Conv_sensitive", "snr_db": 7.15}],
+            )
 
 
 if __name__ == "__main__":

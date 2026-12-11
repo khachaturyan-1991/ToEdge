@@ -13,6 +13,9 @@ calibration:
     mean: [0.0, 0.0, 0.0]
     std: [255.0, 255.0, 255.0]
 
+analytics:
+  data_count: 8
+
 output:
   directory: output/
   name: model

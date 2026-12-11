@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from copy import deepcopy
+import math
 from pathlib import Path
+import re
 from typing import Literal
 
 from app.core.calibration_pipeline import (
@@ -18,9 +20,66 @@ from app.core.calibration_pipeline import (
 from app.core.config import get_nested, load_config, set_nested
 from app.core.docker_runner import format_image_reference, parse_image_repo_and_version
 from app.core.model_inputs import config_with_inputs, extract_shape_hw_and_layout, inspect_inputs
+from app.core.onnx_profiler import onnx_docker_image
 from app.core.workspace_paths import resolve_cmon_path, validate_output_name
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def onnx_analytics_config_fields(default_data_count: int = 8) -> list[dict]:
+    """Return the shared ONNX quantization sensitivity `Analytics` section field descriptors."""
+    return [
+        {
+            "key": "analytics.data_count",
+            "label": "Calibration Sample Count",
+            "type": "number",
+            "default": default_data_count,
+            "required": False,
+            "advanced": False,
+            "help": (
+                "Number of calibration samples used for AIMET-ONNX quantization sensitivity analysis "
+                "(8–32 recommended; higher is slower on CPU)."
+            ),
+            "section": "Analytics",
+            "icon": "analytics",
+        },
+        {
+            "key": "analytics.action",
+            "type": "analytics_panel",
+            "section": "Analytics",
+            "icon": "analytics",
+            "label": "Quantization Sensitivity Analysis",
+            "optional": True,
+            "required": False,
+            "advanced": False,
+            "help": (
+                "Runs AIMET-ONNX QuantAnalyzer to measure per-layer SQNR (dB), MSE loss, and "
+                "activation/weight histograms without running a full vendor compile."
+            ),
+        },
+    ]
+
+
+def validate_positive_analytics_int(value: object, field_key: str, vendor_label: str) -> str | None:
+    """Validate that `value` (when provided) is an integer >= 1."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return f"{vendor_label} '{field_key}' must be an integer >= 1, got {value!r}."
+    if isinstance(value, int):
+        if value < 1:
+            return f"{vendor_label} '{field_key}' must be an integer >= 1, got {value}."
+        return None
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer() or int(value) < 1:
+            return f"{vendor_label} '{field_key}' must be an integer >= 1, got {value!r}."
+        return None
+    if isinstance(value, str):
+        s = value.strip()
+        if not s or not re.fullmatch(r"[+-]?\d+", s) or int(s) < 1:
+            return f"{vendor_label} '{field_key}' must be an integer >= 1, got {value!r}."
+        return None
+    return f"{vendor_label} '{field_key}' must be an integer >= 1, got {value!r}."
 
 
 class VendorAdapter(ABC):
@@ -575,6 +634,41 @@ class VendorAdapter(ABC):
     def supports_analytics(self) -> bool:
         """Return True if this vendor supports pre-compile layer noise / sensitivity analytics."""
         return False
+
+    def analytics_docker_image(self) -> str:
+        """Return the Docker image used to execute analytics (defaults to the vendor's conversion image)."""
+        return self.docker_image()
+
+    def analytics_image_requirement_label(self) -> str | None:
+        """
+        Return a display label for the required analytics container when different from the vendor's
+        primary SDK container (e.g. `'ONNX Utilities (onnx-local:1.0)'`), else None.
+        """
+        if not self.supports_analytics:
+            return None
+        analytics_img = self.analytics_docker_image()
+        onnx_img = onnx_docker_image()
+        analytics_repo, _ = parse_image_repo_and_version(analytics_img)
+        onnx_repo, _ = parse_image_repo_and_version(onnx_img)
+        if analytics_img == onnx_img or (analytics_repo and analytics_repo == onnx_repo):
+            return f"ONNX Utilities ({analytics_img})"
+        if analytics_img != self.docker_image():
+            return analytics_img
+        return None
+
+    @staticmethod
+    def onnx_analytics_config_fields(default_data_count: int = 8) -> list[dict]:
+        """Convenience static accessor for `onnx_analytics_config_fields()`."""
+        return onnx_analytics_config_fields(default_data_count=default_data_count)
+
+    def _resolve_analytics_output_file(self, config: dict | None, filename: str) -> Path:
+        """Resolve `<output.directory>/<filename>` safely within `self.cmon_dir`."""
+        out_cfg = (config or {}).get("output")
+        raw_dir = "output/"
+        if isinstance(out_cfg, dict) and str(out_cfg.get("directory") or "").strip():
+            raw_dir = str(out_cfg["directory"]).strip()
+        out_dir = resolve_cmon_path(self.cmon_dir, raw_dir)
+        return resolve_cmon_path(self.cmon_dir, out_dir / filename)
 
     def analytics_docker_command(self, config_path: Path) -> list[str] | None:
         """Return the container command to run layer noise / sensitivity analytics, or None if unsupported."""

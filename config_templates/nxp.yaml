@@ -11,6 +11,9 @@ quantization:
   weights_bitwidth: 8
   act_bitwidth: 8
 
+analytics:
+  data_count: 8
+
 output:
   directory: output/
   name: model

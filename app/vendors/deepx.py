@@ -10,7 +10,12 @@ from app.core.normalization import (
     normalization_config_fields,
     validate_normalization_config,
 )
-from app.vendors.base import VendorAdapter
+from app.core.onnx_profiler import onnx_docker_image
+from app.vendors.base import (
+    VendorAdapter,
+    onnx_analytics_config_fields,
+    validate_positive_analytics_int,
+)
 
 DEEPX_TARGET_NPUS: list[str] = [
     "DX-M1",
@@ -66,6 +71,7 @@ class DeepxAdapter(VendorAdapter):
             self.calibration_folder_field(
                 "Optional folder of .png, .jpg, or .jpeg calibration images (synthetic calibration data is generated automatically if no folder is uploaded)."
             ),
+            *onnx_analytics_config_fields(),
             {
                 "key": "calibration.method",
                 "label": "Calibration Method",
@@ -120,7 +126,32 @@ class DeepxAdapter(VendorAdapter):
             norm_err = validate_normalization_config(cal.get("normalization"))
             if norm_err:
                 return norm_err
+        analytics_cfg = (config or {}).get("analytics")
+        if analytics_cfg is not None:
+            if not isinstance(analytics_cfg, dict):
+                return "DEEPX 'analytics' configuration must be a YAML mapping (dict)."
+            dc_err = validate_positive_analytics_int(
+                analytics_cfg.get("data_count"), "analytics.data_count", "DEEPX"
+            )
+            if dc_err:
+                return dc_err
         return None
+
+    @property
+    def supports_analytics(self) -> bool:
+        return True
+
+    def analytics_docker_image(self) -> str:
+        return onnx_docker_image()
+
+    def analytics_docker_command(self, config_path: Path) -> list[str]:
+        return ["python", "/opt/onnx_profiler/app/sensitivity.py", "--config", str(config_path)]
+
+    def analytics_report_path(self, config: dict) -> Path:
+        return self._resolve_analytics_output_file(config, "analytics_report.html")
+
+    def analytics_summary_path(self, config: dict) -> Path:
+        return self._resolve_analytics_output_file(config, "analytics_summary.json")
 
     def docker_image(self) -> str:
         return os.environ.get("DEEPX_IMAGE") or "deepx-local:1.0"

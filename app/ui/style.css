@@ -887,6 +887,28 @@ div, header, main, section, nav, label, input, button, textarea, a, span {
     border-color: var(--border-hover);
 }
 
+.analytics-missing-banner {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 12px;
+    margin-bottom: 12px;
+    border-radius: var(--radius-input);
+    border: 1px solid var(--status-warning);
+    background: var(--status-warning-bg);
+}
+
+.analytics-install-link {
+    color: var(--accent) !important;
+    font-weight: 600;
+    text-decoration: underline;
+}
+
+.analytics-install-link:hover {
+    color: var(--accent-hover) !important;
+}
+
 .analytics-panel-header {
     display: flex;
     align-items: flex-start;

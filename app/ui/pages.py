@@ -1490,21 +1490,68 @@ def vendor_config_page(slug: str):
                 else:
                     analytics_was_running = now_running
 
+        def _resolve_analytics_image() -> str:
+            img_fn = getattr(adapter, "analytics_docker_image", None)
+            if callable(img_fn):
+                img = img_fn()
+                if isinstance(img, str) and img.strip():
+                    return img.strip()
+            return adapter.docker_image()
+
+        def _analytics_requirement_label() -> str:
+            lbl_fn = getattr(adapter, "analytics_image_requirement_label", None)
+            if callable(lbl_fn):
+                lbl = lbl_fn()
+                if isinstance(lbl, str) and lbl.strip():
+                    return lbl.strip()
+            return _resolve_analytics_image()
+
+        def _is_analytics_image_ready() -> bool:
+            target_img = _resolve_analytics_image()
+            try:
+                return check_vendor_image(target_img, allow_any_repo_tag=True) is None
+            except TypeError:
+                return check_vendor_image(target_img) is None
+
         def get_analytics_preflight_error() -> str | None:
-            preflight_err = get_preflight_error()
-            if preflight_err:
-                return preflight_err
+            if not _is_analytics_image_ready():
+                return f"Requires {_analytics_requirement_label()} — install it on /install first."
+            current_path = str(config.get("model", {}).get("path", "") or "").strip()
+            if not current_path:
+                return "Upload an ONNX model before running analysis."
+            try:
+                model_file = local_model_path(adapter.cmon_dir, current_path)
+            except ValueError as exc:
+                return str(exc)
+            if not model_file.is_file():
+                return f"Configured ONNX model not found: {current_path}"
+            if model_error:
+                return model_error
+            missing = missing_required_labels()
+            if missing:
+                return f"Required fields needed: {', '.join(missing)}"
+            cfg_err = (
+                adapter.config_error(config)
+                if hasattr(adapter, "config_error") and callable(adapter.config_error)
+                else None
+            )
+            if cfg_err:
+                return cfg_err
+            if not _has_required_model_script():
+                return "Upload a model script (.alls) before running analysis."
             if getattr(adapter, "uses_local_calibration", True) and not _has_local_calibration_data(
                 adapter.cmon_dir, config
             ):
                 return (
-                    "Upload calibration images in the Calibration section before running layer noise analysis."
+                    "Upload calibration images in the Calibration section before running quantization sensitivity analysis."
                 )
             return None
 
         def _get_analytics_ui_state() -> dict:
             is_running = _is_analytics_active()
             is_busy = _is_export_active() or get_export_lock(slug).locked()
+            img_ready = _is_analytics_image_ready()
+            req_lbl = _analytics_requirement_label()
             report_exists = False
             try:
                 rpath = adapter.analytics_report_path(config)
@@ -1520,7 +1567,9 @@ def vendor_config_page(slug: str):
             return {
                 "is_running": is_running,
                 "is_busy": is_busy,
-                "can_run": not is_running and not is_busy,
+                "analytics_image_ready": img_ready,
+                "requirement_label": req_lbl,
+                "can_run": img_ready and not is_running and not is_busy,
                 "report_exists": report_exists,
                 "summary": load_analytics_summary(adapter, config),
                 "status_message": analytics_status_message,
@@ -1708,17 +1757,19 @@ def vendor_config_page(slug: str):
                 label_ref.classes(replace="save-indicator missing")
             update_export_state()
 
-        analytics_handlers = (
-            {
+        analytics_handlers = None
+        if getattr(adapter, "supports_analytics", False):
+            initial_analytics_img_ready = _is_analytics_image_ready()
+            analytics_handlers = {
                 "report_url": f"/api/vendor/{slug}/analytics-report",
+                "install_url": "/install",
+                "analytics_image_ready": initial_analytics_img_ready,
+                "requirement_label": _analytics_requirement_label(),
                 "on_run": run_analytics_action,
                 "on_cancel": cancel_analytics_action,
                 "get_state": _get_analytics_ui_state,
                 "autoscroll_fn": _autoscroll_log_textarea,
             }
-            if getattr(adapter, "supports_analytics", False)
-            else None
-        )
 
         select_updaters.update(
             render_config_form(
