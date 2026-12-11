@@ -38,8 +38,9 @@ Open **[http://127.0.0.1:8080](http://127.0.0.1:8080)** in your browser:
 1. Click **Install SDKs** (or any vendor marked `▲ Not installed`) to build only the backends you need.
 2. Select a vendor, upload an `.onnx` model (single 4D RGB input; dynamic batch axis `0` is automatically pinned to `1`), and pick your target device.
 3. *(Optional)* Upload a calibration image folder (`.png`/`.jpg`) for accurate quantization—or skip it to run a quick convertibility test with synthetic calibration data.
-4. *(Optional)* Expand **Advanced** for quantization bitwidths, Hailo `.alls` scripts, optimization/compiler levels, or custom output names.
-5. Click **Export**, then download your compiled artifacts from **History** (`/history`).
+4. *(Optional)* Use the **Analytics** section (**Run Analysis** → **Open Report**) to inspect per-layer quantization sensitivity (SQNR in dB, MSE loss, and histograms) before compiling.
+5. *(Optional)* Expand **Advanced** for quantization bitwidths, Hailo `.alls` scripts, optimization/compiler levels, or custom output names.
+6. Click **Export**, then download your compiled artifacts from **History** (`/history`).
 
 Stop the app or inspect logs anytime:
 
@@ -67,6 +68,16 @@ docker compose logs --tail 100 ui
 | **Hailo DFC** (`hailo`) | `hw_arch` (`hailo10h`/`15h`/`15l` or `hailo8*`), `.alls`, opt (`0–4`), comp (`0–5`), compiler (`0–max`) | `<name>.hef`, `.parsed.har`, `.optimized.har` | Includes DFC HAR performance profiling. |
 | **NXP eIQ / LiteRT** (`nxp`) | `W8/A8` (INT8) or `W16/A16` (FP16) | `<name>.tflite` | Generic TFLite via `onnx2tf` (does not run board-specific Neutron/Vela compilation). |
 | **DEEPX DX-COM** (`deepx`) | `target.npu` (`DX-M1`), calibration `ema` / `minmax` (`INT8`) | `<name>.dxnn` + `dx_config.json` | Local `dxcom` compilation. |
+
+## Quantization Sensitivity Analytics
+
+Before running a full target compile, ToEdge can profile layer-by-layer quantization sensitivity using your uploaded calibration dataset:
+
+- **Qualcomm (`qualcomm`), NXP (`nxp`), and DEEPX (`deepx`):** Run label-free **AIMET-ONNX `QuantAnalyzer`** inside the **ONNX Utilities (`onnx-local:1.0`)** container (installable from `/install`). Computes per-layer SQNR (dB) against FP32 baseline outputs, per-layer MSE loss, and weight/activation histograms.
+- **Hailo (`hailo`):** Uses Hailo's native `hailo-local` `analyze-noise` and Hailo Profiler HTML report workflow.
+- **Qualcomm AI Hub (`qaihub`):** Cloud-based without local calibration folders; local sensitivity analysis is not applicable.
+
+Both workflows flag sensitive layers (`< 10 dB`) directly in the UI, generate a standalone HTML report (**Open Report**), and never pollute conversion **History**.
 
 ## Try with a Sample Model
 
