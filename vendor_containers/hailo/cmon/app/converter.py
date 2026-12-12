@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+import hashlib
 import inspect
 import json
 import math
@@ -880,6 +881,19 @@ def extract_hailo_layer_snr(
     )
 
 
+def _sha256_file_if_exists(path: Path | None) -> str | None:
+    if path is None or not path.is_file():
+        return None
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 class Converter:
     def __init__(self, config: str | Path | dict):
         self._configure_sdk_path()
@@ -1501,6 +1515,8 @@ class Converter:
                 ).strip()
                 or "model"
             )
+            effective_script_path = output_dir / "effective_model_script.alls"
+            hw_arch = str((self.cfg.get("hardware") or {}).get("hw_arch") or "").strip() or None
             summary_payload: dict[str, object] = {
                 "model_name": model_name,
                 "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -1513,6 +1529,10 @@ class Converter:
                 "total_layers": total_layers,
                 "output_layers": snr_details["output_layers"],
                 "coverage_status": snr_details["coverage_status"],
+                "model_sha256": _sha256_file_if_exists(onnx_file),
+                "calibration_sha256": _sha256_file_if_exists(calib_path),
+                "effective_script_sha256": _sha256_file_if_exists(effective_script_path),
+                "hw_arch": hw_arch,
             }
             if note is not None:
                 summary_payload["note"] = note

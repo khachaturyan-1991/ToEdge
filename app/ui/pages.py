@@ -18,8 +18,10 @@ from app.core.analytics import (
     AnalyticsJob,
     _has_local_calibration_data,
     cancel_active_analytics,
+    evaluate_analytics_freshness,
     get_active_analytics_job,
     is_vendor_analytics_running,
+    load_analytics_state,
     load_analytics_summary,
 )
 from app.core.calibration_pipeline import (
@@ -1582,7 +1584,10 @@ def vendor_config_page(slug: str):
                 )
             except Exception:
                 report_exists = False
-            summary = load_analytics_summary(adapter, config)
+            analytics_state = load_analytics_state(adapter, config)
+            summary = analytics_state["summary"]
+            is_stale = bool(analytics_state["is_stale"])
+            stale_reasons = list(analytics_state["stale_reasons"])
             suggestion = (
                 adapter.suggest_analytics_overrides(summary, config)
                 if hasattr(adapter, "suggest_analytics_overrides") and callable(adapter.suggest_analytics_overrides)
@@ -1596,6 +1601,8 @@ def vendor_config_page(slug: str):
                 "can_run": img_ready and not is_running and not is_busy,
                 "report_exists": report_exists,
                 "summary": summary,
+                "is_stale": is_stale,
+                "stale_reasons": stale_reasons,
                 "suggestion": suggestion,
                 "status_message": analytics_status_message,
                 "status_tone": analytics_status_tone,
@@ -1605,6 +1612,16 @@ def vendor_config_page(slug: str):
         def apply_analytics_suggestion(target_key: str, lines: list[str]) -> None:
             if not target_key or not lines:
                 return
+            current_summary = load_analytics_summary(adapter, config)
+            freshness = evaluate_analytics_freshness(adapter, config, current_summary)
+            if freshness["is_stale"]:
+                reason_txt = "; ".join(freshness["stale_reasons"]) or "inputs changed"
+                _safe_notify(
+                    f"Cannot apply overrides from a stale report ({reason_txt}). Re-run Analysis first.",
+                    notify_type="warning",
+                )
+                _refresh_analytics_ui()
+                return
             _autosave(target_key, list(lines))
             field_updaters = select_updaters.get("__field_updaters__") or {}
             if isinstance(field_updaters, dict) and target_key in field_updaters:
@@ -1613,6 +1630,7 @@ def vendor_config_page(slug: str):
                 f"Applied {len(lines)} suggested override(s) to {target_key}",
                 notify_type="positive",
             )
+            _refresh_analytics_ui()
 
         async def run_analytics_action():
             nonlocal analytics_job, analytics_status_message, analytics_status_tone, analytics_was_running

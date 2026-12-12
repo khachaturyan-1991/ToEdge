@@ -311,6 +311,10 @@ class HailoWorkerRunAnalyticsTests(unittest.TestCase):
             self.assertEqual(summary["analyzed_layers"], 3)
             self.assertEqual(summary["coverage_status"], "complete")
             self.assertEqual(summary["output_layers"], ["conv_good"])
+            self.assertEqual(summary["hw_arch"], "hailo10h")
+            self.assertIsNotNone(summary["model_sha256"])
+            self.assertIsNotNone(summary["calibration_sha256"])
+            self.assertIsNotNone(summary["effective_script_sha256"])
             self.assertEqual(
                 summary["low_snr_layers"],
                 [
@@ -478,6 +482,19 @@ class AnalyticsJobAndRouteTests(unittest.IsolatedAsyncioTestCase):
             loaded = load_analytics_summary(adapter, cfg)
             self.assertIsNotNone(loaded)
             self.assertEqual(loaded["low_snr_layers"], [{"name": "conv_head", "snr_db": 7.3}])
+            self.assertIn("run_identity", loaded)
+            self.assertEqual(loaded["run_identity"]["vendor"], "hailo")
+            self.assertEqual(loaded["run_identity"]["target_arch"], "hailo10h")
+
+            from app.core.analytics import load_analytics_state
+
+            fresh_state = load_analytics_state(adapter, cfg)
+            self.assertFalse(fresh_state["is_stale"], msg=fresh_state["stale_reasons"])
+            self.assertEqual(fresh_state["stale_reasons"], [])
+
+            stale_state = load_analytics_state(adapter, {**cfg, "hardware": {"hw_arch": "hailo15l"}})
+            self.assertTrue(stale_state["is_stale"])
+            self.assertIn("Target architecture changed", stale_state["stale_reasons"])
 
             # Corrupt JSON returns None safely
             (cmon_dir / "output" / "analytics_summary.json").write_text("{corrupt", encoding="utf-8")
@@ -536,6 +553,9 @@ class AnalyticsJobAndRouteTests(unittest.IsolatedAsyncioTestCase):
                 out_dir.mkdir(parents=True, exist_ok=True)
                 report_file = out_dir / "analytics_report.html"
                 report_file.write_text("<html><body>Interactive SNR Report</body></html>", encoding="utf-8")
+                from app.core.analytics import build_analytics_run_identity
+
+                route_cfg = load_config(str(adapter.active_config_path))
                 (out_dir / "analytics_summary.json").write_text(
                     json.dumps(
                         {
@@ -547,6 +567,9 @@ class AnalyticsJobAndRouteTests(unittest.IsolatedAsyncioTestCase):
                             "low_snr_threshold_db": 10.0,
                             "low_snr_layers": [{"name": "conv23", "snr_db": 6.8}],
                             "total_layers": 12,
+                            "coverage_status": "complete",
+                            "analyzed_layers": 10,
+                            "run_identity": build_analytics_run_identity(adapter, route_cfg),
                         }
                     ),
                     encoding="utf-8",
@@ -1343,6 +1366,85 @@ class HailoSmartDefaultsAndSuggestionsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("All analyzed layers ≥ 10 dB (3/5 layers)", complete_clean[0][0])
         self.assertIn("saved", complete_clean[0][1])
 
+    def test_analytics_run_identity_and_freshness_validation(self):
+        from app.core.analytics import (
+            build_analytics_run_identity,
+            evaluate_analytics_freshness,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon = Path(tmp)
+            model_path = cmon / "models" / "m.onnx"
+            model_path.parent.mkdir(parents=True)
+            _write_rgb_onnx(model_path, [1, 3, 16, 16])
+            cal_dir = cmon / "calibration"
+            cal_dir.mkdir(parents=True)
+            np.save(cal_dir / "data.npy", np.zeros((2, 16, 16, 3), dtype=np.uint8))
+            alls = cmon / "model_script.alls"
+            alls.write_text("normalization1 = normalization([0, 0, 0], [255, 255, 255])\n", encoding="utf-8")
+
+            class _IdHailo(HailoAdapter):
+                @property
+                def active_config_path(self) -> Path:
+                    return cmon / "config.yaml"
+
+            adapter = _IdHailo()
+            base_cfg = {
+                "model": {"path": "models/m.onnx"},
+                "hardware": {"hw_arch": "hailo10h"},
+                "calibration": {"directory": "calibration/", "preprocessing": {"resize_strategy": "letterbox"}},
+                "optimize": {"model_script": "model_script.alls", "normalization": {"mode": "ui", "preset": "zero_one"}},
+            }
+
+            ident = build_analytics_run_identity(adapter, base_cfg, image_digest="sha256:abc123")
+            summary = {"low_snr_layers": [], "coverage_status": "complete", "run_identity": ident}
+
+            # 1. Exact match -> fresh
+            fresh = evaluate_analytics_freshness(adapter, base_cfg, summary, image_digest="sha256:abc123")
+            self.assertFalse(fresh["is_stale"])
+            self.assertEqual(fresh["stale_reasons"], [])
+
+            # 2. Legacy summary (no run_identity) -> stale
+            legacy = evaluate_analytics_freshness(adapter, base_cfg, {"low_snr_layers": []}, image_digest="sha256:abc123")
+            self.assertTrue(legacy["is_stale"])
+            self.assertTrue(any("legacy" in r.lower() for r in legacy["stale_reasons"]))
+
+            # 3. Target arch change -> stale
+            cfg_arch = {**base_cfg, "hardware": {"hw_arch": "hailo15l"}}
+            res_arch = evaluate_analytics_freshness(adapter, cfg_arch, summary, image_digest="sha256:abc123")
+            self.assertTrue(res_arch["is_stale"])
+            self.assertIn("Target architecture changed", res_arch["stale_reasons"])
+
+            # 4. SDK image digest change -> stale
+            res_img = evaluate_analytics_freshness(adapter, base_cfg, summary, image_digest="sha256:def456")
+            self.assertTrue(res_img["is_stale"])
+            self.assertIn("SDK image changed", res_img["stale_reasons"])
+
+            # 5. Preprocessing change -> stale
+            cfg_prep = {
+                **base_cfg,
+                "calibration": {"directory": "calibration/", "preprocessing": {"resize_strategy": "center_crop"}},
+            }
+            res_prep = evaluate_analytics_freshness(adapter, cfg_prep, summary, image_digest="sha256:abc123")
+            self.assertTrue(res_prep["is_stale"])
+            self.assertIn("Calibration dataset or preprocessing changed", res_prep["stale_reasons"])
+
+            # 6. Script change (effective script differs) -> stale
+            alls.write_text(
+                "normalization1 = normalization([0, 0, 0], [255, 255, 255])\n"
+                "performance_param(compiler_optimization_level=max)\n",
+                encoding="utf-8",
+            )
+            res_script = evaluate_analytics_freshness(adapter, base_cfg, summary, image_digest="sha256:abc123")
+            self.assertTrue(res_script["is_stale"])
+            self.assertIn("Effective model script changed", res_script["stale_reasons"])
+
+            # 7. Model file change -> stale
+            _write_rgb_onnx(model_path, [1, 3, 24, 24])
+            res_model = evaluate_analytics_freshness(adapter, base_cfg, summary, image_digest="sha256:abc123")
+            self.assertTrue(res_model["is_stale"])
+            self.assertIn("Model file changed", res_model["stale_reasons"])
+
     async def test_apply_suggested_overrides_button_updates_config_yaml(self):
         with tempfile.TemporaryDirectory() as tmp:
             cmon_dir = Path(tmp)
@@ -1373,23 +1475,56 @@ class HailoSmartDefaultsAndSuggestionsTests(unittest.IsolatedAsyncioTestCase):
             out_dir = cmon_dir / "output"
             out_dir.mkdir(parents=True, exist_ok=True)
             (out_dir / "analytics_report.html").write_text("<html>Report</html>", encoding="utf-8")
-            (out_dir / "analytics_summary.json").write_text(
-                json.dumps(
-                    {
-                        "model_name": "m",
-                        "generated_at": "2026-12-11T12:00:00+00:00",
-                        "data_count": 4,
-                        "batch_size": 2,
-                        "report_file": "analytics_report.html",
-                        "low_snr_threshold_db": 10.0,
-                        "low_snr_layers": [{"name": "conv23", "snr_db": 6.8, "layer_type": "conv"}],
-                        "total_layers": 12,
-                    }
-                ),
-                encoding="utf-8",
-            )
+            from app.core.analytics import build_analytics_run_identity
+
+            cfg_on_disk = load_config(str(adapter.active_config_path))
+            stale_summary = {
+                "model_name": "m",
+                "generated_at": "2026-12-11T12:00:00+00:00",
+                "data_count": 4,
+                "batch_size": 2,
+                "report_file": "analytics_report.html",
+                "low_snr_threshold_db": 10.0,
+                "low_snr_layers": [{"name": "conv23", "snr_db": 6.8, "layer_type": "conv"}],
+                "total_layers": 12,
+            }
+            (out_dir / "analytics_summary.json").write_text(json.dumps(stale_summary), encoding="utf-8")
 
             h_info = dict(pages.VENDORS["hailo"], adapter=adapter, enabled=True)
+            with (
+                patch.dict(pages.VENDORS, hailo=h_info),
+                patch.object(core, "loop", asyncio.get_running_loop()),
+                patch.object(pages, "check_vendor_image", return_value=None),
+                patch.object(pages.ui, "timer"),
+            ):
+                stale_client = Client(page("/_test_hailo_stale_overrides"), request=None)
+                try:
+                    with stale_client:
+                        with ui.column():
+                            pages.vendor_config_page("hailo")
+                        stale_apply_btn = next(
+                            e for e in stale_client.elements.values()
+                            if isinstance(e, ui.button) and e.text == "Apply Suggested Overrides"
+                        )
+                        self.assertFalse(stale_apply_btn.enabled)
+                        stale_open_btn = next(
+                            e for e in stale_client.elements.values()
+                            if isinstance(e, ui.button) and e.text == "Open Stale Report"
+                        )
+                        self.assertTrue(stale_open_btn.enabled)
+                    await asyncio.sleep(0.01)
+                finally:
+                    stale_client.delete()
+
+            cfg_on_disk = load_config(str(adapter.active_config_path))
+            fresh_summary = {
+                **stale_summary,
+                "coverage_status": "complete",
+                "analyzed_layers": 10,
+                "run_identity": build_analytics_run_identity(adapter, cfg_on_disk),
+            }
+            (out_dir / "analytics_summary.json").write_text(json.dumps(fresh_summary), encoding="utf-8")
+
             with (
                 patch.dict(pages.VENDORS, hailo=h_info),
                 patch.object(core, "loop", asyncio.get_running_loop()),
@@ -1405,6 +1540,7 @@ class HailoSmartDefaultsAndSuggestionsTests(unittest.IsolatedAsyncioTestCase):
                             e for e in temp_client.elements.values()
                             if isinstance(e, ui.button) and e.text == "Apply Suggested Overrides"
                         )
+                        self.assertTrue(apply_btn.enabled)
                         click_handlers = [
                             ev.handler for ev in apply_btn._event_listeners.values()
                             if ev.type == "click"

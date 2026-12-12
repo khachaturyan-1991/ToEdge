@@ -990,11 +990,30 @@ def _format_analytics_timestamp(raw_ts: object) -> str:
     return f"{cleaned.strip()} UTC" if cleaned.strip() else ""
 
 
-def _classify_analytics_snr_pills(summary: dict) -> list[tuple[str, str]]:
+def _classify_analytics_snr_pills(
+    summary: dict,
+    *,
+    is_stale: bool = False,
+    stale_reasons: list[str] | None = None,
+) -> list[tuple[str, str]]:
     """
     Build vendor-agnostic `(label_text, css_class)` tuples for `analytics_panel`.
-    Never claims all layers pass unless `coverage_status == 'complete'` and `low_snr_layers` is empty.
+    Never claims all layers pass when `is_stale` is True or unless
+    `coverage_status == 'complete'` and `low_snr_layers` is empty.
     """
+    if is_stale:
+        pills: list[tuple[str, str]] = [
+            (
+                "▲ Stale report — does not match current model or configuration",
+                "save-indicator warning analytics-snr-pill",
+            )
+        ]
+        for reason in (stale_reasons or [])[:4]:
+            text = str(reason or "").strip()
+            if text:
+                pills.append((text, "model-profile-pill analytics-snr-pill"))
+        return pills
+
     try:
         threshold = float(summary.get("low_snr_threshold_db", 10.0) or 10.0)
     except (TypeError, ValueError):
@@ -1241,6 +1260,13 @@ def _render_analytics_panel(
         can_run = image_ready and bool(st.get("can_run", True)) and not is_running and not is_busy
         report_exists = bool(st.get("report_exists"))
         summary = st.get("summary") if isinstance(st.get("summary"), dict) else None
+        is_stale = bool(st.get("is_stale"))
+        raw_reasons = st.get("stale_reasons")
+        stale_reasons = (
+            [str(r) for r in raw_reasons if str(r).strip()]
+            if isinstance(raw_reasons, list)
+            else []
+        )
         status_msg = str(st.get("status_message") or "").strip()
         status_tone = str(st.get("status_tone") or "neutral").strip()
 
@@ -1269,9 +1295,15 @@ def _render_analytics_panel(
         cancel_btn.set_enabled(is_running)
 
         if report_exists:
-            open_btn.props(f'outline color=primary href="{report_url}" target="_blank"')
+            if is_stale:
+                open_btn.set_text("Open Stale Report")
+                open_btn.props(f'outline color=warning href="{report_url}" target="_blank"')
+            else:
+                open_btn.set_text("Open Report")
+                open_btn.props(f'outline color=primary href="{report_url}" target="_blank"')
             open_btn.set_enabled(True)
         else:
+            open_btn.set_text("Open Report")
             open_btn.props(remove="href")
             open_btn.set_enabled(False)
 
@@ -1310,7 +1342,11 @@ def _render_analytics_panel(
         if isinstance(summary, dict):
             pills_box.set_visibility(True)
             with pills_box:
-                for pill_text, pill_cls in _classify_analytics_snr_pills(summary):
+                for pill_text, pill_cls in _classify_analytics_snr_pills(
+                    summary,
+                    is_stale=is_stale,
+                    stale_reasons=stale_reasons,
+                ):
                     ui_mod.label(pill_text).classes(pill_cls)
         else:
             pills_box.set_visibility(False)
@@ -1330,20 +1366,29 @@ def _render_analytics_panel(
                 suggestion_box.set_visibility(True)
                 with suggestion_box:
                     with ui_mod.row().classes("items-center justify-between w-full gap-2"):
-                        ui_mod.label(f"Suggested overrides ({len(sug_lines)}):").classes(
-                            "text-sm text-weight-medium"
+                        lbl_txt = (
+                            f"Suggested overrides ({len(sug_lines)}) — stale, re-run Analysis:"
+                            if is_stale
+                            else f"Suggested overrides ({len(sug_lines)}):"
                         )
+                        ui_mod.label(lbl_txt).classes("text-sm text-weight-medium")
                         apply_btn = ui_mod.button(
                             "Apply Suggested Overrides",
                             icon="auto_fix_high",
                         ).props("outline dense color=primary")
-                        if callable(on_apply_suggestion):
+                        if is_stale:
+                            apply_btn.set_enabled(False)
+                        elif callable(on_apply_suggestion):
                             apply_btn.on_click(
                                 lambda _e=None, tk=target_key, ln=list(sug_lines): on_apply_suggestion(tk, ln)
                             )
                     ui_mod.label("\n".join(sug_lines[:5]) + ("\n…" if len(sug_lines) > 5 else "")).classes(
                         "text-xs font-mono q-mt-xs"
                     ).style("white-space: pre-wrap; color: var(--text-secondary);")
+                    if is_stale:
+                        ui_mod.label(
+                            "Re-run Analysis to refresh recommendations for the current model and configuration."
+                        ).classes("text-xs text-warning q-mt-xs")
             elif sug_note:
                 suggestion_box.set_visibility(True)
                 with suggestion_box:

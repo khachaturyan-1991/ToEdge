@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from copy import deepcopy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,8 @@ from app.core.config import save_config
 from app.core.converter import (
     DEFAULT_JOB_TIMEOUT_SECONDS,
     MAX_RETAINED_JOBS,
+    _compute_dir_sha256,
+    _compute_file_sha256,
     _prune_old_subdirs,
     _terminate_worker_container,
     collect_protected_workspace_subdirs,
@@ -30,6 +33,7 @@ from app.core.docker_runner import (
     DockerRunner,
     check_vendor_image,
     format_docker_error,
+    inspect_image_provenance,
     normalize_workspace_ownership,
 )
 from app.core.model_inputs import config_with_inputs, inspect_inputs, local_model_path
@@ -66,6 +70,223 @@ def cancel_active_analytics(vendor_slug: str, runner_factory=DockerRunner) -> bo
     if job is None:
         return False
     return job.cancel(runner_factory=runner_factory)
+
+
+def _resolve_cmon_root(adapter) -> Path | None:
+    cmon_dir = getattr(adapter, "cmon_dir", None)
+    if isinstance(cmon_dir, Path):
+        return cmon_dir
+    active_cfg = getattr(adapter, "active_config_path", None)
+    return active_cfg.parent if isinstance(active_cfg, Path) else None
+
+
+def _resolve_target_arch(config: dict | None) -> str | None:
+    cfg = config if isinstance(config, dict) else {}
+    hw = cfg.get("hardware") if isinstance(cfg.get("hardware"), dict) else {}
+    tgt = cfg.get("target") if isinstance(cfg.get("target"), dict) else {}
+    for candidate in (
+        hw.get("hw_arch"),
+        tgt.get("soc"),
+        tgt.get("npu"),
+        tgt.get("device"),
+    ):
+        if candidate is not None and str(candidate).strip():
+            return str(candidate).strip()
+    return None
+
+
+def _canonicalize_config_for_identity(config: dict | None) -> dict:
+    """Strip ephemeral/UI-only keys so effective_config_hash reflects compilation & analysis inputs."""
+    cfg = deepcopy(config) if isinstance(config, dict) else {}
+    for ephemeral in ("timeout_seconds", "output", "outputs", "project", "docker_version"):
+        cfg.pop(ephemeral, None)
+    return cfg
+
+
+def _compute_dataset_hash(root: Path | None, config: dict | None) -> str | None:
+    """Hash calibration dataset contents (data.npy, *.npy, or images/) plus calibration.preprocessing."""
+    cfg = config if isinstance(config, dict) else {}
+    cal_cfg = cfg.get("calibration") if isinstance(cfg.get("calibration"), dict) else {}
+    prep_cfg = cal_cfg.get("preprocessing") if isinstance(cal_cfg.get("preprocessing"), dict) else {}
+    raw_cal_dir = str(cal_cfg.get("directory") or "calibration/").strip() or "calibration/"
+
+    content_hash: str | None = None
+    if root is not None:
+        try:
+            cal_dir = resolve_cmon_path(root, raw_cal_dir)
+        except Exception:
+            cal_dir = None
+        if cal_dir is not None and cal_dir.is_dir():
+            data_npy = cal_dir / "data.npy"
+            if data_npy.is_file():
+                content_hash = _compute_file_sha256(data_npy)
+            else:
+                npy_files = sorted(p for p in cal_dir.glob("*.npy") if p.is_file())
+                if npy_files:
+                    digest = hashlib.sha256()
+                    for p in npy_files:
+                        digest.update(p.name.encode("utf-8") + b"\0")
+                        f_hash = _compute_file_sha256(p) or ""
+                        digest.update(f_hash.encode("utf-8") + b"\n")
+                    content_hash = digest.hexdigest()
+                else:
+                    content_hash = _compute_dir_sha256(cal_dir / "images")
+
+    if content_hash is None and not prep_cfg:
+        return None
+    combined = hashlib.sha256()
+    combined.update(json.dumps({"content": content_hash, "preprocessing": prep_cfg}, sort_keys=True).encode("utf-8"))
+    return combined.hexdigest()
+
+
+def build_analytics_run_identity(
+    adapter,
+    config: dict | None,
+    *,
+    image_digest: str | None = None,
+) -> dict:
+    """Build a deterministic provenance identity dict for an analytics report/summary."""
+    cfg = deepcopy(config) if isinstance(config, dict) else {}
+    # Merge vendor template defaults first so partial configs match UI-hydrated configs.
+    tpl_path = getattr(adapter, "config_template_path", None)
+    if isinstance(tpl_path, Path) and tpl_path.is_file():
+        try:
+            import yaml as _yaml
+
+            tpl_data = _yaml.safe_load(tpl_path.read_text(encoding="utf-8"))
+            if isinstance(tpl_data, dict):
+                def _merge_missing(dst: dict, src: dict) -> None:
+                    for k, v in src.items():
+                        if k not in dst:
+                            dst[k] = deepcopy(v)
+                        elif isinstance(dst[k], dict) and isinstance(v, dict):
+                            _merge_missing(dst[k], v)
+
+                _merge_missing(cfg, tpl_data)
+        except Exception:
+            pass
+    if hasattr(adapter, "apply_config_defaults") and callable(adapter.apply_config_defaults):
+        try:
+            adapter.apply_config_defaults(cfg)
+        except Exception:
+            pass
+    slug = str(getattr(adapter, "slug", "") or "")
+    root = _resolve_cmon_root(adapter)
+
+    raw_model_path = str((cfg.get("model") or {}).get("path") or "").strip() if isinstance(cfg.get("model"), dict) else ""
+    model_file: Path | None = None
+    if root is not None and raw_model_path:
+        try:
+            model_file = local_model_path(root, raw_model_path)
+        except Exception:
+            model_file = None
+    model_sha256 = _compute_file_sha256(model_file)
+
+    dataset_hash = _compute_dataset_hash(root, cfg)
+
+    canon_cfg = _canonicalize_config_for_identity(cfg)
+    effective_config_hash = hashlib.sha256(
+        json.dumps(canon_cfg, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+
+    effective_script_sha256: str | None = None
+    build_script_fn = getattr(adapter, "build_effective_script", None)
+    if callable(build_script_fn):
+        try:
+            script_payload = build_script_fn(cfg)
+            if isinstance(script_payload, dict) and isinstance(script_payload.get("effective_text"), str):
+                effective_script_sha256 = hashlib.sha256(
+                    script_payload["effective_text"].encode("utf-8")
+                ).hexdigest()
+        except Exception:
+            effective_script_sha256 = None
+
+    if hasattr(adapter, "analytics_docker_image") and callable(adapter.analytics_docker_image):
+        raw_img = adapter.analytics_docker_image()
+        sdk_image = raw_img if isinstance(raw_img, str) and raw_img.strip() else str(adapter.docker_image())
+    else:
+        sdk_image = str(adapter.docker_image())
+
+    core_identity = {
+        "vendor": slug,
+        "model_sha256": model_sha256,
+        "dataset_hash": dataset_hash,
+        "effective_config_hash": effective_config_hash,
+        "effective_script_sha256": effective_script_sha256,
+        "sdk_image": sdk_image,
+        "sdk_image_digest": image_digest,
+        "target_arch": _resolve_target_arch(cfg),
+    }
+    fingerprint = hashlib.sha256(
+        json.dumps(core_identity, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    return {**core_identity, "fingerprint": fingerprint}
+
+
+def evaluate_analytics_freshness(
+    adapter,
+    config: dict | None,
+    summary: dict | None,
+    *,
+    image_digest: str | None = None,
+) -> dict:
+    """Compare an existing analytics summary's `run_identity` against the current workspace inputs."""
+    current_identity = build_analytics_run_identity(adapter, config, image_digest=image_digest)
+    if not isinstance(summary, dict):
+        return {
+            "is_stale": False,
+            "stale_reasons": [],
+            "current_identity": current_identity,
+            "report_identity": None,
+        }
+
+    report_identity = summary.get("run_identity")
+    if not isinstance(report_identity, dict):
+        return {
+            "is_stale": True,
+            "stale_reasons": ["Report predates run-identity tracking (legacy summary)"],
+            "current_identity": current_identity,
+            "report_identity": None,
+        }
+
+    reasons: list[str] = []
+    if report_identity.get("model_sha256") != current_identity.get("model_sha256"):
+        reasons.append("Model file changed")
+    if report_identity.get("dataset_hash") != current_identity.get("dataset_hash"):
+        reasons.append("Calibration dataset or preprocessing changed")
+    if report_identity.get("effective_script_sha256") != current_identity.get("effective_script_sha256"):
+        reasons.append("Effective model script changed")
+    if report_identity.get("effective_config_hash") != current_identity.get("effective_config_hash"):
+        reasons.append("Configuration changed")
+    if report_identity.get("sdk_image") != current_identity.get("sdk_image") or (
+        image_digest is not None
+        and report_identity.get("sdk_image_digest") != current_identity.get("sdk_image_digest")
+    ):
+        reasons.append("SDK image changed")
+    if report_identity.get("target_arch") != current_identity.get("target_arch"):
+        reasons.append("Target architecture changed")
+
+    return {
+        "is_stale": bool(reasons),
+        "stale_reasons": reasons,
+        "current_identity": current_identity,
+        "report_identity": report_identity,
+    }
+
+
+def load_analytics_state(
+    adapter,
+    config: dict | None = None,
+    *,
+    image_digest: str | None = None,
+) -> dict:
+    """Load `analytics_summary.json` together with freshness metadata without mutating disk."""
+    summary = load_analytics_summary(adapter, config)
+    freshness = evaluate_analytics_freshness(adapter, config, summary, image_digest=image_digest)
+    return {
+        "summary": summary,
+        **freshness,
+    }
 
 
 def load_analytics_summary(adapter, config: dict | None = None) -> dict | None:
@@ -469,6 +690,23 @@ class AnalyticsJob:
             if isinstance(runner, DockerRunner) or (getattr(runner, "supports_labels", None) is True):
                 run_kwargs["labels"] = labels
 
+            resolved_digest: str | None = None
+            try:
+                prov = inspect_image_provenance(target_image)
+                if isinstance(prov, dict):
+                    digests = prov.get("repo_digests")
+                    if isinstance(digests, list) and digests:
+                        resolved_digest = str(digests[0])
+                    elif prov.get("image_id"):
+                        resolved_digest = str(prov["image_id"])
+            except Exception:
+                resolved_digest = None
+            run_identity = build_analytics_run_identity(
+                adapter,
+                self._original_config,
+                image_digest=resolved_digest,
+            )
+
             self.container_id = runner.run_container(target_image, **run_kwargs)
 
             if self.timeout_seconds and self.timeout_seconds > 0:
@@ -576,6 +814,30 @@ class AnalyticsJob:
                 raise RuntimeError(
                     "Analysis container exited 0 without updating analytics_report.html."
                 )
+
+            if isinstance(final_summary_path, Path) and final_summary_path.is_file():
+                try:
+                    existing_summary = json.loads(final_summary_path.read_text(encoding="utf-8"))
+                    if not isinstance(existing_summary, dict):
+                        existing_summary = {}
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                    existing_summary = {}
+                existing_summary["run_identity"] = run_identity
+                fd, tmp_name = tempfile.mkstemp(
+                    dir=str(final_summary_path.parent),
+                    prefix=".analytics_summary.",
+                    suffix=".tmp",
+                )
+                tmp_sum = Path(tmp_name)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as f:
+                        json.dump(existing_summary, f, indent=2)
+                        f.flush()
+                        os.fsync(f.fileno())
+                    os.replace(tmp_sum, final_summary_path)
+                except Exception:
+                    tmp_sum.unlink(missing_ok=True)
+                    raise
 
             self.report_path = final_report_path
             self.summary_path = (
