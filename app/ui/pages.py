@@ -1280,6 +1280,9 @@ def vendor_config_page(slug: str):
             save_label.set_text("● All changes saved")
             update_model_picker_ui()
             model_details.refresh()
+            refresh_prep = select_updaters.get("__refresh_preprocessing_preview__")
+            if callable(refresh_prep):
+                refresh_prep()
             update_export_state()
 
         async def upload_model(event):

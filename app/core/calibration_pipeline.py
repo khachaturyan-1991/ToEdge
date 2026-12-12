@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import json
 import random
 from pathlib import Path
@@ -21,6 +23,22 @@ InputLayout = Literal["NCHW", "NHWC"]
 CALIBRATION_SPEC_FILENAME = ".calibration_spec.json"
 DEFAULT_SYNTHETIC_SAMPLES = 32
 SYNTHETIC_CALIBRATION_BADGE = "Synthetic calibration — accuracy degraded"
+
+RESIZE_STRATEGIES: tuple[str, ...] = ("letterbox", "center_crop", "stretch")
+INTERPOLATION_MODES: dict[str, Image.Resampling] = {
+    "nearest": Image.Resampling.NEAREST,
+    "bilinear": Image.Resampling.BILINEAR,
+    "bicubic": Image.Resampling.BICUBIC,
+}
+PAD_POSITIONS: tuple[str, ...] = ("center", "top_left")
+COLOR_FORMATS: tuple[str, ...] = ("rgb", "bgr")
+DEFAULT_PREPROCESSING_CONFIG: dict[str, object] = {
+    "resize_strategy": "letterbox",
+    "interpolation": "bilinear",
+    "pad_value": 114,
+    "pad_position": "center",
+    "color_format": "rgb",
+}
 
 
 def deduplicate_image_filename(raw_name: str, seen_lower: set[str]) -> tuple[str, bool]:
@@ -56,6 +74,204 @@ def deduplicate_image_filename(raw_name: str, seen_lower: set[str]) -> tuple[str
         counter += 1
 
 
+def preprocess_image(
+    img: Image.Image,
+    target_h: int,
+    target_w: int,
+    *,
+    resize_strategy: str = "letterbox",
+    interpolation: str = "bilinear",
+    pad_value: int = 114,
+    pad_position: str = "center",
+    color_format: str = "rgb",
+) -> np.ndarray:
+    """
+    Preprocess a PIL image into a contiguous `(target_h, target_w, 3)` `uint8` array.
+
+    - `resize_strategy`: `"letterbox"` (aspect-preserving + padding), `"center_crop"`
+      (aspect-preserving scale to cover + center crop), or `"stretch"` (direct resize).
+    - `interpolation`: `"nearest"`, `"bilinear"`, or `"bicubic"`.
+    - `pad_value`: constant fill value `0..255` used for `"letterbox"` padding.
+    - `pad_position`: `"center"` or `"top_left"` placement for `"letterbox"`.
+    - `color_format`: `"rgb"` or `"bgr"` channel order.
+    """
+    if target_h <= 0 or target_w <= 0:
+        raise ValueError(f"target_h and target_w must be positive integers; got ({target_h}, {target_w}).")
+
+    strategy = str(resize_strategy or "letterbox").strip().lower()
+    if strategy not in RESIZE_STRATEGIES:
+        raise ValueError(
+            f"Unsupported resize_strategy {resize_strategy!r}; expected one of {RESIZE_STRATEGIES}."
+        )
+
+    interp_key = str(interpolation or "bilinear").strip().lower()
+    if interp_key not in INTERPOLATION_MODES:
+        raise ValueError(
+            f"Unsupported interpolation {interpolation!r}; expected one of {tuple(INTERPOLATION_MODES)}."
+        )
+    resample = INTERPOLATION_MODES[interp_key]
+
+    if isinstance(pad_value, bool) or not isinstance(pad_value, (int, np.integer)):
+        raise ValueError(f"pad_value must be an integer in 0..255; got {pad_value!r}.")
+    pad_val = int(pad_value)
+    if not (0 <= pad_val <= 255):
+        raise ValueError(f"pad_value must be in range 0..255; got {pad_val}.")
+
+    pad_pos = str(pad_position or "center").strip().lower()
+    if pad_pos not in PAD_POSITIONS:
+        raise ValueError(
+            f"Unsupported pad_position {pad_position!r}; expected one of {PAD_POSITIONS}."
+        )
+
+    color_fmt = str(color_format or "rgb").strip().lower()
+    if color_fmt not in COLOR_FORMATS:
+        raise ValueError(
+            f"Unsupported color_format {color_format!r}; expected one of {COLOR_FORMATS}."
+        )
+
+    rgb_image = img.convert("RGB")
+    width, height = rgb_image.size
+
+    if strategy == "letterbox":
+        scale = min(target_w / width, target_h / height)
+        resized_width = min(max(1, round(width * scale)), target_w)
+        resized_height = min(max(1, round(height * scale)), target_h)
+        resized = rgb_image.resize((resized_width, resized_height), resample)
+        canvas = Image.new(
+            "RGB",
+            (target_w, target_h),
+            color=(pad_val, pad_val, pad_val),
+        )
+        if pad_pos == "top_left":
+            paste_x, paste_y = 0, 0
+        else:
+            dx = (target_w - resized_width) / 2
+            dy = (target_h - resized_height) / 2
+            paste_x, paste_y = round(dx - 0.1), round(dy - 0.1)
+        canvas.paste(resized, (paste_x, paste_y))
+        arr = np.asarray(canvas, dtype=np.uint8)
+    elif strategy == "center_crop":
+        scale = max(target_w / width, target_h / height)
+        resized_width = max(target_w, round(width * scale))
+        resized_height = max(target_h, round(height * scale))
+        resized = rgb_image.resize((resized_width, resized_height), resample)
+        left = max(0, (resized_width - target_w) // 2)
+        top = max(0, (resized_height - target_h) // 2)
+        cropped = resized.crop((left, top, left + target_w, top + target_h))
+        arr = np.asarray(cropped, dtype=np.uint8)
+    else:  # "stretch"
+        resized = rgb_image.resize((target_w, target_h), resample)
+        arr = np.asarray(resized, dtype=np.uint8)
+
+    if color_fmt == "bgr":
+        return np.ascontiguousarray(arr[..., ::-1])
+    return np.ascontiguousarray(arr)
+
+
+def _encode_rgb_png_data_uri(arr: np.ndarray) -> str:
+    """Encode an `(H, W, 3)` RGB `uint8` array as a base64 PNG data URI."""
+    buf = io.BytesIO()
+    Image.fromarray(arr, mode="RGB").save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    return f"data:image/png;base64,{b64}"
+
+
+def build_preprocessing_preview(
+    images_dir: Path,
+    target_h: int,
+    target_w: int,
+    preprocessing_cfg: dict | None = None,
+    dtype: str = "float32",
+    sample_index: int = 0,
+) -> dict | None:
+    """
+    Build a side-by-side Original vs. Preprocessed preview payload for one image in `images_dir`.
+
+    Returns `None` if `images_dir` is missing or contains no PNG/JPG/JPEG images.
+    For `color_format="bgr"`, the displayed preview image is converted back to RGB so
+    browsers render true colors accurately while `preprocessed_meta["color_format"]` marks `"bgr"`.
+    """
+    if images_dir is None or not Path(images_dir).is_dir():
+        return None
+    if target_h <= 0 or target_w <= 0:
+        return None
+
+    images = sorted(
+        p
+        for p in Path(images_dir).rglob("*")
+        if p.is_file() and p.suffix.lower() in ALLOWED_IMAGE_EXTS and p.stat().st_size > 0
+    )
+    if not images:
+        return None
+
+    total = len(images)
+    idx = int(sample_index) % total
+    img_path = images[idx]
+
+    prep = preprocessing_cfg if isinstance(preprocessing_cfg, dict) else {}
+    strategy = str(prep.get("resize_strategy") or DEFAULT_PREPROCESSING_CONFIG["resize_strategy"]).strip().lower()
+    interp = str(prep.get("interpolation") or DEFAULT_PREPROCESSING_CONFIG["interpolation"]).strip().lower()
+    raw_pad = prep.get("pad_value")
+    try:
+        pad_val = int(raw_pad) if raw_pad is not None else int(DEFAULT_PREPROCESSING_CONFIG["pad_value"])
+    except (TypeError, ValueError):
+        pad_val = int(DEFAULT_PREPROCESSING_CONFIG["pad_value"])
+    pad_val = max(0, min(255, pad_val))
+    pad_pos = str(prep.get("pad_position") or DEFAULT_PREPROCESSING_CONFIG["pad_position"]).strip().lower()
+    color_fmt = str(prep.get("color_format") or DEFAULT_PREPROCESSING_CONFIG["color_format"]).strip().lower()
+
+    if strategy not in RESIZE_STRATEGIES:
+        strategy = str(DEFAULT_PREPROCESSING_CONFIG["resize_strategy"])
+    if interp not in INTERPOLATION_MODES:
+        interp = str(DEFAULT_PREPROCESSING_CONFIG["interpolation"])
+    if pad_pos not in PAD_POSITIONS:
+        pad_pos = str(DEFAULT_PREPROCESSING_CONFIG["pad_position"])
+    if color_fmt not in COLOR_FORMATS:
+        color_fmt = str(DEFAULT_PREPROCESSING_CONFIG["color_format"])
+
+    with Image.open(img_path) as raw_im:
+        orig_rgb = np.asarray(raw_im.convert("RGB"), dtype=np.uint8)
+        prep_arr = preprocess_image(
+            raw_im,
+            target_h=int(target_h),
+            target_w=int(target_w),
+            resize_strategy=strategy,
+            interpolation=interp,
+            pad_value=pad_val,
+            pad_position=pad_pos,
+            color_format=color_fmt,
+        )
+
+    display_prep = np.ascontiguousarray(prep_arr[..., ::-1]) if color_fmt == "bgr" else prep_arr
+    eff_dtype = str(dtype or "float32").strip() or "float32"
+
+    orig_h, orig_w = orig_rgb.shape[:2]
+    prep_h, prep_w = prep_arr.shape[:2]
+
+    return {
+        "original_data_uri": _encode_rgb_png_data_uri(orig_rgb),
+        "preprocessed_data_uri": _encode_rgb_png_data_uri(display_prep),
+        "original_meta": {
+            "filename": img_path.name,
+            "shape": f"{orig_h} x {orig_w} x 3",
+            "dtype": "uint8",
+            "value_range": f"{int(orig_rgb.min())}–{int(orig_rgb.max())}",
+        },
+        "preprocessed_meta": {
+            "shape": f"{prep_h} x {prep_w} x 3",
+            "dtype": eff_dtype,
+            "value_range": f"{int(prep_arr.min())}–{int(prep_arr.max())}",
+            "resize_strategy": strategy,
+            "interpolation": interp,
+            "pad_value": pad_val,
+            "pad_position": pad_pos,
+            "color_format": color_fmt,
+        },
+        "sample_index": idx,
+        "total_images": total,
+    }
+
+
 def letterbox_rgb(
     image: Image.Image,
     size: tuple[int, int] = (640, 640),
@@ -63,26 +279,16 @@ def letterbox_rgb(
 ) -> np.ndarray:
     """Letterbox-resize a PIL image to (target_width, target_height) RGB uint8 with constant padding."""
     target_width, target_height = size
-    rgb_image = image.convert("RGB")
-    width, height = rgb_image.size
-
-    scale = min(target_width / width, target_height / height)
-    resized_width = min(max(1, round(width * scale)), target_width)
-    resized_height = min(max(1, round(height * scale)), target_height)
-
-    resized = rgb_image.resize(
-        (resized_width, resized_height),
-        Image.Resampling.BILINEAR,
+    return preprocess_image(
+        image,
+        target_h=target_height,
+        target_w=target_width,
+        resize_strategy="letterbox",
+        interpolation="bilinear",
+        pad_value=fill_value,
+        pad_position="center",
+        color_format="rgb",
     )
-    canvas = Image.new(
-        "RGB",
-        (target_width, target_height),
-        color=(fill_value, fill_value, fill_value),
-    )
-    dx = (target_width - resized_width) / 2
-    dy = (target_height - resized_height) / 2
-    canvas.paste(resized, (round(dx - 0.1), round(dy - 0.1)))
-    return np.asarray(canvas, dtype=np.uint8)
 
 
 def resolve_target_hw_dtype_and_layout(
@@ -150,6 +356,12 @@ def compute_calibration_spec_hash(
     max_samples: int,
     seed: int,
     layout: InputLayout,
+    *,
+    resize_strategy: str = "letterbox",
+    interpolation: str = "bilinear",
+    pad_value: int = 114,
+    pad_position: str = "center",
+    color_format: str = "rgb",
 ) -> str:
     """Compute a deterministic cache key over the selected image files and preprocessing spec."""
     digest = hashlib.sha256()
@@ -162,6 +374,11 @@ def compute_calibration_spec_hash(
         "seed": int(seed),
         "layout": str(layout),
         "count": len(images),
+        "resize_strategy": str(resize_strategy).strip().lower(),
+        "interpolation": str(interpolation).strip().lower(),
+        "pad_value": int(pad_value),
+        "pad_position": str(pad_position).strip().lower(),
+        "color_format": str(color_format).strip().lower(),
     }
     digest.update(json.dumps(spec_meta, sort_keys=True).encode("utf-8"))
     for img_path in images:
@@ -258,6 +475,12 @@ def generate_calibration_dataset(
     overwrite: bool = True,
     layout: InputLayout = "NCHW",
     use_cache: bool = True,
+    *,
+    resize_strategy: str = "letterbox",
+    interpolation: str = "bilinear",
+    pad_value: int = 114,
+    pad_position: str = "center",
+    color_format: str = "rgb",
 ) -> int:
     """Convert calibration images in images_dir into .npy files in output_dir.
 
@@ -289,6 +512,11 @@ def generate_calibration_dataset(
         max_samples=max_samples,
         seed=seed,
         layout=layout,
+        resize_strategy=resize_strategy,
+        interpolation=interpolation,
+        pad_value=pad_value,
+        pad_position=pad_position,
+        color_format=color_format,
     )
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -314,7 +542,16 @@ def generate_calibration_dataset(
             )
             for index, path in enumerate(selected):
                 with Image.open(path) as im:
-                    dataset[index] = letterbox_rgb(im, size=(target_w, target_h))
+                    dataset[index] = preprocess_image(
+                        im,
+                        target_h=target_h,
+                        target_w=target_w,
+                        resize_strategy=resize_strategy,
+                        interpolation=interpolation,
+                        pad_value=pad_value,
+                        pad_position=pad_position,
+                        color_format=color_format,
+                    )
             if hasattr(dataset, "flush"):
                 dataset.flush()
             del dataset
@@ -322,7 +559,16 @@ def generate_calibration_dataset(
             dataset = np.empty((sample_count, target_h, target_w, 3), dtype=np.uint8)
             for index, path in enumerate(selected):
                 with Image.open(path) as im:
-                    dataset[index] = letterbox_rgb(im, size=(target_w, target_h))
+                    dataset[index] = preprocess_image(
+                        im,
+                        target_h=target_h,
+                        target_w=target_w,
+                        resize_strategy=resize_strategy,
+                        interpolation=interpolation,
+                        pad_value=pad_value,
+                        pad_position=pad_position,
+                        color_format=color_format,
+                    )
             np.save(out_path, dataset)
     else:
         np_dtype = np.float16 if dtype == "float16" else np.float32
@@ -330,8 +576,17 @@ def generate_calibration_dataset(
         expected_shape = (1, target_h, target_w, 3) if use_nhwc else (1, 3, target_h, target_w)
         for index, path in enumerate(selected):
             with Image.open(path) as im:
-                rgb = letterbox_rgb(im, size=(target_w, target_h))
-            norm = rgb.astype(np.float32) / 255.0
+                arr = preprocess_image(
+                    im,
+                    target_h=target_h,
+                    target_w=target_w,
+                    resize_strategy=resize_strategy,
+                    interpolation=interpolation,
+                    pad_value=pad_value,
+                    pad_position=pad_position,
+                    color_format=color_format,
+                )
+            norm = arr.astype(np.float32) / 255.0
             if use_nhwc:
                 tensor = np.ascontiguousarray(norm[None]).astype(np_dtype)
             else:
@@ -353,6 +608,13 @@ def generate_calibration_dataset(
                     "dtype": dtype,
                     "fmt": fmt,
                     "layout": layout,
+                    "preprocessing": {
+                        "resize_strategy": str(resize_strategy).strip().lower(),
+                        "interpolation": str(interpolation).strip().lower(),
+                        "pad_value": int(pad_value),
+                        "pad_position": str(pad_position).strip().lower(),
+                        "color_format": str(color_format).strip().lower(),
+                    },
                 },
                 indent=2,
             ),

@@ -170,6 +170,7 @@ class HailoAdapter(VendorAdapter):
             self.calibration_folder_field(
                 "Optional folder of .png, .jpg, or .jpeg calibration images (synthetic calibration data is generated automatically if no folder is uploaded)."
             ),
+            *self.preprocessing_config_fields(),
             *normalization_config_fields(
                 "optimize.normalization",
                 none_warning=HAILO_NORMALIZATION_NONE_WARNING,
@@ -304,6 +305,9 @@ class HailoAdapter(VendorAdapter):
         path_err = self.path_config_error(config)
         if path_err:
             return path_err
+        prep_err = self.preprocessing_config_error(config)
+        if prep_err:
+            return prep_err
         hw_cfg = (config or {}).get("hardware") or {}
         hw_arch = str(hw_cfg.get("hw_arch") or "").strip()
         if not hw_arch:
@@ -338,9 +342,14 @@ class HailoAdapter(VendorAdapter):
                 for line in override_lines:
                     if "\x00" in line or "\n" in line or "\r" in line:
                         return "Hailo 'optimize.layer_overrides' contains invalid control characters."
+                    if any(ch in line for ch in (";", "`", "$")):
+                        return f"Invalid Hailo .alls override syntax (unsafe character): {line!r}"
                     if line.count("(") != line.count(")"):
                         return f"Malformed Hailo .alls override (unbalanced parentheses): {line!r}"
-                    if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*(\([^)]*\)|=)", line):
+                    if not re.fullmatch(
+                        r"[A-Za-z_][A-Za-z0-9_]*\s*(?:\([^;`$]*\)|=\s*[A-Za-z_][A-Za-z0-9_]*\s*\([^;`$]*\))\s*",
+                        line,
+                    ):
                         return f"Invalid Hailo .alls override syntax: {line!r}"
         analytics_cfg = (config or {}).get("analytics")
         if analytics_cfg is not None:

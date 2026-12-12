@@ -57,6 +57,7 @@ class NxpAdapter(VendorAdapter):
             self.calibration_folder_field(
                 "Optional folder of .png, .jpg, or .jpeg calibration images (synthetic calibration data is generated automatically if no folder is uploaded)."
             ),
+            *self.preprocessing_config_fields(),
             *onnx_analytics_config_fields(),
             {
                 "key": "quantization.weights_bitwidth",
@@ -92,6 +93,9 @@ class NxpAdapter(VendorAdapter):
         path_err = self.path_config_error(config)
         if path_err:
             return path_err
+        prep_err = self.preprocessing_config_error(config)
+        if prep_err:
+            return prep_err
         target = (config or {}).get("target") or {}
         soc = str(target.get("soc") or "imx8mp").strip().lower()
         if soc not in ("imx8mp", "imx95"):

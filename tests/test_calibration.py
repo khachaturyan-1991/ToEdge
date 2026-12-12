@@ -12,9 +12,12 @@ import yaml
 
 from app.core.calibration_pipeline import (
     CALIBRATION_SPEC_FILENAME,
+    build_preprocessing_preview,
+    compute_calibration_spec_hash,
     detect_calibration_source,
     generate_calibration_dataset,
     generate_synthetic_calibration_dataset,
+    preprocess_image,
     resolve_target_hw_dtype_and_layout,
 )
 from app.core.model_inputs import extract_shape_hw_and_layout
@@ -293,6 +296,256 @@ class CalibrationTests(unittest.TestCase):
                     dx_dir, dx_count = _prepare_calibration_images(cal_dir, root / "dx_out", height=12, width=16)
                     self.assertEqual(dx_count, 5)
                     self.assertTrue((dx_dir / "00000.png").is_file())
+
+    def test_preprocess_image_strategies_and_cache_invalidation(self):
+        # Create a 20x10 landscape image: left half red, right half blue
+        raw = np.zeros((10, 20, 3), dtype=np.uint8)
+        raw[:, :10] = [200, 10, 20]
+        raw[:, 10:] = [30, 40, 220]
+        img = Image.fromarray(raw, mode="RGB")
+
+        # 1. letterbox (center vs top_left) with custom pad_value
+        lb_center = preprocess_image(img, 20, 20, resize_strategy="letterbox", pad_value=50, pad_position="center")
+        self.assertEqual(lb_center.shape, (20, 20, 3))
+        self.assertEqual(lb_center.dtype, np.uint8)
+        self.assertTrue(np.all(lb_center[0, 0] == 50))
+        self.assertTrue(np.all(lb_center[-1, -1] == 50))
+        self.assertEqual(tuple(lb_center[10, 2]), (200, 10, 20))
+
+        lb_tl = preprocess_image(img, 20, 20, resize_strategy="letterbox", pad_value=77, pad_position="top_left")
+        self.assertEqual(lb_tl.shape, (20, 20, 3))
+        self.assertEqual(tuple(lb_tl[2, 2]), (200, 10, 20))
+        self.assertTrue(np.all(lb_tl[-1, -1] == 77))
+
+        # 2. center_crop preserves aspect and crops sides -> no padding pixels
+        cc = preprocess_image(img, 10, 10, resize_strategy="center_crop", interpolation="nearest")
+        self.assertEqual(cc.shape, (10, 10, 3))
+        self.assertEqual(tuple(cc[5, 0]), (200, 10, 20))
+        self.assertEqual(tuple(cc[5, -1]), (30, 40, 220))
+
+        # 3. stretch fills target directly with no padding
+        st = preprocess_image(img, 16, 8, resize_strategy="stretch", interpolation="bilinear")
+        self.assertEqual(st.shape, (16, 8, 3))
+        self.assertEqual(tuple(st[8, 0]), (200, 10, 20))
+        self.assertEqual(tuple(st[8, -1]), (30, 40, 220))
+
+        # 4. interpolation modes all succeed with expected output shape
+        for interp in ("nearest", "bilinear", "bicubic"):
+            out = preprocess_image(img, 12, 12, resize_strategy="stretch", interpolation=interp)
+            self.assertEqual(out.shape, (12, 12, 3))
+            self.assertEqual(out.dtype, np.uint8)
+
+        # 5. color_format: rgb vs bgr reverses channels
+        rgb_out = preprocess_image(img, 10, 10, resize_strategy="center_crop", interpolation="nearest", color_format="rgb")
+        bgr_out = preprocess_image(img, 10, 10, resize_strategy="center_crop", interpolation="nearest", color_format="bgr")
+        self.assertTrue(np.array_equal(rgb_out[..., ::-1], bgr_out))
+
+        # 6. invalid arguments raise ValueError
+        for bad_kwargs in (
+            {"resize_strategy": "warp"},
+            {"interpolation": "lanczos"},
+            {"pad_value": -1},
+            {"pad_value": 256},
+            {"pad_value": True},
+            {"pad_position": "bottom_right"},
+            {"color_format": "hsv"},
+        ):
+            with self.subTest(bad_kwargs=bad_kwargs), self.assertRaises(ValueError):
+                preprocess_image(img, 10, 10, **bad_kwargs)
+
+        # 7. cache-hash invalidation across every preprocessing parameter
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            imgs_dir = root / "calibration" / "images"
+            imgs_dir.mkdir(parents=True)
+            img_path = imgs_dir / "sample.png"
+            img.save(img_path)
+
+            base_hash = compute_calibration_spec_hash([img_path], 12, 12, "float32", "individual_nchw_float", 10, 42, "NCHW")
+            for mod_kwargs in (
+                {"resize_strategy": "center_crop"},
+                {"interpolation": "bicubic"},
+                {"pad_value": 0},
+                {"pad_position": "top_left"},
+                {"color_format": "bgr"},
+            ):
+                with self.subTest(mod_kwargs=mod_kwargs):
+                    mod_hash = compute_calibration_spec_hash(
+                        [img_path], 12, 12, "float32", "individual_nchw_float", 10, 42, "NCHW", **mod_kwargs
+                    )
+                    self.assertNotEqual(base_hash, mod_hash)
+
+            # Changing preprocessing setting in generate_calibration_dataset invalidates cache & rebuilds .npy
+            out_dir = root / "calibration"
+            generate_calibration_dataset(
+                imgs_dir, out_dir, 12, 12, resize_strategy="letterbox", pad_value=114, use_cache=True
+            )
+            arr_lb = np.load(out_dir / "00000.npy")
+            generate_calibration_dataset(
+                imgs_dir, out_dir, 12, 12, resize_strategy="center_crop", color_format="bgr", use_cache=True
+            )
+            arr_cc_bgr = np.load(out_dir / "00000.npy")
+            self.assertFalse(np.array_equal(arr_lb, arr_cc_bgr))
+
+    def test_preprocessing_config_templates_validation_and_manifest(self):
+        from app.core.converter import build_run_manifest
+        from app.vendors.deepx import DeepxAdapter
+        from app.vendors.hailo import HailoAdapter
+        from app.vendors.nxp import NxpAdapter
+        from app.vendors.qaihub import QaiHubAdapter
+        from app.vendors.qualcomm import QualcommAdapter
+
+        expected_defaults = {
+            "resize_strategy": "letterbox",
+            "interpolation": "bilinear",
+            "pad_value": 114,
+            "pad_position": "center",
+            "color_format": "rgb",
+        }
+        qaihub = QaiHubAdapter()
+        self.assertFalse(
+            any(f["key"].startswith("calibration.preprocessing.") for f in qaihub.config_fields)
+        )
+
+        for adapter_cls, base_cfg in (
+            (HailoAdapter, {"hardware": {"hw_arch": "hailo10h"}}),
+            (QualcommAdapter, {}),
+            (NxpAdapter, {"target": {"soc": "imx95"}}),
+            (DeepxAdapter, {"target": {"npu": "DX-M1"}}),
+        ):
+            adapter = adapter_cls()
+            with self.subTest(vendor=adapter.slug):
+                tpl = yaml.safe_load(adapter.config_template_path.read_text(encoding="utf-8"))
+                self.assertEqual(tpl["calibration"]["preprocessing"], expected_defaults)
+
+                fields_by_key = {f["key"]: f for f in adapter.config_fields}
+                for suffix in expected_defaults:
+                    self.assertIn(f"calibration.preprocessing.{suffix}", fields_by_key)
+                self.assertEqual(
+                    fields_by_key["calibration.preprocessing.pad_value"]["visible_when"],
+                    ("calibration.preprocessing.resize_strategy", "letterbox"),
+                )
+                self.assertEqual(
+                    fields_by_key["calibration.preprocessing.pad_position"]["visible_when"],
+                    ("calibration.preprocessing.resize_strategy", "letterbox"),
+                )
+
+                self.assertIsNone(
+                    adapter.config_error({**base_cfg, "calibration": {"preprocessing": expected_defaults}})
+                )
+                for bad_prep in (
+                    "not_a_dict",
+                    {"resize_strategy": "invalid"},
+                    {"interpolation": "invalid"},
+                    {"pad_value": -1},
+                    {"pad_value": 256},
+                    {"pad_value": True},
+                    {"pad_position": "bottom_right"},
+                    {"color_format": "rgba"},
+                ):
+                    err = adapter.config_error({**base_cfg, "calibration": {"preprocessing": bad_prep}})
+                    self.assertIsNotNone(err, f"Expected validation error for {adapter.slug}: {bad_prep}")
+
+        manifest = build_run_manifest(
+            run_id="prep_run_1",
+            vendor_slug="hailo",
+            status="completed",
+            effective_config={
+                "model": {"path": "models/m.onnx"},
+                "calibration": {
+                    "directory": "calibration/",
+                    "preprocessing": {
+                        "resize_strategy": "center_crop",
+                        "interpolation": "bicubic",
+                        "pad_value": 0,
+                        "pad_position": "top_left",
+                        "color_format": "bgr",
+                    },
+                },
+            },
+            model_file=None,
+            root=None,
+            image_provenance={"image": "hailo-local:5.3", "image_id": None, "repo_digests": [], "labels": {}, "sdk_version": "5.3"},
+            artifact_name="model.hef",
+            artifact_paths=[],
+            latency_ms=None,
+            fps=None,
+        )
+        self.assertEqual(
+            manifest["effective_config"]["calibration"]["preprocessing"]["resize_strategy"],
+            "center_crop",
+        )
+        self.assertEqual(
+            manifest["effective_config"]["calibration"]["preprocessing"]["color_format"],
+            "bgr",
+        )
+
+    def test_build_preprocessing_preview(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing_dir = root / "does_not_exist"
+            self.assertIsNone(build_preprocessing_preview(missing_dir, 16, 16))
+
+            empty_dir = root / "empty"
+            empty_dir.mkdir()
+            self.assertIsNone(build_preprocessing_preview(empty_dir, 16, 16))
+
+            imgs_dir = root / "images"
+            imgs_dir.mkdir()
+            # Image 0: red/blue 20x10 landscape
+            raw0 = np.zeros((10, 20, 3), dtype=np.uint8)
+            raw0[:, :10] = [200, 10, 20]
+            raw0[:, 10:] = [30, 40, 220]
+            Image.fromarray(raw0, mode="RGB").save(imgs_dir / "a_first.png")
+
+            # Image 1: solid green 8x8 square
+            raw1 = np.full((8, 8, 3), [10, 180, 20], dtype=np.uint8)
+            Image.fromarray(raw1, mode="RGB").save(imgs_dir / "b_second.png")
+
+            preview = build_preprocessing_preview(
+                imgs_dir,
+                target_h=16,
+                target_w=16,
+                preprocessing_cfg={
+                    "resize_strategy": "letterbox",
+                    "interpolation": "nearest",
+                    "pad_value": 114,
+                    "pad_position": "center",
+                    "color_format": "bgr",
+                },
+                dtype="float32",
+                sample_index=0,
+            )
+            self.assertIsNotNone(preview)
+            assert preview is not None
+            self.assertTrue(preview["original_data_uri"].startswith("data:image/png;base64,"))
+            self.assertTrue(preview["preprocessed_data_uri"].startswith("data:image/png;base64,"))
+            self.assertEqual(preview["total_images"], 2)
+            self.assertEqual(preview["sample_index"], 0)
+            self.assertEqual(preview["original_meta"]["filename"], "a_first.png")
+            self.assertEqual(preview["original_meta"]["shape"], "10 x 20 x 3")
+            self.assertEqual(preview["original_meta"]["dtype"], "uint8")
+            self.assertEqual(preview["original_meta"]["value_range"], "10–220")
+            self.assertEqual(preview["preprocessed_meta"]["shape"], "16 x 16 x 3")
+            self.assertEqual(preview["preprocessed_meta"]["dtype"], "float32")
+            self.assertEqual(preview["preprocessed_meta"]["color_format"], "bgr")
+            self.assertEqual(preview["preprocessed_meta"]["value_range"], "10–220")
+
+            # Sample index wraps across multiple images
+            wrapped = build_preprocessing_preview(
+                imgs_dir,
+                target_h=12,
+                target_w=12,
+                preprocessing_cfg={"resize_strategy": "stretch", "color_format": "rgb"},
+                dtype="uint8",
+                sample_index=3,
+            )
+            self.assertIsNotNone(wrapped)
+            assert wrapped is not None
+            self.assertEqual(wrapped["sample_index"], 1)
+            self.assertEqual(wrapped["original_meta"]["filename"], "b_second.png")
+            self.assertEqual(wrapped["preprocessed_meta"]["shape"], "12 x 12 x 3")
+            self.assertEqual(wrapped["preprocessed_meta"]["dtype"], "uint8")
 
 
 if __name__ == '__main__':

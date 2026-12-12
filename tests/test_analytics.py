@@ -71,12 +71,17 @@ class HailoAnalyticsAdapterTests(unittest.TestCase):
                 basic_sections.append(sec)
         self.assertEqual(basic_sections, ["Hardware", "Calibration", "Analytics"])
 
-        # Calibration section includes calibration.directory followed immediately by optimize.normalization.*
+        # Calibration section includes calibration.directory, preprocessing.*, and optimize.normalization.*
         calib_keys = [f["key"] for f in basic_fields if f["section"] == "Calibration"]
         self.assertEqual(
             calib_keys,
             [
                 "calibration.directory",
+                "calibration.preprocessing.resize_strategy",
+                "calibration.preprocessing.interpolation",
+                "calibration.preprocessing.pad_value",
+                "calibration.preprocessing.pad_position",
+                "calibration.preprocessing.color_format",
                 "optimize.normalization.preset",
                 "optimize.normalization.mean",
                 "optimize.normalization.std",
@@ -1092,6 +1097,77 @@ class HailoSmartDefaultsAndSuggestionsTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(patched.count("quantization_param(conv_worst, precision_mode=a16_w16)"), 1)
         self.assertIn("quantization_param(fc_head, precision_mode=a16_w16)", patched)
+
+        # config_error validates optimize.layer_overrides syntax strictly
+        base_cfg = {"hardware": {"hw_arch": "hailo10h"}}
+        self.assertIsNone(
+            adapter.config_error(
+                {**base_cfg, "optimize": {"layer_overrides": ["quantization_param(model/conv1, precision_mode=a16_w16)"]}}
+            )
+        )
+        self.assertIsNone(
+            adapter.config_error(
+                {**base_cfg, "optimize": {"layer_overrides": "quantization_param(conv1, precision_mode=a16_w16)\nquantization_param(conv2, precision_mode=a16_w16)"}}
+            )
+        )
+        for bad_overrides in (
+            123,
+            [123],
+            ["quantization_param(conv1, precision_mode=a16_w16"],
+            ["quantization_param(conv1, precision_mode=a16_w16); import os"],
+            ["quantization_param(conv1, precision_mode=a16_w16) && echo pwn"],
+            ["not_valid_syntax"],
+        ):
+            with self.subTest(bad_overrides=bad_overrides):
+                err = adapter.config_error({**base_cfg, "optimize": {"layer_overrides": bad_overrides}})
+                self.assertIsNotNone(err)
+                self.assertIn("override", err.lower())
+
+    def test_extract_hailo_layer_snr_from_har_zip_archive(self):
+        import zipfile as _zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            har_path = Path(tmp) / "model.optimized.har"
+            with _zipfile.ZipFile(har_path, "w") as zf:
+                zf.writestr(
+                    "model.hn",
+                    json.dumps(
+                        {
+                            "layers": {
+                                "input_layer1": {"type": "input_layer"},
+                                "conv1": {"type": "conv"},
+                                "conv2": {"type": "conv"},
+                                "output_layer1": {"type": "output_layer"},
+                            }
+                        }
+                    ),
+                )
+                zf.writestr(
+                    "noise_analysis.json",
+                    json.dumps(
+                        {
+                            "layer_noise": {
+                                "conv1": {"snr_db": 6.25},
+                                "conv2": {"snr_db": 18.9},
+                            }
+                        }
+                    ),
+                )
+
+            fake_runner = MagicMock()
+            fake_runner.get_hn_dict.return_value = {}
+            fake_runner.get_params_statistics.return_value = None
+            fake_runner.profile.return_value = None
+
+            low_snr, total_layers, note = hailo_converter_mod.extract_hailo_layer_snr(
+                fake_runner, har_path=har_path
+            )
+            self.assertIsNone(note)
+            self.assertEqual(total_layers, 4)
+            self.assertEqual(
+                low_snr,
+                [{"name": "conv1", "snr_db": 6.25, "layer_type": "conv"}],
+            )
 
     async def test_apply_suggested_overrides_button_updates_config_yaml(self):
         with tempfile.TemporaryDirectory() as tmp:

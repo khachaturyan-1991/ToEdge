@@ -545,12 +545,20 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                         cur = parent
                     return False
 
+                prep_labels = {
+                    'Resize Strategy',
+                    'Interpolation',
+                    'Pad Value (0–255)',
+                    'Pad Position',
+                    'Color Format',
+                }
                 for slug, adapter_cls, expected_top_labels in (
                     (
                         'qualcomm',
                         QualcommAdapter,
                         {
                             'Calibration Directory',
+                            *prep_labels,
                             'Calibration Sample Count',
                             'Quantization Sensitivity Analysis',
                         },
@@ -562,6 +570,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                         {
                             'Target Chip Architecture',
                             'Calibration Directory',
+                            *prep_labels,
                             'Input Normalization',
                             'Normalization Mean (RGB)',
                             'Normalization Std (RGB)',
@@ -576,6 +585,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                         {
                             'Target SoC',
                             'Calibration Directory',
+                            *prep_labels,
                             'Calibration Sample Count',
                             'Quantization Sensitivity Analysis',
                         },
@@ -586,6 +596,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                         {
                             'Target NPU',
                             'Calibration Directory',
+                            *prep_labels,
                             'Calibration Sample Count',
                             'Quantization Sensitivity Analysis',
                         },

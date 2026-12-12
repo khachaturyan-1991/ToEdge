@@ -10,8 +10,13 @@ import re
 from typing import Literal
 
 from app.core.calibration_pipeline import (
+    COLOR_FORMATS,
     CalibrationFormat,
+    DEFAULT_PREPROCESSING_CONFIG,
     DEFAULT_SYNTHETIC_SAMPLES,
+    INTERPOLATION_MODES,
+    PAD_POSITIONS,
+    RESIZE_STRATEGIES,
     generate_calibration_dataset,
     generate_synthetic_calibration_dataset,
     resolve_target_hw_and_dtype,
@@ -80,6 +85,162 @@ def validate_positive_analytics_int(value: object, field_key: str, vendor_label:
             return f"{vendor_label} '{field_key}' must be an integer >= 1, got {value!r}."
         return None
     return f"{vendor_label} '{field_key}' must be an integer >= 1, got {value!r}."
+
+
+def validate_preprocessing_config(prep_cfg: object) -> str | None:
+    """Validate `calibration.preprocessing` settings and return an error message if invalid, else None."""
+    if prep_cfg is None:
+        return None
+    if not isinstance(prep_cfg, dict):
+        return "Calibration 'preprocessing' configuration must be a YAML mapping (dict)."
+
+    strategy = prep_cfg.get("resize_strategy")
+    if strategy is not None:
+        norm_s = str(strategy).strip().lower()
+        if norm_s not in RESIZE_STRATEGIES:
+            return (
+                f"Unsupported calibration.preprocessing.resize_strategy {strategy!r} "
+                f"(expected one of {', '.join(RESIZE_STRATEGIES)})."
+            )
+
+    interp = prep_cfg.get("interpolation")
+    if interp is not None:
+        norm_i = str(interp).strip().lower()
+        if norm_i not in INTERPOLATION_MODES:
+            return (
+                f"Unsupported calibration.preprocessing.interpolation {interp!r} "
+                f"(expected one of {', '.join(INTERPOLATION_MODES)})."
+            )
+
+    pad_val = prep_cfg.get("pad_value")
+    if pad_val is not None:
+        if isinstance(pad_val, bool):
+            return f"calibration.preprocessing.pad_value must be an integer in 0..255, got {pad_val!r}."
+        if isinstance(pad_val, float):
+            if not math.isfinite(pad_val) or not pad_val.is_integer():
+                return f"calibration.preprocessing.pad_value must be an integer in 0..255, got {pad_val!r}."
+            parsed_pad = int(pad_val)
+        elif isinstance(pad_val, int):
+            parsed_pad = pad_val
+        elif isinstance(pad_val, str):
+            s = pad_val.strip()
+            if not s or not re.fullmatch(r"[+-]?\d+", s):
+                return f"calibration.preprocessing.pad_value must be an integer in 0..255, got {pad_val!r}."
+            parsed_pad = int(s)
+        else:
+            return f"calibration.preprocessing.pad_value must be an integer in 0..255, got {pad_val!r}."
+        if not (0 <= parsed_pad <= 255):
+            return f"calibration.preprocessing.pad_value must be in range 0..255, got {parsed_pad}."
+
+    pad_pos = prep_cfg.get("pad_position")
+    if pad_pos is not None:
+        norm_p = str(pad_pos).strip().lower()
+        if norm_p not in PAD_POSITIONS:
+            return (
+                f"Unsupported calibration.preprocessing.pad_position {pad_pos!r} "
+                f"(expected one of {', '.join(PAD_POSITIONS)})."
+            )
+
+    color_fmt = prep_cfg.get("color_format")
+    if color_fmt is not None:
+        norm_c = str(color_fmt).strip().lower()
+        if norm_c not in COLOR_FORMATS:
+            return (
+                f"Unsupported calibration.preprocessing.color_format {color_fmt!r} "
+                f"(expected one of {', '.join(COLOR_FORMATS)})."
+            )
+
+    return None
+
+
+def preprocessing_config_fields(
+    *,
+    section: str = "Calibration",
+    icon: str = "tune",
+    advanced: bool = False,
+) -> list[dict]:
+    """Return shared Calibration image preprocessing field specs for local calibration vendors."""
+    return [
+        {
+            "key": "calibration.preprocessing.resize_strategy",
+            "label": "Resize Strategy",
+            "type": "select",
+            "options": list(RESIZE_STRATEGIES),
+            "option_labels": {
+                "letterbox": "Letterbox (aspect-preserving + pad)",
+                "center_crop": "Center Crop (aspect-preserving)",
+                "stretch": "Stretch (direct resize)",
+            },
+            "default": DEFAULT_PREPROCESSING_CONFIG["resize_strategy"],
+            "required": False,
+            "advanced": advanced,
+            "help": "How uploaded calibration images are resized to match the model's input resolution.",
+            "section": section,
+            "icon": icon,
+        },
+        {
+            "key": "calibration.preprocessing.interpolation",
+            "label": "Interpolation",
+            "type": "select",
+            "options": list(INTERPOLATION_MODES),
+            "option_labels": {
+                "nearest": "Nearest",
+                "bilinear": "Bilinear",
+                "bicubic": "Bicubic",
+            },
+            "default": DEFAULT_PREPROCESSING_CONFIG["interpolation"],
+            "required": False,
+            "advanced": advanced,
+            "help": "Resampling filter used during image resizing.",
+            "section": section,
+            "icon": icon,
+        },
+        {
+            "key": "calibration.preprocessing.pad_value",
+            "label": "Pad Value (0–255)",
+            "type": "number",
+            "default": DEFAULT_PREPROCESSING_CONFIG["pad_value"],
+            "required": False,
+            "advanced": advanced,
+            "visible_when": ("calibration.preprocessing.resize_strategy", "letterbox"),
+            "help": "Constant fill value (0–255) applied to letterbox padding borders.",
+            "section": section,
+            "icon": icon,
+        },
+        {
+            "key": "calibration.preprocessing.pad_position",
+            "label": "Pad Position",
+            "type": "select",
+            "options": list(PAD_POSITIONS),
+            "option_labels": {
+                "center": "Center",
+                "top_left": "Top-Left",
+            },
+            "default": DEFAULT_PREPROCESSING_CONFIG["pad_position"],
+            "required": False,
+            "advanced": advanced,
+            "visible_when": ("calibration.preprocessing.resize_strategy", "letterbox"),
+            "help": "Placement of the resized image inside the letterbox canvas.",
+            "section": section,
+            "icon": icon,
+        },
+        {
+            "key": "calibration.preprocessing.color_format",
+            "label": "Color Format",
+            "type": "select",
+            "options": list(COLOR_FORMATS),
+            "option_labels": {
+                "rgb": "RGB",
+                "bgr": "BGR",
+            },
+            "default": DEFAULT_PREPROCESSING_CONFIG["color_format"],
+            "required": False,
+            "advanced": advanced,
+            "help": "Channel order emitted in prepared calibration tensors.",
+            "section": section,
+            "icon": icon,
+        },
+    ]
 
 
 class VendorAdapter(ABC):
@@ -241,11 +402,31 @@ class VendorAdapter(ABC):
         """Optional hook called after ONNX upload & profiling; returns `{dotted_key: value}` config updates."""
         return {}
 
+    def preprocessing_config_error(self, config: dict) -> str | None:
+        """Validate `calibration.preprocessing` if present in `config`."""
+        cal_cfg = (config or {}).get("calibration")
+        if isinstance(cal_cfg, dict) and "preprocessing" in cal_cfg:
+            return validate_preprocessing_config(cal_cfg.get("preprocessing"))
+        return None
+
+    @staticmethod
+    def preprocessing_config_fields(
+        *,
+        section: str = "Calibration",
+        icon: str = "tune",
+        advanced: bool = False,
+    ) -> list[dict]:
+        """Convenience static accessor for `preprocessing_config_fields()`."""
+        return preprocessing_config_fields(section=section, icon=icon, advanced=advanced)
+
     def prepare_calibration(self, config: dict, dest_dir: Path | None = None) -> int:
         """Convert staged calibration/images/* into vendor .npy tensor(s) in dest_dir."""
         cal_dir = dest_dir or (self.cmon_dir / "calibration")
         images_dir = cal_dir / "images"
         target_h, target_w, dtype, layout = resolve_target_hw_dtype_and_layout(config, self.cmon_dir)
+        cal_cfg = (config or {}).get("calibration") or {}
+        prep_cfg = cal_cfg.get("preprocessing") if isinstance(cal_cfg, dict) else None
+        prep = prep_cfg if isinstance(prep_cfg, dict) else {}
         return generate_calibration_dataset(
             images_dir=images_dir,
             output_dir=cal_dir,
@@ -256,6 +437,12 @@ class VendorAdapter(ABC):
             max_samples=self.max_calibration_samples,
             overwrite=True,
             layout=layout,
+            use_cache=True,
+            resize_strategy=str(prep.get("resize_strategy") or DEFAULT_PREPROCESSING_CONFIG["resize_strategy"]),
+            interpolation=str(prep.get("interpolation") or DEFAULT_PREPROCESSING_CONFIG["interpolation"]),
+            pad_value=int(prep["pad_value"]) if prep.get("pad_value") is not None else int(DEFAULT_PREPROCESSING_CONFIG["pad_value"]),
+            pad_position=str(prep.get("pad_position") or DEFAULT_PREPROCESSING_CONFIG["pad_position"]),
+            color_format=str(prep.get("color_format") or DEFAULT_PREPROCESSING_CONFIG["color_format"]),
         )
 
     def prepare_synthetic_calibration(

@@ -13,8 +13,10 @@ from nicegui import ui, run as ng_run
 from app.core.analytics import is_vendor_analytics_running, load_analytics_summary
 from app.core.calibration_pipeline import (
     ALLOWED_IMAGE_EXTS,
+    build_preprocessing_preview,
     deduplicate_image_filename,
     detect_calibration_source,
+    resolve_target_hw_dtype_and_layout,
 )
 from app.core.config import get_nested, set_nested
 from app.core.converter import get_export_lock
@@ -182,6 +184,10 @@ def render_config_form(
     def _render_fields_list(fields: list[dict]) -> None:
         current_section = None
         section_container = None
+        last_prep_key = next(
+            (f["key"] for f in reversed(fields) if str(f.get("key", "")).startswith("calibration.preprocessing.")),
+            None,
+        )
         for field in fields:
             section = field.get("section", "General")
             if section != current_section:
@@ -343,7 +349,20 @@ def render_config_form(
                             field_updaters[key] = lambda v, fn=slider_updaters[key]: fn(int(v))
                         continue
                     elif ftype == "folder":
-                        _render_folder_field(adapter, config, key, help_text, wrapped_autosave, ui_mod, run_mod)
+                        _render_folder_field(
+                            adapter,
+                            config,
+                            key,
+                            help_text,
+                            wrapped_autosave,
+                            ui_mod,
+                            run_mod,
+                            on_uploaded=lambda: (
+                                select_updaters["__refresh_preprocessing_preview__"]()
+                                if callable(select_updaters.get("__refresh_preprocessing_preview__"))
+                                else None
+                            ),
+                        )
                         continue
                     elif ftype == "file":
                         _render_file_field(
@@ -414,6 +433,15 @@ def render_config_form(
 
                     if help_text:
                         ui_mod.label(help_text).classes("config-field-help")
+
+            if last_prep_key is not None and key == last_prep_key:
+                _render_preprocessing_preview(
+                    adapter,
+                    config,
+                    select_updaters,
+                    conditional_refreshers,
+                    ui_mod,
+                )
 
         if current_section is not None and section_container is not None:
             section_container.__exit__(None, None, None)
@@ -508,7 +536,16 @@ def _render_slider_field(
         ui_mod.label(help_text).classes("config-field-help")
 
 
-def _render_folder_field(adapter, config: dict, key: str, help_text: str, autosave_fn, ui_mod, run_mod) -> None:
+def _render_folder_field(
+    adapter,
+    config: dict,
+    key: str,
+    help_text: str,
+    autosave_fn,
+    ui_mod,
+    run_mod,
+    on_uploaded: Callable[[], None] | None = None,
+) -> None:
     cal_dir = adapter.cmon_dir / "calibration"
     cal_src = detect_calibration_source(cal_dir)
     existing_count = len(list(cal_dir.glob("*.npy"))) if cal_dir.is_dir() else 0
@@ -614,6 +651,8 @@ def _render_folder_field(adapter, config: dict, key: str, help_text: str, autosa
             )
             cal_status.set_text(f"Converted {processed} image(s) to .npy in calibration/{dup_note}")
             cal_status.classes(replace="text-sm text-positive")
+            if callable(on_uploaded):
+                on_uploaded()
         except Exception as exc:
             cal_status.set_text(f"Calibration upload failed: {exc}")
             cal_status.classes(replace="text-sm text-negative")
@@ -646,6 +685,96 @@ def _render_folder_field(adapter, config: dict, key: str, help_text: str, autosa
     cal_status = ui_mod.label(cal_status_text).classes("text-sm")
     if help_text:
         ui_mod.label(help_text).classes("config-field-help")
+
+
+def _render_preprocessing_preview(
+    adapter,
+    config: dict,
+    select_updaters: dict[str, Callable],
+    conditional_refreshers: list[Callable[[], None]],
+    ui_mod,
+) -> None:
+    """Render a vendor-agnostic side-by-side Original vs. Preprocessed calibration preview."""
+    preview_state: dict[str, int] = {"index": 0, "total": 0}
+
+    with ui_mod.element("div").classes("prep-preview-box") as preview_box:
+        with ui_mod.row().classes("items-center justify-between w-full gap-2 q-mb-sm"):
+            ui_mod.label("Preprocessing Preview").classes("prep-preview-title")
+            with ui_mod.row().classes("items-center gap-2") as nav_row:
+                prev_btn = ui_mod.button(icon="chevron_left").props("flat dense round")
+                sample_lbl = ui_mod.label("").classes("text-xs").style("color: var(--text-secondary);")
+                next_btn = ui_mod.button(icon="chevron_right").props("flat dense round")
+
+        content_row = ui_mod.element("div").classes("prep-preview-grid")
+
+    def _refresh_preview() -> None:
+        raw_cal = str(get_nested(config, "calibration.directory") or "calibration/").strip() or "calibration/"
+        try:
+            cal_dir = local_model_path(adapter.cmon_dir, raw_cal)
+        except Exception:
+            preview_box.set_visibility(False)
+            return
+
+        images_dir = cal_dir / "images"
+        try:
+            target_h, target_w, dtype, _ = resolve_target_hw_dtype_and_layout(config, adapter.cmon_dir)
+        except Exception:
+            target_h, target_w, dtype = 224, 224, "float32"
+
+        prep_cfg = get_nested(config, "calibration.preprocessing")
+        preview = build_preprocessing_preview(
+            images_dir=images_dir,
+            target_h=target_h,
+            target_w=target_w,
+            preprocessing_cfg=prep_cfg if isinstance(prep_cfg, dict) else {},
+            dtype=dtype,
+            sample_index=preview_state["index"],
+        )
+        if preview is None:
+            preview_box.set_visibility(False)
+            return
+
+        preview_state["index"] = int(preview["sample_index"])
+        preview_state["total"] = int(preview["total_images"])
+        preview_box.set_visibility(True)
+
+        has_multiple = preview_state["total"] > 1
+        nav_row.set_visibility(has_multiple)
+        if has_multiple:
+            sample_lbl.set_text(f"{preview_state['index'] + 1} / {preview_state['total']}")
+
+        orig_meta = preview["original_meta"]
+        prep_meta = preview["preprocessed_meta"]
+        strategy_lbl = str(prep_meta["resize_strategy"]).replace("_", " ").title()
+        color_note = " · BGR (displayed as RGB)" if prep_meta["color_format"] == "bgr" else " · RGB"
+
+        content_row.clear()
+        with content_row:
+            with ui_mod.element("div").classes("prep-preview-pane"):
+                ui_mod.label(f"Original — {orig_meta['filename']}").classes("prep-preview-caption")
+                ui_mod.image(preview["original_data_uri"]).classes("prep-preview-img")
+                ui_mod.label(
+                    f"{orig_meta['shape']} · {orig_meta['dtype']} · range {orig_meta['value_range']}"
+                ).classes("prep-preview-meta")
+            with ui_mod.element("div").classes("prep-preview-pane"):
+                ui_mod.label(f"Preprocessed ({strategy_lbl}{color_note})").classes("prep-preview-caption")
+                ui_mod.image(preview["preprocessed_data_uri"]).classes("prep-preview-img")
+                ui_mod.label(
+                    f"{prep_meta['shape']} · {prep_meta['dtype']} · range {prep_meta['value_range']}"
+                ).classes("prep-preview-meta")
+
+    def _step_sample(delta: int) -> None:
+        if preview_state["total"] <= 1:
+            return
+        preview_state["index"] = (preview_state["index"] + delta) % preview_state["total"]
+        _refresh_preview()
+
+    prev_btn.on_click(lambda _e=None: _step_sample(-1))
+    next_btn.on_click(lambda _e=None: _step_sample(1))
+
+    conditional_refreshers.append(_refresh_preview)
+    select_updaters["__refresh_preprocessing_preview__"] = _refresh_preview
+    _refresh_preview()
 
 
 def _render_file_field(

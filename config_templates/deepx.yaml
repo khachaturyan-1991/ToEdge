@@ -6,6 +6,12 @@ target:
 
 calibration:
   directory: calibration/
+  preprocessing:
+    resize_strategy: letterbox
+    interpolation: bilinear
+    pad_value: 114
+    pad_position: center
+    color_format: rgb
   method: "ema"
   num_samples: 32
   normalization:

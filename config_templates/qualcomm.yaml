@@ -3,6 +3,12 @@ model:
 
 calibration:
   directory: calibration/
+  preprocessing:
+    resize_strategy: letterbox
+    interpolation: bilinear
+    pad_value: 114
+    pad_position: center
+    color_format: rgb
   normalization:
     preset: zero_one
     mean: [0.0, 0.0, 0.0]

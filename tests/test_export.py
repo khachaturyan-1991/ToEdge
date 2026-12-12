@@ -2024,9 +2024,17 @@ class ExportTests(unittest.TestCase):
             "nxp": NxpAdapter(),
             "deepx": DeepxAdapter(),
         }
+        prep_top = [
+            "calibration.preprocessing.resize_strategy",
+            "calibration.preprocessing.interpolation",
+            "calibration.preprocessing.pad_value",
+            "calibration.preprocessing.pad_position",
+            "calibration.preprocessing.color_format",
+        ]
         expected_top = {
             "qualcomm": [
                 "calibration.directory",
+                *prep_top,
                 "analytics.data_count",
                 "analytics.action",
             ],
@@ -2034,6 +2042,7 @@ class ExportTests(unittest.TestCase):
             "hailo": [
                 "hardware.hw_arch",
                 "calibration.directory",
+                *prep_top,
                 "optimize.normalization.preset",
                 "optimize.normalization.mean",
                 "optimize.normalization.std",
@@ -2044,12 +2053,14 @@ class ExportTests(unittest.TestCase):
             "nxp": [
                 "target.soc",
                 "calibration.directory",
+                *prep_top,
                 "analytics.data_count",
                 "analytics.action",
             ],
             "deepx": [
                 "target.npu",
                 "calibration.directory",
+                *prep_top,
                 "analytics.data_count",
                 "analytics.action",
             ],

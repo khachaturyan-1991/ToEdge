@@ -13,6 +13,7 @@ import time
 from uuid import uuid4
 
 from app.core.calibration_pipeline import (
+    ALLOWED_IMAGE_EXTS,
     DEFAULT_SYNTHETIC_SAMPLES,
     SYNTHETIC_CALIBRATION_BADGE,
     detect_calibration_source,
@@ -1073,7 +1074,10 @@ class ConversionJob:
                     if (
                         real_adapter is not None
                         and (dst_cal / 'images').is_dir()
-                        and not any(dst_cal.glob('*.npy'))
+                        and any(
+                            p.is_file() and p.suffix.lower() in ALLOWED_IMAGE_EXTS
+                            for p in (dst_cal / 'images').rglob('*')
+                        )
                     ):
                         real_adapter.prepare_calibration(self.config, dest_dir=dst_cal)
                     if dst_cal.is_dir():
