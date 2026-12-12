@@ -93,16 +93,16 @@ class HailoAnalyticsAdapterTests(unittest.TestCase):
         analytics_fields = [f for f in basic_fields if f["section"] == "Analytics"]
         self.assertEqual(
             [f["key"] for f in analytics_fields],
-            ["analytics.data_count", "analytics.batch_size", "analytics.action"],
+            ["analytics.data_count", "analytics.dataset_directory", "analytics.batch_size", "analytics.action"],
         )
-        panel_spec = analytics_fields[2]
+        panel_spec = analytics_fields[-1]
         self.assertEqual(panel_spec["type"], "analytics_panel")
         self.assertTrue(panel_spec.get("optional"))
         self.assertFalse(panel_spec.get("required", True))
 
         # Template includes default analytics settings
         tpl = load_config(str(hailo.config_template_path))
-        self.assertEqual(tpl["analytics"], {"data_count": 16, "batch_size": 2})
+        self.assertEqual(tpl["analytics"], {"data_count": 64, "batch_size": 2, "dataset_directory": ""})
 
     def test_config_error_validates_analytics_data_count_and_batch_size(self):
         hailo = HailoAdapter()
@@ -1556,6 +1556,168 @@ class HailoSmartDefaultsAndSuggestionsTests(unittest.IsolatedAsyncioTestCase):
                 saved_cfg["optimize"]["layer_overrides"],
                 ["quantization_param(conv23, precision_mode=a16_w16)"],
             )
+
+
+    def test_hailo_analytics_defaults_separate_dataset_and_synthetic_guard(self):
+        import yaml
+        from app.core.analytics import (
+            build_analytics_run_identity,
+            detect_analytics_dataset_provenance,
+            evaluate_analytics_freshness,
+        )
+
+        adapter = HailoAdapter()
+        tpl = yaml.safe_load(adapter.config_template_path.read_text(encoding="utf-8"))
+        self.assertEqual(tpl["analytics"]["data_count"], 64)
+        self.assertEqual(tpl["analytics"]["dataset_directory"], "")
+
+        fields_by_key = {f["key"]: f for f in adapter.config_fields}
+        self.assertEqual(fields_by_key["analytics.data_count"]["label"], "Noise Analysis Sample Count")
+        self.assertEqual(fields_by_key["analytics.data_count"]["default"], 64)
+        self.assertIn(">= 64", fields_by_key["analytics.data_count"]["help"])
+        self.assertIn("analytics.dataset_directory", fields_by_key)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon = Path(tmp)
+            _write_rgb_onnx(cmon / "models" / "m.onnx", [1, 3, 16, 16])
+            cal_dir = cmon / "calibration"
+            cal_dir.mkdir()
+            np.save(cal_dir / "data.npy", np.zeros((4, 16, 16, 3), dtype=np.uint8))
+
+            class _ProvHailo(HailoAdapter):
+                @property
+                def active_config_path(self) -> Path:
+                    return cmon / "config.yaml"
+
+            p_adapter = _ProvHailo()
+            # 1. Random mode -> synthetic_random
+            prov_rand = detect_analytics_dataset_provenance(
+                cmon, {"inputs": {"calibration": {"mode": "random"}}}
+            )
+            self.assertEqual(prov_rand["analysis_dataset_source"], "synthetic_random")
+            self.assertTrue(prov_rand["is_synthetic"])
+            self.assertTrue(prov_rand["smoke_test_only"])
+
+            # 2. Separate analysis dataset -> separate + hashed
+            sep_dir = cmon / "analytics_data"
+            sep_dir.mkdir()
+            np.save(sep_dir / "data.npy", np.ones((8, 16, 16, 3), dtype=np.uint8))
+            cfg_sep = {
+                "model": {"path": "models/m.onnx"},
+                "hardware": {"hw_arch": "hailo10h"},
+                "calibration": {"directory": "calibration/"},
+                "analytics": {"data_count": 64, "batch_size": 2, "dataset_directory": "analytics_data"},
+            }
+            ident = build_analytics_run_identity(p_adapter, cfg_sep)
+            self.assertEqual(ident["analysis_dataset_source"], "separate")
+            self.assertFalse(ident["is_synthetic"])
+            self.assertIsNotNone(ident["analysis_dataset_hash"])
+
+            # Modifying separate dataset invalidates freshness
+            np.save(sep_dir / "data.npy", np.full((8, 16, 16, 3), 2, dtype=np.uint8))
+            freshness = evaluate_analytics_freshness(
+                p_adapter, cfg_sep, {"low_snr_layers": [], "run_identity": ident}
+            )
+            self.assertTrue(freshness["is_stale"])
+
+    def test_hailo_worker_separate_analysis_dataset_and_effective_count_reporting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cal_dir = root / "calibration"
+            cal_dir.mkdir()
+            cal_npy = cal_dir / "data.npy"
+            np.save(cal_npy, np.zeros((10, 16, 16, 3), dtype=np.uint8))
+
+            sep_dir = root / "analytics_data"
+            sep_dir.mkdir()
+            sep_npy = sep_dir / "data.npy"
+            np.save(sep_npy, np.ones((12, 16, 16, 3), dtype=np.uint8))
+
+            onnx_path = root / "models" / "m.onnx"
+            onnx_path.parent.mkdir()
+            _write_rgb_onnx(onnx_path, [1, 3, 16, 16])
+
+            alls_path = root / "model_script.alls"
+            alls_path.write_text("normalization1 = normalization([0, 0, 0], [255, 255, 255])\n", encoding="utf-8")
+
+            out_dir = root / "output"
+            cfg = {
+                "project": {"workdir": str(root)},
+                "hardware": {"hw_arch": "hailo10h"},
+                "model": {"path": str(onnx_path)},
+                "inputs": {"onnx": str(onnx_path), "calibration": {"mode": "npy", "path": str(cal_npy)}},
+                "calibration": {"directory": str(cal_dir)},
+                "optimize": {"model_script": str(alls_path)},
+                "analytics": {"data_count": 64, "batch_size": 4, "dataset_directory": str(sep_dir)},
+                "output": {"directory": str(out_dir), "name": "m"},
+            }
+
+            fake_runner = MagicMock()
+            fake_runner.get_hn_dict.return_value = {
+                "layers": {
+                    "input_layer1": {"type": "input_layer"},
+                    "conv1": {"type": "conv"},
+                    "output_layer1": {"type": "output_layer"},
+                }
+            }
+            fake_runner.get_params_statistics.return_value = {
+                "m/conv1/layer_noise_analysis/noise_results/output_layer1": 18.0
+            }
+            fake_runner.save_har.side_effect = lambda p: Path(p).write_bytes(b"HAR")
+
+            def _fake_sub(cmd, check=False, **kwargs):
+                Path(cmd[4]).write_text("<html>Report</html>", encoding="utf-8")
+                return Mock(returncode=0)
+
+            with (
+                patch.object(hailo_converter_mod, "ClientRunner", MagicMock(return_value=fake_runner)),
+                patch.object(hailo_converter_mod.subprocess, "run", side_effect=_fake_sub),
+            ):
+                hailo_converter_mod.Converter(cfg).run_analytics()
+
+            # optimize() received calibration_dataset (10 samples), analyze_noise() received sep_npy (12 samples)
+            self.assertEqual(fake_runner.optimize.call_args.args[0].shape[0], 10)
+            fake_runner.analyze_noise.assert_called_once_with(str(sep_npy), batch_size=4, data_count=12)
+
+            summary = json.loads((out_dir / "analytics_summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary["requested_data_count"], 64)
+            self.assertEqual(summary["effective_data_count"], 12)
+            self.assertEqual(summary["available_samples"], 12)
+            self.assertEqual(summary["dataset_source"], "separate")
+            self.assertFalse(summary["is_synthetic"])
+            self.assertTrue(summary["is_limited_diagnostic"])
+            self.assertTrue(any("12/64" in w for w in summary["diagnostic_warnings"]))
+
+            # >= 64 samples sets is_limited_diagnostic=False
+            np.save(sep_npy, np.ones((64, 16, 16, 3), dtype=np.uint8))
+            fake_runner.analyze_noise.reset_mock()
+            with (
+                patch.object(hailo_converter_mod, "ClientRunner", MagicMock(return_value=fake_runner)),
+                patch.object(hailo_converter_mod.subprocess, "run", side_effect=_fake_sub),
+            ):
+                hailo_converter_mod.Converter(cfg).run_analytics()
+            summary64 = json.loads((out_dir / "analytics_summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(summary64["effective_data_count"], 64)
+            self.assertFalse(summary64["is_limited_diagnostic"])
+
+    def test_ui_diagnostic_badges_and_synthetic_apply_guard(self):
+        from app.ui.components import _classify_analytics_snr_pills, _format_analytics_summary_status
+
+        status_clamped = _format_analytics_summary_status(
+            {"data_count": 16, "requested_data_count": 64, "batch_size": 2}
+        )
+        self.assertIn("Effective: 16 / 64 requested (batch 2)", status_clamped)
+
+        pills_sep = [p[0] for p in _classify_analytics_snr_pills({"dataset_source": "separate", "low_snr_layers": []})]
+        self.assertTrue(any("Separate analysis set" in t for t in pills_sep))
+
+        pills_reused = [p[0] for p in _classify_analytics_snr_pills({"dataset_source": "reused_calibration", "is_limited_diagnostic": True, "low_snr_layers": []})]
+        self.assertTrue(any("Reused calibration set" in t for t in pills_reused))
+        self.assertTrue(any("Limited diagnostic (< 64 samples)" in t for t in pills_reused))
+
+        pills_synth = [p[0] for p in _classify_analytics_snr_pills({"dataset_source": "synthetic_random", "is_synthetic": True, "low_snr_layers": []})]
+        self.assertTrue(any("Synthetic data — build smoke test only" in t for t in pills_synth))
+        self.assertTrue(any("Synthetic / Smoke Test Only" in t for t in pills_synth))
 
 
 if __name__ == "__main__":

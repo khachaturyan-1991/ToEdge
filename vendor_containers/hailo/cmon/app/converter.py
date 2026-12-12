@@ -1657,25 +1657,69 @@ class Converter:
                 )
 
             analytics_cfg = self.cfg.get("analytics", {}) or {}
-            raw_dc = analytics_cfg.get("data_count", 16)
+            raw_dc = analytics_cfg.get("data_count", 64)
             raw_bs = analytics_cfg.get("batch_size", 2)
-            requested_dc = max(1, int(raw_dc if raw_dc is not None else 16))
+            requested_dc = max(1, int(raw_dc if raw_dc is not None else 64))
             requested_bs = max(1, int(raw_bs if raw_bs is not None else 2))
 
+            noise_calib_path = calib_path
+            noise_dataset = calibration_dataset
+            dataset_source = "reused_calibration"
+            is_synthetic = False
+
+            raw_sep_dir = str(analytics_cfg.get("dataset_directory") or "").strip()
+            if raw_sep_dir:
+                sep_dir = self._resolve(raw_sep_dir)
+                sep_npy = (sep_dir / "data.npy") if sep_dir is not None else None
+                if sep_npy is not None and sep_npy.is_file():
+                    noise_calib_path = sep_npy
+                    noise_dataset = np.load(str(sep_npy))
+                    dataset_source = "separate"
+
+            if dataset_source != "separate":
+                cal_inp = inputs.get("calibration") if isinstance(inputs.get("calibration"), dict) else {}
+                if str(cal_inp.get("mode") or "").strip().lower() == "random":
+                    dataset_source = "synthetic_random"
+                    is_synthetic = True
+                else:
+                    spec_file = calib_path.parent / ".calibration_spec.json"
+                    if spec_file.is_file():
+                        try:
+                            spec_meta = json.loads(spec_file.read_text(encoding="utf-8"))
+                            if isinstance(spec_meta, dict) and spec_meta.get("source") == "synthetic":
+                                dataset_source = "synthetic_random"
+                                is_synthetic = True
+                        except Exception:
+                            pass
+
             available_samples = (
-                int(calibration_dataset.shape[0])
-                if calibration_dataset.ndim >= 1 and calibration_dataset.shape[0] > 0
+                int(noise_dataset.shape[0])
+                if noise_dataset.ndim >= 1 and noise_dataset.shape[0] > 0
                 else 1
             )
             data_count = max(1, min(requested_dc, available_samples))
             batch_size = max(1, min(requested_bs, data_count))
+            is_limited_diagnostic = data_count < 64
+            diagnostic_warnings: list[str] = []
+            if is_synthetic:
+                diagnostic_warnings.append(
+                    "Synthetic/random data used — smoke test only, not accuracy evidence."
+                )
+            elif dataset_source == "reused_calibration":
+                diagnostic_warnings.append(
+                    "Reusing calibration dataset (separate analysis set recommended)."
+                )
+            if is_limited_diagnostic:
+                diagnostic_warnings.append(
+                    f"Limited diagnostic: only {data_count}/64 recommended samples analyzed."
+                )
 
             print(
-                f"Running Hailo layer noise analysis (data_count={data_count}, batch_size={batch_size})...",
+                f"Running Hailo layer noise analysis (data_count={data_count}, batch_size={batch_size}, source={dataset_source})...",
                 flush=True,
             )
             runner.analyze_noise(
-                str(calib_path),
+                str(noise_calib_path),
                 batch_size=batch_size,
                 data_count=data_count,
             )
@@ -1709,6 +1753,13 @@ class Converter:
                 "model_name": model_name,
                 "generated_at": datetime.now(timezone.utc).isoformat(),
                 "data_count": data_count,
+                "requested_data_count": requested_dc,
+                "effective_data_count": data_count,
+                "available_samples": available_samples,
+                "dataset_source": dataset_source,
+                "is_synthetic": is_synthetic,
+                "is_limited_diagnostic": is_limited_diagnostic,
+                "diagnostic_warnings": diagnostic_warnings,
                 "batch_size": batch_size,
                 "report_file": report_path.name,
                 "low_snr_threshold_db": LOW_SNR_THRESHOLD_DB,

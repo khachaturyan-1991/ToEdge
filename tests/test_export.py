@@ -2048,6 +2048,7 @@ class ExportTests(unittest.TestCase):
                 "optimize.normalization.mean",
                 "optimize.normalization.std",
                 "analytics.data_count",
+                "analytics.dataset_directory",
                 "analytics.batch_size",
                 "analytics.action",
             ],

@@ -51,5 +51,6 @@ compile:
   compiler_optimization_level: max
 
 analytics:
-  data_count: 16
+  data_count: 64
   batch_size: 2
+  dataset_directory: ""

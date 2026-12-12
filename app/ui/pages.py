@@ -1613,6 +1613,16 @@ def vendor_config_page(slug: str):
             if not target_key or not lines:
                 return
             current_summary = load_analytics_summary(adapter, config)
+            if isinstance(current_summary, dict) and (
+                current_summary.get("is_synthetic")
+                or str(current_summary.get("dataset_source") or "").strip().lower() == "synthetic_random"
+            ):
+                _safe_notify(
+                    "Cannot apply overrides from synthetic/random smoke-test analysis. Upload representative images first.",
+                    notify_type="warning",
+                )
+                _refresh_analytics_ui()
+                return
             freshness = evaluate_analytics_freshness(adapter, config, current_summary)
             if freshness["is_stale"]:
                 reason_txt = "; ".join(freshness["stale_reasons"]) or "inputs changed"

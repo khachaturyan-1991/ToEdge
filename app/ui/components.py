@@ -1053,6 +1053,35 @@ def _classify_analytics_snr_pills(
         )
         return pills
 
+    ds_source = str(summary.get("dataset_source") or "").strip().lower()
+    is_synthetic = bool(summary.get("is_synthetic")) or ds_source == "synthetic_random"
+    is_limited = bool(summary.get("is_limited_diagnostic"))
+    if is_synthetic:
+        pills.append(
+            (
+                "▲ Synthetic data — build smoke test only, not accuracy evidence",
+                "save-indicator warning analytics-snr-pill",
+            )
+        )
+        pills.append(
+            (
+                "Synthetic / Smoke Test Only",
+                "save-indicator warning analytics-snr-pill",
+            )
+        )
+    elif ds_source == "separate":
+        pills.append(("● Separate analysis set", "model-profile-pill analytics-snr-pill"))
+    elif ds_source == "reused_calibration":
+        pills.append(("● Reused calibration set", "model-profile-pill analytics-snr-pill"))
+
+    if is_limited:
+        pills.append(
+            (
+                "▲ Limited diagnostic (< 64 samples)",
+                "save-indicator warning analytics-snr-pill",
+            )
+        )
+
     if coverage_status == "partial":
         pills.append(
             (
@@ -1112,10 +1141,15 @@ def _format_analytics_summary_status(summary: dict | None) -> str:
     dc = summary.get("data_count")
     bs = summary.get("batch_size")
     if isinstance(dc, int) and dc > 0:
-        if isinstance(bs, int) and bs > 0:
-            parts.append(f"{dc} sample{'' if dc == 1 else 's'} (batch {bs})")
+        req_dc = summary.get("requested_data_count")
+        if isinstance(req_dc, int) and req_dc > 0 and req_dc != dc:
+            sample_str = f"Effective: {dc} / {req_dc} requested"
         else:
-            parts.append(f"{dc} sample{'' if dc == 1 else 's'}")
+            sample_str = f"Effective: {dc} sample{'' if dc == 1 else 's'}"
+        if isinstance(bs, int) and bs > 0:
+            parts.append(f"{sample_str} (batch {bs})")
+        else:
+            parts.append(sample_str)
     total_layers = summary.get("total_layers")
     if isinstance(total_layers, int) and total_layers > 0:
         parts.append(f"{total_layers} layers")
@@ -1261,6 +1295,10 @@ def _render_analytics_panel(
         report_exists = bool(st.get("report_exists"))
         summary = st.get("summary") if isinstance(st.get("summary"), dict) else None
         is_stale = bool(st.get("is_stale"))
+        is_synthetic_run = bool(isinstance(summary, dict) and (
+            summary.get("is_synthetic")
+            or str(summary.get("dataset_source") or "").strip().lower() == "synthetic_random"
+        ))
         raw_reasons = st.get("stale_reasons")
         stale_reasons = (
             [str(r) for r in raw_reasons if str(r).strip()]
@@ -1367,7 +1405,9 @@ def _render_analytics_panel(
                 with suggestion_box:
                     with ui_mod.row().classes("items-center justify-between w-full gap-2"):
                         lbl_txt = (
-                            f"Suggested overrides ({len(sug_lines)}) — stale, re-run Analysis:"
+                            f"Suggested overrides ({len(sug_lines)}) — blocked for synthetic data:"
+                            if is_synthetic_run
+                            else f"Suggested overrides ({len(sug_lines)}) — stale, re-run Analysis:"
                             if is_stale
                             else f"Suggested overrides ({len(sug_lines)}):"
                         )
@@ -1376,7 +1416,7 @@ def _render_analytics_panel(
                             "Apply Suggested Overrides",
                             icon="auto_fix_high",
                         ).props("outline dense color=primary")
-                        if is_stale:
+                        if is_stale or is_synthetic_run:
                             apply_btn.set_enabled(False)
                         elif callable(on_apply_suggestion):
                             apply_btn.on_click(
@@ -1385,7 +1425,11 @@ def _render_analytics_panel(
                     ui_mod.label("\n".join(sug_lines[:5]) + ("\n…" if len(sug_lines) > 5 else "")).classes(
                         "text-xs font-mono q-mt-xs"
                     ).style("white-space: pre-wrap; color: var(--text-secondary);")
-                    if is_stale:
+                    if is_synthetic_run:
+                        ui_mod.label(
+                            "Synthetic/random data cannot be used as accuracy evidence. Upload real images to apply overrides."
+                        ).classes("text-xs text-warning q-mt-xs")
+                    elif is_stale:
                         ui_mod.label(
                             "Re-run Analysis to refresh recommendations for the current model and configuration."
                         ).classes("text-xs text-warning q-mt-xs")

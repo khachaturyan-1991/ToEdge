@@ -650,12 +650,29 @@ class HailoAdapter(VendorAdapter):
             ],
             {
                 "key": "analytics.data_count",
-                "label": "Calibration Sample Count",
+                "label": "Noise Analysis Sample Count",
                 "type": "number",
-                "default": 16,
+                "default": 64,
                 "required": False,
                 "advanced": False,
-                "help": "Number of calibration samples used for layer noise analysis (16–64 recommended; higher is slower on CPU).",
+                "help": (
+                    "Recommended: >= 64 representative samples (100-200 practical upper range), "
+                    "preferably separate from the calibration set. Runs below 64 samples are labeled "
+                    "as limited diagnostics. Note: noise analysis is a diagnostic tool, not a "
+                    "substitute for labeled task-accuracy evaluation."
+                ),
+                "section": "Analytics",
+                "icon": "analytics",
+            },
+            {
+                "key": "analytics.dataset_directory",
+                "label": "Analysis Dataset Folder",
+                "type": "text",
+                "default": "",
+                "optional": True,
+                "required": False,
+                "advanced": False,
+                "help": "Optional separate analysis dataset folder under cmon/ (e.g. analytics_data) — defaults to calibration set if empty.",
                 "section": "Analytics",
                 "icon": "analytics",
             },

@@ -139,6 +139,106 @@ def _compute_dataset_hash(root: Path | None, config: dict | None) -> str | None:
     return combined.hexdigest()
 
 
+def _hash_dataset_dir(root: Path | None, raw_dir: str, prep_cfg: dict) -> str | None:
+    content_hash: str | None = None
+    if root is not None and raw_dir:
+        try:
+            ds_dir = resolve_cmon_path(root, raw_dir)
+        except Exception:
+            ds_dir = None
+        if ds_dir is not None and ds_dir.is_dir():
+            data_npy = ds_dir / "data.npy"
+            if data_npy.is_file():
+                content_hash = _compute_file_sha256(data_npy)
+            else:
+                npy_files = sorted(p for p in ds_dir.glob("*.npy") if p.is_file())
+                if npy_files:
+                    digest = hashlib.sha256()
+                    for p in npy_files:
+                        digest.update(p.name.encode("utf-8") + b"\0")
+                        f_hash = _compute_file_sha256(p) or ""
+                        digest.update(f_hash.encode("utf-8") + b"\n")
+                    content_hash = digest.hexdigest()
+                else:
+                    content_hash = _compute_dir_sha256(ds_dir / "images")
+    if content_hash is None and not prep_cfg:
+        return None
+    combined = hashlib.sha256()
+    combined.update(
+        json.dumps({"content": content_hash, "preprocessing": prep_cfg}, sort_keys=True).encode("utf-8")
+    )
+    return combined.hexdigest()
+
+
+def detect_analytics_dataset_provenance(root: Path | None, config: dict | None) -> dict[str, object]:
+    """
+    Determine whether analytics uses a separate analysis dataset, reused calibration data,
+    or synthetic/random data (`smoke_test_only`).
+    """
+    cfg = config if isinstance(config, dict) else {}
+    cal_cfg = cfg.get("calibration") if isinstance(cfg.get("calibration"), dict) else {}
+    prep_cfg = cal_cfg.get("preprocessing") if isinstance(cal_cfg.get("preprocessing"), dict) else {}
+    analytics_cfg = cfg.get("analytics") if isinstance(cfg.get("analytics"), dict) else {}
+
+    raw_sep = str(analytics_cfg.get("dataset_directory") or "").strip()
+    if raw_sep and root is not None:
+        try:
+            sep_dir = resolve_cmon_path(root, raw_sep)
+        except Exception:
+            sep_dir = None
+        if sep_dir is not None and sep_dir.is_dir():
+            has_sep = (sep_dir / "data.npy").is_file() or any(
+                p.is_file() for p in sep_dir.glob("*.npy")
+            ) or (
+                (sep_dir / "images").is_dir()
+                and any(
+                    p.is_file() and p.suffix.lower() in ALLOWED_IMAGE_EXTS
+                    for p in (sep_dir / "images").iterdir()
+                )
+            )
+            if has_sep:
+                return {
+                    "analysis_dataset_source": "separate",
+                    "is_synthetic": False,
+                    "smoke_test_only": False,
+                    "analysis_dataset_hash": _hash_dataset_dir(root, raw_sep, prep_cfg),
+                }
+
+    inputs_cfg = cfg.get("inputs") if isinstance(cfg.get("inputs"), dict) else {}
+    cal_inp = inputs_cfg.get("calibration") if isinstance(inputs_cfg.get("calibration"), dict) else {}
+    if str(cal_inp.get("mode") or "").strip().lower() == "random":
+        return {
+            "analysis_dataset_source": "synthetic_random",
+            "is_synthetic": True,
+            "smoke_test_only": True,
+            "analysis_dataset_hash": None,
+        }
+
+    raw_cal_dir = str(cal_cfg.get("directory") or "calibration/").strip() or "calibration/"
+    is_synth = False
+    if root is not None:
+        try:
+            cal_dir = resolve_cmon_path(root, raw_cal_dir)
+            is_synth = detect_calibration_source(cal_dir) == "synthetic"
+        except Exception:
+            is_synth = False
+
+    if is_synth:
+        return {
+            "analysis_dataset_source": "synthetic_random",
+            "is_synthetic": True,
+            "smoke_test_only": True,
+            "analysis_dataset_hash": None,
+        }
+
+    return {
+        "analysis_dataset_source": "reused_calibration",
+        "is_synthetic": False,
+        "smoke_test_only": False,
+        "analysis_dataset_hash": None,
+    }
+
+
 def build_analytics_run_identity(
     adapter,
     config: dict | None,
@@ -183,6 +283,7 @@ def build_analytics_run_identity(
     model_sha256 = _compute_file_sha256(model_file)
 
     dataset_hash = _compute_dataset_hash(root, cfg)
+    ds_prov = detect_analytics_dataset_provenance(root, cfg)
 
     canon_cfg = _canonicalize_config_for_identity(cfg)
     effective_config_hash = hashlib.sha256(
@@ -211,6 +312,9 @@ def build_analytics_run_identity(
         "vendor": slug,
         "model_sha256": model_sha256,
         "dataset_hash": dataset_hash,
+        "analysis_dataset_source": ds_prov["analysis_dataset_source"],
+        "is_synthetic": ds_prov["is_synthetic"],
+        "analysis_dataset_hash": ds_prov["analysis_dataset_hash"],
         "effective_config_hash": effective_config_hash,
         "effective_script_sha256": effective_script_sha256,
         "sdk_image": sdk_image,
@@ -252,7 +356,9 @@ def evaluate_analytics_freshness(
     reasons: list[str] = []
     if report_identity.get("model_sha256") != current_identity.get("model_sha256"):
         reasons.append("Model file changed")
-    if report_identity.get("dataset_hash") != current_identity.get("dataset_hash"):
+    if report_identity.get("dataset_hash") != current_identity.get("dataset_hash") or (
+        report_identity.get("analysis_dataset_hash") != current_identity.get("analysis_dataset_hash")
+    ):
         reasons.append("Calibration dataset or preprocessing changed")
     if report_identity.get("effective_script_sha256") != current_identity.get("effective_script_sha256"):
         reasons.append("Effective model script changed")
