@@ -82,6 +82,7 @@ class HailoAnalyticsAdapterTests(unittest.TestCase):
                 "calibration.preprocessing.pad_value",
                 "calibration.preprocessing.pad_position",
                 "calibration.preprocessing.color_format",
+                "optimize.normalization.mode",
                 "optimize.normalization.preset",
                 "optimize.normalization.mean",
                 "optimize.normalization.std",

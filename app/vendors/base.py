@@ -879,3 +879,11 @@ class VendorAdapter(ABC):
         `{"target_key": str, "lines": list[str], "note": str | None}` (or `{}` if none).
         """
         return {}
+
+    def build_effective_script(self, config: dict) -> dict | None:
+        """
+        Optional hook returning the effective compiler script preview/download payload:
+        `{"uploaded_text": str, "effective_text": str, "changed": bool, "filename": str}`.
+        Returns `None` for vendors without a generated/patched model script.
+        """
+        return None

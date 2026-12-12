@@ -38,6 +38,7 @@ outputs:
 optimize:
   model_script: model_script.alls
   normalization:
+    mode: ui
     preset: zero_one
     mean: [0.0, 0.0, 0.0]
     std: [255.0, 255.0, 255.0]

@@ -571,6 +571,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                             'Target Chip Architecture',
                             'Calibration Directory',
                             *prep_labels,
+                            'Normalization Ownership',
                             'Input Normalization',
                             'Normalization Mean (RGB)',
                             'Normalization Std (RGB)',

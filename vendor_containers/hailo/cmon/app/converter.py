@@ -178,9 +178,234 @@ _HAILO_NORM_PRESETS: dict[str, tuple[list[float], list[float]] | None] = {
     "custom": None,
 }
 
-_ACTIVE_NORM_LINE_RE = re.compile(
-    r"^(\s*(?:([A-Za-z_][A-Za-z0-9_]*)\s*=\s*)?)normalization\s*\((.*)\)\s*(#.*)?$"
+_NORM_MODES = ("ui", "script")
+
+_NORM_LHS_RE = re.compile(
+    r"^[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*\s*=\s*)?$"
 )
+
+
+def _strip_alls_comments(text: str) -> str:
+    """Replace `# ...` comments outside string literals with spaces to preserve offsets."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    quote: str | None = None
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "#":
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _split_top_level_args(text: str, start: int, end: int) -> list[tuple[int, int, str]]:
+    """Split `text[start:end]` on top-level commas, respecting quotes, comments, and brackets."""
+    args: list[tuple[int, int, str]] = []
+    seg_start = start
+    depth = 0
+    quote: str | None = None
+    i = start
+    while i < end:
+        ch = text[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < end:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "#":
+            while i < end and text[i] != "\n":
+                i += 1
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}" and depth > 0:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            raw_seg = text[seg_start:i]
+            lpad = len(raw_seg) - len(raw_seg.lstrip())
+            rpad = len(raw_seg) - len(raw_seg.rstrip())
+            a_s = seg_start + lpad
+            a_e = i - rpad
+            if a_s <= a_e:
+                args.append((a_s, a_e, text[a_s:a_e]))
+            seg_start = i + 1
+        i += 1
+    raw_seg = text[seg_start:end]
+    lpad = len(raw_seg) - len(raw_seg.lstrip())
+    rpad = len(raw_seg) - len(raw_seg.rstrip())
+    a_s = seg_start + lpad
+    a_e = end - rpad
+    if a_s < a_e:
+        args.append((a_s, a_e, text[a_s:a_e]))
+    return args
+
+
+def _parse_numeric_triplet_expr(expr: str) -> list[float] | None:
+    """Parse a literal `[v0, v1, v2]` or `(v0, v1, v2)` numeric triplet."""
+    s = _strip_alls_comments(expr).strip()
+    if len(s) < 2 or s[0] not in "[(" or s[-1] not in "])":
+        return None
+    parts = [p.strip() for p in s[1:-1].split(",")]
+    if len(parts) != 3:
+        return None
+    out: list[float] = []
+    for p in parts:
+        try:
+            fval = float(p)
+        except ValueError:
+            return None
+        if not math.isfinite(fval):
+            return None
+        out.append(fval)
+    return out
+
+
+def find_alls_normalization_statements(script_text: str) -> list[dict]:
+    """
+    Comment-aware, balanced-parenthesis scanner for active `normalization(...)` calls.
+    Handles multiline calls, optional LHS assignment(s) (`norm1 = ...` or `n1, n2 = ...`),
+    and extra positional/keyword arguments.
+    """
+    if not script_text:
+        return []
+    stmts: list[dict] = []
+    n = len(script_text)
+    i = 0
+    quote: str | None = None
+    while i < n:
+        ch = script_text[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "#":
+            while i < n and script_text[i] != "\n":
+                i += 1
+            continue
+        if script_text.startswith("normalization", i):
+            prev_ch = script_text[i - 1] if i > 0 else ""
+            after_pos = i + len("normalization")
+            next_ch = script_text[after_pos] if after_pos < n else ""
+            if (prev_ch.isalnum() or prev_ch == "_") or (next_ch.isalnum() or next_ch == "_"):
+                i += 1
+                continue
+            j = after_pos
+            while j < n and script_text[j] in " \t":
+                j += 1
+            if j >= n or script_text[j] != "(":
+                i = after_pos
+                continue
+            open_idx = j
+            depth = 1
+            k = open_idx + 1
+            inner_quote: str | None = None
+            while k < n and depth > 0:
+                ck = script_text[k]
+                if inner_quote is not None:
+                    if ck == "\\" and k + 1 < n:
+                        k += 2
+                        continue
+                    if ck == inner_quote:
+                        inner_quote = None
+                    k += 1
+                    continue
+                if ck in ("'", '"'):
+                    inner_quote = ck
+                    k += 1
+                    continue
+                if ck == "#":
+                    while k < n and script_text[k] != "\n":
+                        k += 1
+                    continue
+                if ck == "(":
+                    depth += 1
+                elif ck == ")":
+                    depth -= 1
+                k += 1
+            if depth != 0:
+                # Unbalanced call; advance past `normalization`
+                i = after_pos
+                continue
+            close_idx = k - 1
+            # Walk back to start of line to capture optional LHS assignment(s)
+            line_start = script_text.rfind("\n", 0, i) + 1
+            before_norm = script_text[line_start:i]
+            if _NORM_LHS_RE.match(before_norm):
+                stmt_start = line_start
+                prefix = before_norm
+            else:
+                stmt_start = i
+                prefix = ""
+            # Consume trailing horizontal whitespace and inline comment on the closing line
+            end_idx = close_idx + 1
+            t = end_idx
+            while t < n and script_text[t] in " \t":
+                t += 1
+            if t < n and script_text[t] == "#":
+                while t < n and script_text[t] != "\n":
+                    t += 1
+                end_idx = t
+            else:
+                end_idx = t
+            args = _split_top_level_args(script_text, open_idx + 1, close_idx)
+            mean = _parse_numeric_triplet_expr(args[0][2]) if len(args) >= 1 else None
+            std = _parse_numeric_triplet_expr(args[1][2]) if len(args) >= 2 else None
+            has_extra_args = len(args) > 2
+            is_multi_lhs = "," in prefix
+            stmts.append(
+                {
+                    "start": stmt_start,
+                    "end": end_idx,
+                    "open_idx": open_idx,
+                    "close_idx": close_idx,
+                    "prefix": prefix,
+                    "args": args,
+                    "mean": mean,
+                    "std": std,
+                    "has_extra_args": has_extra_args,
+                    "is_multi_lhs": is_multi_lhs,
+                    "is_complex": has_extra_args or is_multi_lhs or mean is None or std is None,
+                }
+            )
+            i = end_idx
+            continue
+        i += 1
+    return stmts
 
 
 def _parse_triplet_for_alls(raw: object, label: str) -> list[float]:
@@ -206,12 +431,24 @@ def _parse_triplet_for_alls(raw: object, label: str) -> list[float]:
 
 def patch_alls_normalization(script_text: str, norm_cfg: dict | None) -> str:
     """
-    Patch `normalization([m0, m1, m2], [s0, s1, s2])` in memory without modifying on-disk `.alls`:
-    - `preset == 'none'`: remove active (non-commented) `normalization(...)` lines.
-    - Otherwise replace active `normalization(...)` in place (preserving layer name & command order),
-      or prepend `normalization1 = normalization(...)` at the top if absent.
+    Statement-aware in-memory patcher for `normalization(...)` calls in `.alls` scripts.
+    Never modifies `.alls` files on disk.
+    - `mode == 'script'`: return `script_text` untouched (no insert, rewrite, or strip).
+    - `mode == 'ui'`:
+      - >1 active `normalization(...)` statements: raise a clear conflict ValueError.
+      - 1 statement & `preset != 'none'`: replace only mean/std args in place, preserving
+        LHS name(s), position, multiline layout, trailing args, and comments.
+      - `preset == 'none'`: cleanly remove the entire active `normalization(...)` statement.
+      - 0 statements & `preset != 'none'`: prepend `normalization1 = normalization(mean, std)`.
     """
     if norm_cfg is None or not isinstance(norm_cfg, dict):
+        return script_text
+
+    raw_mode = norm_cfg.get("mode")
+    mode = str(raw_mode if raw_mode is not None else "ui").strip().lower() or "ui"
+    if mode not in _NORM_MODES:
+        raise ValueError(f"Unsupported Hailo normalization mode '{mode}' (expected 'ui' or 'script').")
+    if mode == "script":
         return script_text
 
     raw_preset = norm_cfg.get("preset")
@@ -219,14 +456,25 @@ def patch_alls_normalization(script_text: str, norm_cfg: dict | None) -> str:
     if preset not in _HAILO_NORM_PRESETS:
         raise ValueError(f"Unsupported Hailo normalization preset '{preset}'.")
 
-    lines = script_text.splitlines()
+    stmts = find_alls_normalization_statements(script_text)
+    if len(stmts) > 1:
+        raise ValueError(
+            f"Conflict: uploaded .alls script contains {len(stmts)} active normalization(...) "
+            "statements, which cannot be managed by UI normalization mode. "
+            "Switch normalization mode to 'Preserve uploaded .alls script' or simplify the .alls file."
+        )
+
     if preset == "none":
-        kept = [
-            line
-            for line in lines
-            if line.lstrip().startswith("#") or not _ACTIVE_NORM_LINE_RE.match(line)
-        ]
-        return "\n".join(kept).strip()
+        if not stmts:
+            return script_text.strip()
+        stmt = stmts[0]
+        s_idx, e_idx = stmt["start"], stmt["end"]
+        # Also remove the single trailing newline if removing a whole line
+        if e_idx < len(script_text) and script_text[e_idx] == "\n":
+            e_idx += 1
+        elif s_idx > 0 and script_text[s_idx - 1] == "\n":
+            s_idx -= 1
+        return (script_text[:s_idx] + script_text[e_idx:]).strip()
 
     if preset == "custom":
         mean = _parse_triplet_for_alls(norm_cfg.get("mean"), "mean")
@@ -241,27 +489,30 @@ def patch_alls_normalization(script_text: str, norm_cfg: dict | None) -> str:
     fmt_mean = f"[{', '.join(f'{v:g}' if v.is_integer() and v != 0 else str(float(v)) for v in mean)}]"
     fmt_std = f"[{', '.join(f'{v:g}' if v.is_integer() and v != 0 else str(float(v)) for v in std)}]"
 
-    replaced = False
-    patched_lines: list[str] = []
-    for line in lines:
-        if line.lstrip().startswith("#"):
-            patched_lines.append(line)
-            continue
-        m = _ACTIVE_NORM_LINE_RE.match(line)
-        if m:
-            if not replaced:
-                prefix = m.group(1) or "normalization1 = "
-                comment = f" {m.group(4)}" if m.group(4) else ""
-                patched_lines.append(f"{prefix}normalization({fmt_mean}, {fmt_std}){comment}")
-                replaced = True
-            continue
-        patched_lines.append(line)
-
-    if not replaced:
+    if not stmts:
         header = f"normalization1 = normalization({fmt_mean}, {fmt_std})"
-        patched_lines = [header, *patched_lines] if any(l.strip() for l in patched_lines) else [header]
+        stripped = script_text.strip()
+        return f"{header}\n{stripped}" if stripped else header
 
-    return "\n".join(patched_lines).strip()
+    stmt = stmts[0]
+    args = stmt["args"]
+    if len(args) >= 2:
+        a0_s, a0_e, _ = args[0]
+        a1_s, a1_e, _ = args[1]
+        patched = (
+            script_text[:a0_s]
+            + fmt_mean
+            + script_text[a0_e:a1_s]
+            + fmt_std
+            + script_text[a1_e:]
+        )
+        return patched.strip()
+
+    return (
+        script_text[: stmt["open_idx"] + 1]
+        + f"{fmt_mean}, {fmt_std}"
+        + script_text[stmt["close_idx"] :]
+    ).strip()
 
 
 def patch_alls_layer_overrides(script_text: str, overrides: list[str] | str | None) -> str:
@@ -859,6 +1110,9 @@ class Converter:
             effective_script = "\n".join(
                 part for part in script_parts if part
             ) + "\n"
+            effective_script_path = output_dir / "effective_model_script.alls"
+            effective_script_path.parent.mkdir(parents=True, exist_ok=True)
+            effective_script_path.write_text(effective_script, encoding="utf-8")
             runner.load_model_script(effective_script)
 
         calibration_dataset, calib_path = self._load_calib_dataset_with_path(io, output_dir)

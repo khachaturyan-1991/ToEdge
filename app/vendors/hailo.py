@@ -1,5 +1,6 @@
 """Hailo (Dataflow Compiler) vendor adapter."""
 
+import json
 import math
 import os
 import re
@@ -10,6 +11,7 @@ from app.core.model_inputs import validate_single_input
 from app.core.normalization import (
     NORMALIZATION_PRESET_LABELS as HAILO_NORMALIZATION_LABELS,
     NORMALIZATION_PRESETS as HAILO_NORMALIZATION_PRESETS,
+    match_normalization_preset,
     normalization_config_fields,
     parse_rgb_float_triplet,
     validate_normalization_config,
@@ -86,6 +88,379 @@ def supported_hailo_chips(sdk_version: str | None = None) -> list[str]:
         if major >= 5:
             return list(HAILO_CHIPS_DFC_5)
     return list(HAILO_CHIPS_DFC_5)
+
+
+_NORM_MODES = ("ui", "script")
+
+_NORM_LHS_RE = re.compile(
+    r"^[ \t]*(?:[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*\s*=\s*)?$"
+)
+
+
+def _strip_alls_comments(text: str) -> str:
+    """Replace `# ...` comments outside string literals with spaces to preserve offsets."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    quote: str | None = None
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "#":
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _split_top_level_args(text: str, start: int, end: int) -> list[tuple[int, int, str]]:
+    """Split `text[start:end]` on top-level commas, respecting quotes, comments, and brackets."""
+    args: list[tuple[int, int, str]] = []
+    seg_start = start
+    depth = 0
+    quote: str | None = None
+    i = start
+    while i < end:
+        ch = text[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < end:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "#":
+            while i < end and text[i] != "\n":
+                i += 1
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}" and depth > 0:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            raw_seg = text[seg_start:i]
+            lpad = len(raw_seg) - len(raw_seg.lstrip())
+            rpad = len(raw_seg) - len(raw_seg.rstrip())
+            a_s = seg_start + lpad
+            a_e = i - rpad
+            if a_s <= a_e:
+                args.append((a_s, a_e, text[a_s:a_e]))
+            seg_start = i + 1
+        i += 1
+    raw_seg = text[seg_start:end]
+    lpad = len(raw_seg) - len(raw_seg.lstrip())
+    rpad = len(raw_seg) - len(raw_seg.rstrip())
+    a_s = seg_start + lpad
+    a_e = end - rpad
+    if a_s < a_e:
+        args.append((a_s, a_e, text[a_s:a_e]))
+    return args
+
+
+def _parse_numeric_triplet_expr(expr: str) -> list[float] | None:
+    """Parse a literal `[v0, v1, v2]` or `(v0, v1, v2)` numeric triplet."""
+    s = _strip_alls_comments(expr).strip()
+    if len(s) < 2 or s[0] not in "[(" or s[-1] not in "])":
+        return None
+    parts = [p.strip() for p in s[1:-1].split(",")]
+    if len(parts) != 3:
+        return None
+    out: list[float] = []
+    for p in parts:
+        try:
+            fval = float(p)
+        except ValueError:
+            return None
+        if not math.isfinite(fval):
+            return None
+        out.append(fval)
+    return out
+
+
+def find_alls_normalization_statements(script_text: str) -> list[dict]:
+    """
+    Comment-aware, balanced-parenthesis scanner for active `normalization(...)` calls.
+    Kept in sync with `vendor_containers/hailo/cmon/app/converter.py`.
+    """
+    if not script_text:
+        return []
+    stmts: list[dict] = []
+    n = len(script_text)
+    i = 0
+    quote: str | None = None
+    while i < n:
+        ch = script_text[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "#":
+            while i < n and script_text[i] != "\n":
+                i += 1
+            continue
+        if script_text.startswith("normalization", i):
+            prev_ch = script_text[i - 1] if i > 0 else ""
+            after_pos = i + len("normalization")
+            next_ch = script_text[after_pos] if after_pos < n else ""
+            if (prev_ch.isalnum() or prev_ch == "_") or (next_ch.isalnum() or next_ch == "_"):
+                i += 1
+                continue
+            j = after_pos
+            while j < n and script_text[j] in " \t":
+                j += 1
+            if j >= n or script_text[j] != "(":
+                i = after_pos
+                continue
+            open_idx = j
+            depth = 1
+            k = open_idx + 1
+            inner_quote: str | None = None
+            while k < n and depth > 0:
+                ck = script_text[k]
+                if inner_quote is not None:
+                    if ck == "\\" and k + 1 < n:
+                        k += 2
+                        continue
+                    if ck == inner_quote:
+                        inner_quote = None
+                    k += 1
+                    continue
+                if ck in ("'", '"'):
+                    inner_quote = ck
+                    k += 1
+                    continue
+                if ck == "#":
+                    while k < n and script_text[k] != "\n":
+                        k += 1
+                    continue
+                if ck == "(":
+                    depth += 1
+                elif ck == ")":
+                    depth -= 1
+                k += 1
+            if depth != 0:
+                i = after_pos
+                continue
+            close_idx = k - 1
+            line_start = script_text.rfind("\n", 0, i) + 1
+            before_norm = script_text[line_start:i]
+            if _NORM_LHS_RE.match(before_norm):
+                stmt_start = line_start
+                prefix = before_norm
+            else:
+                stmt_start = i
+                prefix = ""
+            end_idx = close_idx + 1
+            t = end_idx
+            while t < n and script_text[t] in " \t":
+                t += 1
+            if t < n and script_text[t] == "#":
+                while t < n and script_text[t] != "\n":
+                    t += 1
+                end_idx = t
+            else:
+                end_idx = t
+            args = _split_top_level_args(script_text, open_idx + 1, close_idx)
+            mean = _parse_numeric_triplet_expr(args[0][2]) if len(args) >= 1 else None
+            std = _parse_numeric_triplet_expr(args[1][2]) if len(args) >= 2 else None
+            has_extra_args = len(args) > 2
+            is_multi_lhs = "," in prefix
+            stmts.append(
+                {
+                    "start": stmt_start,
+                    "end": end_idx,
+                    "open_idx": open_idx,
+                    "close_idx": close_idx,
+                    "prefix": prefix,
+                    "args": args,
+                    "mean": mean,
+                    "std": std,
+                    "has_extra_args": has_extra_args,
+                    "is_multi_lhs": is_multi_lhs,
+                    "is_complex": has_extra_args or is_multi_lhs or mean is None or std is None,
+                }
+            )
+            i = end_idx
+            continue
+        i += 1
+    return stmts
+
+
+def _parse_triplet_for_alls(raw: object, label: str) -> list[float]:
+    if isinstance(raw, str):
+        s = raw.strip()
+        items: list[object] = json.loads(s) if s.startswith("[") else [p.strip() for p in s.split(",")]
+    elif isinstance(raw, (list, tuple)):
+        items = list(raw)
+    else:
+        raise ValueError(f"Hailo normalization '{label}' must contain 3 finite numbers.")
+    if not isinstance(items, list) or len(items) != 3:
+        raise ValueError(f"Hailo normalization '{label}' must contain 3 finite numbers.")
+    out: list[float] = []
+    for item in items:
+        if isinstance(item, bool) or item is None:
+            raise ValueError(f"Hailo normalization '{label}' contains invalid value {item!r}.")
+        fval = float(item)
+        if not math.isfinite(fval):
+            raise ValueError(f"Hailo normalization '{label}' values must be finite.")
+        out.append(fval)
+    return out
+
+
+def patch_alls_normalization(script_text: str, norm_cfg: dict | None) -> str:
+    """
+    Statement-aware in-memory patcher for `normalization(...)` calls in `.alls` scripts.
+    Kept in sync with `vendor_containers/hailo/cmon/app/converter.py`.
+    """
+    if norm_cfg is None or not isinstance(norm_cfg, dict):
+        return script_text
+
+    raw_mode = norm_cfg.get("mode")
+    mode = str(raw_mode if raw_mode is not None else "ui").strip().lower() or "ui"
+    if mode not in _NORM_MODES:
+        raise ValueError(f"Unsupported Hailo normalization mode '{mode}' (expected 'ui' or 'script').")
+    if mode == "script":
+        return script_text
+
+    raw_preset = norm_cfg.get("preset")
+    preset = str(raw_preset if raw_preset is not None else "zero_one").strip() or "zero_one"
+    if preset not in HAILO_NORMALIZATION_PRESETS:
+        raise ValueError(f"Unsupported Hailo normalization preset '{preset}'.")
+
+    stmts = find_alls_normalization_statements(script_text)
+    if len(stmts) > 1:
+        raise ValueError(
+            f"Conflict: uploaded .alls script contains {len(stmts)} active normalization(...) "
+            "statements, which cannot be managed by UI normalization mode. "
+            "Switch normalization mode to 'Preserve uploaded .alls script' or simplify the .alls file."
+        )
+
+    if preset == "none":
+        if not stmts:
+            return script_text.strip()
+        stmt = stmts[0]
+        s_idx, e_idx = stmt["start"], stmt["end"]
+        if e_idx < len(script_text) and script_text[e_idx] == "\n":
+            e_idx += 1
+        elif s_idx > 0 and script_text[s_idx - 1] == "\n":
+            s_idx -= 1
+        return (script_text[:s_idx] + script_text[e_idx:]).strip()
+
+    if preset == "custom":
+        mean = _parse_triplet_for_alls(norm_cfg.get("mean"), "mean")
+        std = _parse_triplet_for_alls(norm_cfg.get("std"), "std")
+        if any(v <= 0.0 for v in std):
+            raise ValueError("Hailo custom normalization 'std' values must all be > 0.")
+    else:
+        vals = HAILO_NORMALIZATION_PRESETS[preset]
+        assert vals is not None
+        mean, std = list(vals[0]), list(vals[1])
+
+    fmt_mean = f"[{', '.join(f'{v:g}' if v.is_integer() and v != 0 else str(float(v)) for v in mean)}]"
+    fmt_std = f"[{', '.join(f'{v:g}' if v.is_integer() and v != 0 else str(float(v)) for v in std)}]"
+
+    if not stmts:
+        header = f"normalization1 = normalization({fmt_mean}, {fmt_std})"
+        stripped = script_text.strip()
+        return f"{header}\n{stripped}" if stripped else header
+
+    stmt = stmts[0]
+    args = stmt["args"]
+    if len(args) >= 2:
+        a0_s, a0_e, _ = args[0]
+        a1_s, a1_e, _ = args[1]
+        patched = (
+            script_text[:a0_s]
+            + fmt_mean
+            + script_text[a0_e:a1_s]
+            + fmt_std
+            + script_text[a1_e:]
+        )
+        return patched.strip()
+
+    return (
+        script_text[: stmt["open_idx"] + 1]
+        + f"{fmt_mean}, {fmt_std}"
+        + script_text[stmt["close_idx"] :]
+    ).strip()
+
+
+def patch_alls_layer_overrides(script_text: str, overrides: list[str] | str | None) -> str:
+    """
+    Append each non-empty `.alls` override line in memory if an identical active
+    (non-commented) line is not already present. Kept in sync with `converter.py`.
+    """
+    if not overrides:
+        return script_text
+    if isinstance(overrides, str):
+        candidate_lines = [ln.strip() for ln in overrides.splitlines() if ln.strip()]
+    elif isinstance(overrides, list):
+        candidate_lines = [str(ln).strip() for ln in overrides if isinstance(ln, str) and ln.strip()]
+    else:
+        return script_text
+
+    if not candidate_lines:
+        return script_text
+
+    lines = script_text.splitlines() if script_text else []
+    active_existing = {
+        line.split("#", 1)[0].strip()
+        for line in lines
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+    for ov in candidate_lines:
+        if ov not in active_existing:
+            lines.append(ov)
+            active_existing.add(ov)
+
+    return "\n".join(lines).strip()
+
+
+def parse_alls_normalization(alls_path: Path) -> tuple[list[float], list[float]] | None:
+    """Extract `(mean, std)` when the `.alls` file has a single simple `normalization(...)` call."""
+    if not alls_path.is_file():
+        return None
+    try:
+        raw_text = alls_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    stmts = find_alls_normalization_statements(raw_text)
+    if len(stmts) != 1:
+        return None
+    stmt = stmts[0]
+    if stmt["mean"] is None or stmt["std"] is None:
+        return None
+    return stmt["mean"], stmt["std"]
 
 
 def parse_alls_flavor(alls_path: Path) -> dict[str, int]:
@@ -171,13 +546,37 @@ class HailoAdapter(VendorAdapter):
                 "Optional folder of .png, .jpg, or .jpeg calibration images (synthetic calibration data is generated automatically if no folder is uploaded)."
             ),
             *self.preprocessing_config_fields(),
-            *normalization_config_fields(
-                "optimize.normalization",
-                none_warning=HAILO_NORMALIZATION_NONE_WARNING,
-                section="Calibration",
-                icon="tune",
-                advanced=False,
-            ),
+            {
+                "key": "optimize.normalization.mode",
+                "label": "Normalization Ownership",
+                "type": "select",
+                "options": ["ui", "script"],
+                "option_labels": {
+                    "ui": "UI-managed normalization",
+                    "script": "Preserve uploaded .alls script",
+                },
+                "default": "ui",
+                "required": False,
+                "advanced": False,
+                "help": (
+                    "Choose whether ToEdge patches normalization(...) in memory from UI presets "
+                    "or preserves the uploaded .alls normalization commands untouched."
+                ),
+                "section": "Calibration",
+                "icon": "tune",
+            },
+            *[
+                {**f, "visible_when": ("optimize.normalization.mode", "ui")}
+                if f["key"] == "optimize.normalization.preset"
+                else f
+                for f in normalization_config_fields(
+                    "optimize.normalization",
+                    none_warning=HAILO_NORMALIZATION_NONE_WARNING,
+                    section="Calibration",
+                    icon="tune",
+                    advanced=False,
+                )
+            ],
             {
                 "key": "analytics.data_count",
                 "label": "Calibration Sample Count",
@@ -325,9 +724,38 @@ class HailoAdapter(VendorAdapter):
                 )
         opt_cfg = (config or {}).get("optimize") or {}
         if isinstance(opt_cfg, dict) and "normalization" in opt_cfg:
-            norm_err = validate_normalization_config(opt_cfg.get("normalization"))
+            norm_cfg = opt_cfg.get("normalization")
+            if isinstance(norm_cfg, dict) and norm_cfg.get("mode") is not None:
+                mode_val = str(norm_cfg.get("mode") or "").strip().lower()
+                if mode_val not in _NORM_MODES:
+                    return (
+                        f"Unsupported Hailo normalization mode '{norm_cfg.get('mode')}' "
+                        "(expected 'ui' or 'script')."
+                    )
+            else:
+                mode_val = "ui"
+            norm_err = validate_normalization_config(norm_cfg)
             if norm_err:
                 return norm_err
+            if mode_val == "ui":
+                raw_script = str(opt_cfg.get("model_script") or "").strip()
+                if raw_script:
+                    try:
+                        alls_path = resolve_cmon_path(self.cmon_dir, raw_script)
+                    except ValueError:
+                        alls_path = None
+                    if alls_path is not None and alls_path.is_file():
+                        try:
+                            script_text = alls_path.read_text(encoding="utf-8", errors="replace")
+                        except OSError:
+                            script_text = ""
+                        stmts = find_alls_normalization_statements(script_text)
+                        if len(stmts) > 1:
+                            return (
+                                f"Conflict: uploaded .alls script contains {len(stmts)} active "
+                                "normalization(...) statements. Switch Normalization Ownership to "
+                                "'Preserve uploaded .alls script' or simplify the .alls file."
+                            )
         if isinstance(opt_cfg, dict) and "layer_overrides" in opt_cfg:
             raw_overrides = opt_cfg.get("layer_overrides")
             if raw_overrides is not None:
@@ -482,14 +910,90 @@ class HailoAdapter(VendorAdapter):
             "note": None,
         }
 
-    def apply_alls_flavor(self, alls_path: Path) -> dict[str, int]:
-        """Return config key updates for optimization_level and compression_level parsed from a .alls script."""
+    def build_effective_script(self, config: dict) -> dict | None:
+        """
+        Build the effective `.alls` script matching `converter.py`'s runtime pipeline
+        (normalization + layer_overrides + model_optimization_flavor) without mutating disk.
+        """
+        opt_cfg = (config or {}).get("optimize") or {}
+        if not isinstance(opt_cfg, dict):
+            opt_cfg = {}
+
+        uploaded_text = ""
+        model_script_path = str(opt_cfg.get("model_script") or "").strip()
+        if model_script_path:
+            try:
+                resolved_script = resolve_cmon_path(self.cmon_dir, model_script_path)
+            except ValueError:
+                resolved_script = None
+            if resolved_script is not None and resolved_script.is_file():
+                try:
+                    uploaded_text = resolved_script.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    uploaded_text = ""
+
+        base_script = uploaded_text.strip()
+        if "normalization" in opt_cfg and opt_cfg.get("normalization") is not None:
+            base_script = patch_alls_normalization(base_script, opt_cfg.get("normalization"))
+
+        if opt_cfg.get("layer_overrides"):
+            base_script = patch_alls_layer_overrides(base_script, opt_cfg.get("layer_overrides"))
+
+        script_parts: list[str] = []
+        if base_script:
+            script_parts.append(base_script)
+
+        flavor = opt_cfg.get("flavor") or {}
+        if isinstance(flavor, dict) and flavor:
+            opt_level = flavor.get("optimization_level", 2)
+            comp_level = flavor.get("compression_level", 1)
+            script_parts.append(
+                "model_optimization_flavor("
+                f"optimization_level={opt_level}, "
+                f"compression_level={comp_level}"
+                ")"
+            )
+
+        effective_text = ("\n".join(part for part in script_parts if part) + "\n") if script_parts else ""
+        return {
+            "uploaded_text": uploaded_text,
+            "effective_text": effective_text,
+            "changed": effective_text.strip() != uploaded_text.strip(),
+            "filename": "effective_model_script.alls",
+        }
+
+    def apply_alls_flavor(self, alls_path: Path) -> dict[str, object]:
+        """
+        Return config key updates parsed from an uploaded `.alls` script:
+        - `optimization_level` and `compression_level` from `model_optimization_flavor(...)`
+        - Automatically sets `optimize.normalization.mode = "script"` if the script contains
+          multiple normalization calls, extra args, multi-input LHS, or custom values.
+        """
         parsed = parse_alls_flavor(alls_path)
-        updates: dict[str, int] = {}
+        updates: dict[str, object] = {}
         if "optimization_level" in parsed:
             updates["optimize.flavor.optimization_level"] = parsed["optimization_level"]
         if "compression_level" in parsed:
             updates["optimize.flavor.compression_level"] = parsed["compression_level"]
+
+        if alls_path.is_file():
+            try:
+                raw_text = alls_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                raw_text = ""
+            stmts = find_alls_normalization_statements(raw_text)
+            if len(stmts) > 1 or (len(stmts) == 1 and stmts[0]["is_complex"]):
+                updates["optimize.normalization.mode"] = "script"
+            elif len(stmts) == 1:
+                mean, std = stmts[0]["mean"], stmts[0]["std"]
+                preset = match_normalization_preset(mean, std)
+                if preset == "custom":
+                    updates["optimize.normalization.mode"] = "script"
+                else:
+                    updates["optimize.normalization.mode"] = "ui"
+                    updates["optimize.normalization.preset"] = preset
+                    updates["optimize.normalization.mean"] = mean
+                    updates["optimize.normalization.std"] = std
         return updates
 
     def input_error(self, inputs: list[dict]) -> str | None:

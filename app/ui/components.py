@@ -375,6 +375,8 @@ def render_config_form(
                             wrapped_autosave,
                             field_updaters,
                             ui_mod,
+                            config=config,
+                            conditional_refreshers=conditional_refreshers,
                         )
                         continue
                     else:
@@ -787,6 +789,8 @@ def _render_file_field(
     autosave_fn,
     field_updaters: dict[str, Callable[[object], None]],
     ui_mod,
+    config: dict | None = None,
+    conditional_refreshers: list[Callable[[], None]] | None = None,
 ) -> None:
     accept_ext = field.get("accept", ".alls")
     dest_rel = field.get("dest", "model_script.alls")
@@ -840,8 +844,11 @@ def _render_file_field(
                     autosave_fn(extra_key, extra_val)
             file_status.set_text(f"Uploaded {event.file.name} → {target_rel}")
             file_status.classes(replace="text-sm text-positive")
-            script_viewer.set_value(dest_path.read_text(encoding="utf-8", errors="replace"))
-            script_expansion.set_visibility(True)
+            if callable(script_viewer_ref.get("refresh")):
+                script_viewer_ref["refresh"]()
+            else:
+                script_viewer.set_value(dest_path.read_text(encoding="utf-8", errors="replace"))
+                script_expansion.set_visibility(True)
         except Exception as exc:
             file_status.set_text(f"Upload failed: {exc}")
             file_status.classes(replace="text-sm text-negative")
@@ -872,16 +879,94 @@ def _render_file_field(
     file_btn = ui_mod.button(f"Choose {label.lower()}", icon="upload_file").props("outline color=primary").on(
         "click", js_handler=f"() => getHtmlElement({file_input.id}).click()"
     )
+    script_viewer_ref: dict[str, object] = {"refresh": None}
+
     file_status = ui_mod.label(file_status_text).classes("text-sm")
     if help_text:
         ui_mod.label(help_text).classes("config-field-help")
     with ui_mod.expansion("View model script", icon="description").classes("w-full q-mt-sm") as script_expansion:
-        script_viewer = (
-            ui_mod.textarea(value=initial_script_text)
-            .props("readonly outlined autogrow")
-            .classes("w-full")
-        )
-    script_expansion.set_visibility(has_existing)
+        build_effective_fn = getattr(adapter, "build_effective_script", None)
+        has_effective_hook = callable(build_effective_fn) and isinstance(config, dict)
+        initial_payload: dict | None = None
+        if has_effective_hook:
+            try:
+                res = build_effective_fn(config)
+                initial_payload = res if isinstance(res, dict) else None
+            except Exception:
+                initial_payload = None
+
+        if has_effective_hook and initial_payload is not None:
+            slug = str(getattr(adapter, "slug", None) or "vendor")
+            script_view_state = {"mode": "effective"}
+            with ui_mod.row().classes("items-center justify-between w-full gap-2 q-mb-xs flex-wrap"):
+                mode_toggle = ui_mod.toggle(
+                    {
+                        "effective": "Effective script (sent to compiler)",
+                        "uploaded": "Uploaded script (read-only)",
+                    },
+                    value="effective",
+                ).props("dense no-caps toggle-color=primary")
+                with ui_mod.row().classes("items-center gap-2"):
+                    changed_badge = ui_mod.label("Modified by UI settings").classes(
+                        "save-indicator warning"
+                    )
+                    download_btn = ui_mod.button(
+                        "Download effective script",
+                        icon="download",
+                    ).props(
+                        f'flat dense color=primary href="/api/vendor/{slug}/effective-script" target="_blank"'
+                    )
+            script_viewer = (
+                ui_mod.textarea(value=str(initial_payload.get("effective_text") or ""))
+                .props("readonly outlined autogrow")
+                .classes("w-full")
+            )
+            script_error_lbl = ui_mod.label("").classes("text-xs text-negative")
+            script_error_lbl.set_visibility(False)
+
+            def _refresh_script_viewer() -> None:
+                try:
+                    payload = build_effective_fn(config)
+                except ValueError as exc:
+                    script_error_lbl.set_text(str(exc))
+                    script_error_lbl.set_visibility(True)
+                    changed_badge.set_visibility(False)
+                    download_btn.disable()
+                    script_expansion.set_visibility(True)
+                    return
+                if not isinstance(payload, dict):
+                    script_expansion.set_visibility(has_existing)
+                    return
+                script_error_lbl.set_visibility(False)
+                eff_txt = str(payload.get("effective_text") or "")
+                up_txt = str(payload.get("uploaded_text") or "")
+                is_changed = bool(payload.get("changed", eff_txt.strip() != up_txt.strip()))
+                changed_badge.set_visibility(is_changed)
+                if eff_txt:
+                    download_btn.enable()
+                else:
+                    download_btn.disable()
+                shown = eff_txt if script_view_state["mode"] == "effective" else up_txt
+                script_viewer.set_value(shown)
+                script_expansion.set_visibility(bool(eff_txt or up_txt or has_existing))
+
+            def _on_mode_change(e) -> None:
+                val = getattr(e, "value", None)
+                script_view_state["mode"] = "uploaded" if val == "uploaded" else "effective"
+                _refresh_script_viewer()
+
+            mode_toggle.on_value_change(_on_mode_change)
+            script_viewer_ref["refresh"] = _refresh_script_viewer
+            if isinstance(conditional_refreshers, list):
+                conditional_refreshers.append(_refresh_script_viewer)
+            _refresh_script_viewer()
+        else:
+            script_viewer = (
+                ui_mod.textarea(value=initial_script_text)
+                .props("readonly outlined autogrow")
+                .classes("w-full")
+            )
+            script_expansion.set_visibility(has_existing)
 
 
 def _format_analytics_timestamp(raw_ts: object) -> str:

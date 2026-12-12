@@ -2043,6 +2043,7 @@ class ExportTests(unittest.TestCase):
                 "hardware.hw_arch",
                 "calibration.directory",
                 *prep_top,
+                "optimize.normalization.mode",
                 "optimize.normalization.preset",
                 "optimize.normalization.mean",
                 "optimize.normalization.std",

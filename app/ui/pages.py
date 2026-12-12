@@ -10,7 +10,7 @@ from uuid import uuid4
 import zipfile
 
 from fastapi import HTTPException
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
 from nicegui import app, ui, run
 import tempfile
 
@@ -1975,6 +1975,49 @@ def get_vendor_analytics_report(slug: str):
         )
 
     return FileResponse(path=str(report_resolved), media_type="text/html")
+
+
+@app.get("/api/vendor/{slug}/effective-script")
+def get_vendor_effective_script(slug: str):
+    """HTTP endpoint returning the effective compiler script for `slug` as a downloadable attachment."""
+    info = VENDORS.get(slug)
+    adapter = info.get("adapter") if isinstance(info, dict) else None
+    if not info or not info.get("enabled", True) or adapter is None:
+        raise HTTPException(status_code=404, detail="Unknown vendor.")
+
+    build_fn = getattr(adapter, "build_effective_script", None)
+    if not callable(build_fn):
+        raise HTTPException(
+            status_code=404,
+            detail="Effective script is not supported for this vendor.",
+        )
+
+    try:
+        cfg = load_config(str(adapter.active_config_path))
+    except (FileNotFoundError, ValueError):
+        try:
+            cfg = load_config(str(adapter.config_template_path))
+        except Exception:
+            cfg = {}
+
+    try:
+        payload = build_fn(cfg)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not isinstance(payload, dict) or not payload.get("effective_text"):
+        raise HTTPException(
+            status_code=404,
+            detail="Effective script is not available for this vendor.",
+        )
+
+    raw_name = str(payload.get("filename") or "effective_model_script.alls").strip()
+    safe_name = Path(raw_name).name or "effective_model_script.alls"
+    return PlainTextResponse(
+        content=str(payload["effective_text"]),
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+    )
 
 
 @app.get("/api/history/{run_id}/download")
