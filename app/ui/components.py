@@ -990,6 +990,99 @@ def _format_analytics_timestamp(raw_ts: object) -> str:
     return f"{cleaned.strip()} UTC" if cleaned.strip() else ""
 
 
+def _classify_analytics_snr_pills(summary: dict) -> list[tuple[str, str]]:
+    """
+    Build vendor-agnostic `(label_text, css_class)` tuples for `analytics_panel`.
+    Never claims all layers pass unless `coverage_status == 'complete'` and `low_snr_layers` is empty.
+    """
+    try:
+        threshold = float(summary.get("low_snr_threshold_db", 10.0) or 10.0)
+    except (TypeError, ValueError):
+        threshold = 10.0
+
+    raw_low = summary.get("low_snr_layers")
+    low_layers = (
+        [item for item in raw_low if isinstance(item, dict)]
+        if isinstance(raw_low, list)
+        else []
+    )
+    note = str(summary.get("note") or "").strip()
+    raw_cov = str(summary.get("coverage_status") or "").strip().lower()
+    if raw_cov not in ("unavailable", "partial", "complete"):
+        if note and not low_layers:
+            coverage_status = "unavailable"
+        else:
+            coverage_status = "complete"
+    else:
+        coverage_status = raw_cov
+
+    analyzed = summary.get("analyzed_layers")
+    total = summary.get("total_layers")
+    ratio_str = (
+        f" ({int(analyzed)}/{int(total)} layers)"
+        if isinstance(analyzed, int) and isinstance(total, int) and total > 0
+        else ""
+    )
+
+    pills: list[tuple[str, str]] = []
+    if coverage_status == "unavailable":
+        pills.append(
+            (
+                "▲ SNR summary unavailable — open HTML report",
+                "save-indicator warning analytics-snr-pill",
+            )
+        )
+        return pills
+
+    if coverage_status == "partial":
+        pills.append(
+            (
+                f"▲ Partial SNR coverage{ratio_str}",
+                "save-indicator warning analytics-snr-pill",
+            )
+        )
+
+    if low_layers:
+        for item in low_layers[:8]:
+            lname = str(item.get("name") or "layer")
+            snr_val = item.get("snr_db")
+            snr_txt = (
+                f"{float(snr_val):.1f} dB"
+                if isinstance(snr_val, (int, float)) and not isinstance(snr_val, bool)
+                else "? dB"
+            )
+            worst_out = str(item.get("worst_output") or "").strip()
+            suffix = f" ({worst_out})" if worst_out else ""
+            pills.append(
+                (
+                    f"▲ {lname}: {snr_txt}{suffix}",
+                    "save-indicator warning analytics-snr-pill",
+                )
+            )
+        if len(low_layers) > 8:
+            pills.append(
+                (
+                    f"+{len(low_layers) - 8} more (< {threshold:g} dB)",
+                    "save-indicator warning analytics-snr-pill",
+                )
+            )
+    elif coverage_status == "partial":
+        pills.append(
+            (
+                f"● No low-SNR layers in analyzed subset{ratio_str}",
+                "model-profile-pill analytics-snr-pill",
+            )
+        )
+    else:
+        pills.append(
+            (
+                f"● All analyzed layers ≥ {threshold:g} dB{ratio_str}",
+                "save-indicator saved analytics-snr-pill",
+            )
+        )
+    return pills
+
+
 def _format_analytics_summary_status(summary: dict | None) -> str:
     if not isinstance(summary, dict):
         return ""
@@ -1215,43 +1308,10 @@ def _render_analytics_panel(
 
         pills_box.clear()
         if isinstance(summary, dict):
-            try:
-                threshold = float(summary.get("low_snr_threshold_db", 10.0) or 10.0)
-            except (TypeError, ValueError):
-                threshold = 10.0
-            raw_low = summary.get("low_snr_layers")
-            low_layers = (
-                [item for item in raw_low if isinstance(item, dict)]
-                if isinstance(raw_low, list)
-                else []
-            )
-            note = str(summary.get("note") or "").strip()
             pills_box.set_visibility(True)
             with pills_box:
-                if low_layers:
-                    for item in low_layers[:8]:
-                        lname = str(item.get("name") or "layer")
-                        snr_val = item.get("snr_db")
-                        snr_txt = (
-                            f"{float(snr_val):.1f} dB"
-                            if isinstance(snr_val, (int, float)) and not isinstance(snr_val, bool)
-                            else "? dB"
-                        )
-                        ui_mod.label(f"▲ {lname}: {snr_txt}").classes(
-                            "save-indicator warning analytics-snr-pill"
-                        )
-                    if len(low_layers) > 8:
-                        ui_mod.label(
-                            f"+{len(low_layers) - 8} more (< {threshold:g} dB)"
-                        ).classes("save-indicator warning analytics-snr-pill")
-                elif note:
-                    ui_mod.label(
-                        "● Report ready — open report for interactive layer SNR charts"
-                    ).classes("model-profile-pill analytics-snr-pill")
-                else:
-                    ui_mod.label(f"● All layers ≥ {threshold:g} dB").classes(
-                        "save-indicator saved analytics-snr-pill"
-                    )
+                for pill_text, pill_cls in _classify_analytics_snr_pills(summary):
+                    ui_mod.label(pill_text).classes(pill_cls)
         else:
             pills_box.set_visibility(False)
 

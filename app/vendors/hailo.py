@@ -872,8 +872,13 @@ class HailoAdapter(VendorAdapter):
         """
         Suggest 16-bit (`precision_mode=a16_w16`) `.alls` overrides for `< 10 dB` layers
         when supported by the target `hardware.hw_arch`. Never auto-applies overrides.
+        - `coverage_status == "unavailable"`: returns `{}` (cannot suggest overrides).
+        - `coverage_status == "partial"`: suggests overrides for flagged layers with a partial-coverage note.
         """
         if not isinstance(summary, dict):
+            return {}
+        coverage_status = str(summary.get("coverage_status") or "").strip().lower()
+        if coverage_status == "unavailable":
             return {}
         raw_low = summary.get("low_snr_layers")
         if not isinstance(raw_low, list) or not raw_low:
@@ -893,7 +898,8 @@ class HailoAdapter(VendorAdapter):
         for item in raw_low:
             if not isinstance(item, dict):
                 continue
-            lname = str(item.get("name") or "").strip()
+            raw_name = str(item.get("name") or "").strip()
+            lname = raw_name.rsplit("/", 1)[-1].strip() if raw_name else ""
             if not lname or lname in seen_names:
                 continue
             ltype = str(item.get("layer_type") or "unknown").strip().lower()
@@ -904,10 +910,16 @@ class HailoAdapter(VendorAdapter):
 
         if not lines:
             return {}
+        note: str | None = None
+        if coverage_status == "partial":
+            note = (
+                "SNR analysis coverage was partial; overrides are suggested only for "
+                "flagged layers in the analyzed subset."
+            )
         return {
             "target_key": "optimize.layer_overrides",
             "lines": lines,
-            "note": None,
+            "note": note,
         }
 
     def build_effective_script(self, config: dict) -> dict | None:

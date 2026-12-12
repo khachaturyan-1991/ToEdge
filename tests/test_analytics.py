@@ -225,25 +225,26 @@ class HailoWorkerRunAnalyticsTests(unittest.TestCase):
                     "input_layer1": {
                         "type": "input_layer",
                         "output_shapes": [[-1, 32, 32, 3]],
-                        "snr_db": 42.0,
                     },
                     "conv_sensitive": {
                         "type": "conv",
                         "output_shapes": [[-1, 16, 16, 32]],
-                        "noise": {"snr_db": 8.42},
                     },
                     "conv_worst": {
                         "type": "conv",
                         "output_shapes": [[-1, 8, 8, 64]],
-                        "snr_db": 5.15,
                     },
                     "conv_good": {
                         "type": "conv",
                         "output_shapes": [[-1, 8, 8, 64]],
-                        "snr_db": 19.3,
                         "is_output": True,
                     },
                 }
+            }
+            fake_runner.get_params_statistics.return_value = {
+                "detector/conv_sensitive/layer_noise_analysis/noise_results/conv_good": np.array([8.42]),
+                "detector/conv_worst/layer_noise_analysis/noise_results/conv_good": [5.15],
+                "detector/conv_good/layer_noise_analysis/noise_results/conv_good": 19.3,
             }
 
             def _fake_save_har(har_path_str: str) -> None:
@@ -307,11 +308,26 @@ class HailoWorkerRunAnalyticsTests(unittest.TestCase):
             self.assertEqual(summary["report_file"], "analytics_report.html")
             self.assertEqual(summary["low_snr_threshold_db"], 10.0)
             self.assertEqual(summary["total_layers"], 4)
+            self.assertEqual(summary["analyzed_layers"], 3)
+            self.assertEqual(summary["coverage_status"], "complete")
+            self.assertEqual(summary["output_layers"], ["conv_good"])
             self.assertEqual(
                 summary["low_snr_layers"],
                 [
-                    {"name": "conv_worst", "snr_db": 5.15, "layer_type": "conv"},
-                    {"name": "conv_sensitive", "snr_db": 8.42, "layer_type": "conv"},
+                    {
+                        "name": "conv_worst",
+                        "snr_db": 5.15,
+                        "worst_output": "conv_good",
+                        "per_output_snr": {"conv_good": 5.15},
+                        "layer_type": "conv",
+                    },
+                    {
+                        "name": "conv_sensitive",
+                        "snr_db": 8.42,
+                        "worst_output": "conv_good",
+                        "per_output_snr": {"conv_good": 8.42},
+                        "layer_type": "conv",
+                    },
                 ],
             )
             self.assertNotIn("note", summary)
@@ -1068,7 +1084,10 @@ class HailoSmartDefaultsAndSuggestionsTests(unittest.IsolatedAsyncioTestCase):
         }
 
         # Standard Hailo arch generates quantization_param(..., precision_mode=a16_w16)
-        sug = adapter.suggest_analytics_overrides(summary, {"hardware": {"hw_arch": "hailo10h"}})
+        sug = adapter.suggest_analytics_overrides(
+            {**summary, "coverage_status": "complete"},
+            {"hardware": {"hw_arch": "hailo10h"}},
+        )
         self.assertEqual(sug["target_key"], "optimize.layer_overrides")
         self.assertEqual(
             sug["lines"],
@@ -1078,6 +1097,29 @@ class HailoSmartDefaultsAndSuggestionsTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         self.assertIsNone(sug["note"])
+
+        # Unavailable coverage returns {} even if low_snr_layers were present
+        self.assertEqual(
+            adapter.suggest_analytics_overrides(
+                {**summary, "coverage_status": "unavailable"},
+                {"hardware": {"hw_arch": "hailo10h"}},
+            ),
+            {},
+        )
+
+        # Partial coverage still suggests overrides with clean layer name and a warning note
+        sug_partial = adapter.suggest_analytics_overrides(
+            {
+                "coverage_status": "partial",
+                "low_snr_layers": [
+                    {"name": "model/conv_split", "snr_db": 0.0, "worst_output": "output_a", "layer_type": "conv"},
+                ],
+            },
+            {"hardware": {"hw_arch": "hailo10h"}},
+        )
+        self.assertEqual(sug_partial["lines"], ["quantization_param(conv_split, precision_mode=a16_w16)"])
+        self.assertIsNotNone(sug_partial["note"])
+        self.assertIn("partial", sug_partial["note"].lower())
 
         # Hailo-15L returns note with empty lines
         sug_15l = adapter.suggest_analytics_overrides(summary, {"hardware": {"hw_arch": "hailo15l"}})
@@ -1125,50 +1167,181 @@ class HailoSmartDefaultsAndSuggestionsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("override", err.lower())
 
     def test_extract_hailo_layer_snr_from_har_zip_archive(self):
-        import zipfile as _zipfile
+        import io as _io
+        import tarfile as _tarfile
 
         with tempfile.TemporaryDirectory() as tmp:
             har_path = Path(tmp) / "model.optimized.har"
-            with _zipfile.ZipFile(har_path, "w") as zf:
-                zf.writestr(
-                    "model.hn",
-                    json.dumps(
-                        {
-                            "layers": {
-                                "input_layer1": {"type": "input_layer"},
-                                "conv1": {"type": "conv"},
-                                "conv2": {"type": "conv"},
-                                "output_layer1": {"type": "output_layer"},
-                            }
+            with _tarfile.open(har_path, "w:gz") as tf:
+                hn_bytes = json.dumps(
+                    {
+                        "layers": {
+                            "input_layer1": {"type": "input_layer"},
+                            "conv1": {"type": "conv"},
+                            "conv2": {"type": "conv"},
+                            "output_layer1": {"type": "output_layer"},
                         }
-                    ),
-                )
-                zf.writestr(
-                    "noise_analysis.json",
-                    json.dumps(
-                        {
-                            "layer_noise": {
-                                "conv1": {"snr_db": 6.25},
-                                "conv2": {"snr_db": 18.9},
-                            }
-                        }
-                    ),
-                )
+                    }
+                ).encode("utf-8")
+                ti_hn = _tarfile.TarInfo("model.hn")
+                ti_hn.size = len(hn_bytes)
+                tf.addfile(ti_hn, _io.BytesIO(hn_bytes))
+
+                stats_bytes = json.dumps(
+                    {
+                        "model/conv1/layer_noise_analysis/noise_results/output_layer1": [6.25],
+                        "model/conv2/layer_noise_analysis/noise_results/output_layer1": 18.9,
+                    }
+                ).encode("utf-8")
+                ti_st = _tarfile.TarInfo("model_stats.json")
+                ti_st.size = len(stats_bytes)
+                tf.addfile(ti_st, _io.BytesIO(stats_bytes))
 
             fake_runner = MagicMock()
+            fake_runner.get_hn_model.return_value = None
             fake_runner.get_hn_dict.return_value = {}
             fake_runner.get_params_statistics.return_value = None
-            fake_runner.profile.return_value = None
 
-            low_snr, total_layers, note = hailo_converter_mod.extract_hailo_layer_snr(
+            details = hailo_converter_mod.extract_hailo_layer_snr_details(
                 fake_runner, har_path=har_path
             )
-            self.assertIsNone(note)
-            self.assertEqual(total_layers, 4)
+            self.assertIsNone(details["note"])
+            self.assertEqual(details["coverage_status"], "complete")
+            self.assertEqual(details["analyzed_layers"], 2)
+            self.assertEqual(details["total_layers"], 4)
+            self.assertEqual(details["output_layers"], ["output_layer1"])
             self.assertEqual(
-                low_snr,
-                [{"name": "conv1", "snr_db": 6.25, "layer_type": "conv"}],
+                details["low_snr_layers"],
+                [
+                    {
+                        "name": "conv1",
+                        "snr_db": 6.25,
+                        "worst_output": "output_layer1",
+                        "per_output_snr": {"output_layer1": 6.25},
+                        "layer_type": "conv",
+                    }
+                ],
             )
+
+    def test_extract_hailo_snr_model_params_multi_output_and_coverage_states(self):
+        class _FakeLayer:
+            def __init__(self, name: str, layer_type: str):
+                self.name = name
+                self.layer_type = layer_type
+
+        class _FakeHnModel:
+            def get_layers(self):
+                return [
+                    _FakeLayer("model/input_layer1", "input_layer"),
+                    _FakeLayer("model/conv_split", "conv"),
+                    _FakeLayer("model/conv_ok", "conv"),
+                    _FakeLayer("model/output_a", "output_layer"),
+                    _FakeLayer("model/output_b", "output_layer"),
+                ]
+
+            def get_output_layers(self):
+                return [_FakeLayer("model/output_a", "output_layer"), _FakeLayer("model/output_b", "output_layer")]
+
+        class _GetOnlyModelParams:
+            """Non-dict stats object exposing only `.get(key)` like Hailo DFC ModelParams."""
+
+            def __init__(self, data: dict):
+                self._data = data
+
+            def get(self, key: str, default=None):
+                return self._data.get(key, default)
+
+        # 1. Multi-output SNR [0.0, 30.0] flagged at 0.0 dB (never averaged to 15.0 dB), complete coverage
+        runner_complete = MagicMock()
+        runner_complete.get_hn_model.return_value = _FakeHnModel()
+        runner_complete.get_hn_dict.return_value = {}
+        runner_complete.get_params_statistics.return_value = _GetOnlyModelParams(
+            {
+                "model/conv_split/layer_noise_analysis/noise_results/output_a": np.array([0.0]),
+                "model/conv_split/layer_noise_analysis/noise_results/output_b": np.array([30.0]),
+                "model/conv_ok/layer_noise_analysis/noise_results/output_a": np.array([22.5]),
+            }
+        )
+        res_complete = hailo_converter_mod.extract_hailo_layer_snr_details(runner_complete)
+        self.assertEqual(res_complete["coverage_status"], "complete")
+        self.assertEqual(res_complete["analyzed_layers"], 2)
+        self.assertEqual(res_complete["total_layers"], 5)
+        self.assertIsNone(res_complete["note"])
+        self.assertEqual(len(res_complete["low_snr_layers"]), 1)
+        flagged = res_complete["low_snr_layers"][0]
+        self.assertEqual(flagged["name"], "conv_split")
+        self.assertEqual(flagged["snr_db"], 0.0)
+        self.assertEqual(flagged["worst_output"], "output_a")
+        self.assertEqual(flagged["per_output_snr"], {"output_a": 0.0, "output_b": 30.0})
+        self.assertEqual(flagged["layer_type"], "conv")
+
+        # 2. Partial coverage: only 1 of 2 analyzable layers present
+        runner_partial = MagicMock()
+        runner_partial.get_hn_model.return_value = _FakeHnModel()
+        runner_partial.get_hn_dict.return_value = {}
+        runner_partial.get_params_statistics.return_value = {
+            "model/conv_ok/layer_noise_analysis/noise_results/output_a": 25.0,
+        }
+        res_partial = hailo_converter_mod.extract_hailo_layer_snr_details(runner_partial)
+        self.assertEqual(res_partial["coverage_status"], "partial")
+        self.assertEqual(res_partial["analyzed_layers"], 1)
+        self.assertIn("Partial SNR coverage", res_partial["note"])
+
+        # 3. Unavailable coverage: 0 analyzable layers have documented noise results
+        runner_empty = MagicMock()
+        runner_empty.get_hn_model.return_value = _FakeHnModel()
+        runner_empty.get_hn_dict.return_value = {}
+        runner_empty.get_params_statistics.return_value = {}
+        res_unavail = hailo_converter_mod.extract_hailo_layer_snr_details(runner_empty)
+        self.assertEqual(res_unavail["coverage_status"], "unavailable")
+        self.assertEqual(res_unavail["analyzed_layers"], 0)
+        self.assertEqual(res_unavail["low_snr_layers"], [])
+        self.assertIsNotNone(res_unavail["note"])
+
+    def test_ui_analytics_snr_pill_coverage_classification(self):
+        from app.ui.components import _classify_analytics_snr_pills
+
+        unavail_pills = _classify_analytics_snr_pills(
+            {"coverage_status": "unavailable", "low_snr_layers": [], "analyzed_layers": 0, "total_layers": 5}
+        )
+        self.assertEqual(len(unavail_pills), 1)
+        self.assertIn("SNR summary unavailable", unavail_pills[0][0])
+        self.assertNotIn("All analyzed layers", unavail_pills[0][0])
+
+        partial_clean = _classify_analytics_snr_pills(
+            {"coverage_status": "partial", "low_snr_layers": [], "analyzed_layers": 2, "total_layers": 5}
+        )
+        texts_pc = [p[0] for p in partial_clean]
+        self.assertTrue(any("Partial SNR coverage (2/5 layers)" in t for t in texts_pc))
+        self.assertTrue(any("No low-SNR layers in analyzed subset" in t for t in texts_pc))
+        self.assertFalse(any("All analyzed layers" in t for t in texts_pc))
+
+        partial_flagged = _classify_analytics_snr_pills(
+            {
+                "coverage_status": "partial",
+                "analyzed_layers": 2,
+                "total_layers": 5,
+                "low_snr_layers": [
+                    {"name": "conv12", "snr_db": 4.2, "worst_output": "output_layer1"},
+                ],
+            }
+        )
+        texts_pf = [p[0] for p in partial_flagged]
+        self.assertTrue(any("Partial SNR coverage (2/5 layers)" in t for t in texts_pf))
+        self.assertTrue(any("conv12: 4.2 dB (output_layer1)" in t for t in texts_pf))
+
+        complete_clean = _classify_analytics_snr_pills(
+            {
+                "coverage_status": "complete",
+                "low_snr_threshold_db": 10.0,
+                "low_snr_layers": [],
+                "analyzed_layers": 3,
+                "total_layers": 5,
+            }
+        )
+        self.assertEqual(len(complete_clean), 1)
+        self.assertIn("All analyzed layers ≥ 10 dB (3/5 layers)", complete_clean[0][0])
+        self.assertIn("saved", complete_clean[0][1])
 
     async def test_apply_suggested_overrides_button_updates_config_yaml(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -8,6 +8,7 @@ import math
 import os
 import re
 import subprocess
+import tarfile
 import tempfile
 import zipfile
 
@@ -546,7 +547,16 @@ def patch_alls_layer_overrides(script_text: str, overrides: list[str] | str | No
     return "\n".join(lines).strip()
 
 
-def _coerce_finite_snr(val: object) -> float | None:
+_NOISE_RESULTS_MARKER = "/layer_noise_analysis/noise_results/"
+_NON_ANALYZABLE_LAYER_TYPES = frozenset({"input_layer", "output_layer", "const", "constant"})
+
+
+def _extract_scalar_snr_db(val: object) -> float | None:
+    """
+    Extract a finite scalar float dB value from numeric scalars, 1-element lists,
+    or numpy arrays (e.g. `val[0].tolist()`). For multi-element numeric arrays/lists,
+    returns the worst-case `min` rather than averaging.
+    """
     if isinstance(val, bool) or val is None:
         return None
     if isinstance(val, (int, float)):
@@ -556,38 +566,303 @@ def _coerce_finite_snr(val: object) -> float | None:
         if val.size == 0:
             return None
         try:
-            fval = float(np.mean(val.astype(np.float64)))
-            return fval if math.isfinite(fval) else None
+            flat = val.reshape(-1)
+            if flat.size == 1:
+                raw_item = flat[0].tolist() if hasattr(flat[0], "tolist") else flat[0]
+                return _extract_scalar_snr_db(raw_item)
+            vals = [float(x) for x in flat.tolist() if isinstance(x, (int, float)) and not isinstance(x, bool)]
+            finite_vals = [v for v in vals if math.isfinite(v)]
+            return min(finite_vals) if finite_vals else None
         except Exception:
             return None
-    if isinstance(val, (list, tuple)) and val:
-        nums = [
-            float(x)
-            for x in val
-            if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(float(x))
-        ]
-        if nums:
-            return sum(nums) / len(nums)
+    if isinstance(val, (list, tuple)):
+        if not val:
+            return None
+        if len(val) == 1:
+            return _extract_scalar_snr_db(val[0])
+        finite_vals: list[float] = []
+        for item in val:
+            s = _extract_scalar_snr_db(item)
+            if s is not None:
+                finite_vals.append(s)
+        return min(finite_vals) if finite_vals else None
     return None
 
 
-def _extract_snr_from_layer_entry(entry: object) -> float | None:
-    if not isinstance(entry, dict):
-        return _coerce_finite_snr(entry)
-    for direct_key in ("snr_db", "snr", "output_snr", "mean_snr", "noise_snr"):
-        if direct_key in entry:
-            snr = _coerce_finite_snr(entry[direct_key])
-            if snr is not None:
-                return snr
-    for nested_key in ("noise", "analyze_noise", "noise_analysis", "statistics", "accuracy", "output"):
-        sub = entry.get(nested_key)
-        if isinstance(sub, dict):
-            for direct_key in ("snr_db", "snr", "output_snr", "mean_snr", "noise_snr"):
-                if direct_key in sub:
-                    snr = _coerce_finite_snr(sub[direct_key])
+def _parse_noise_result_key(key: object) -> tuple[str, str] | None:
+    """
+    Parse documented Hailo DFC statistics key:
+    `<layer.name>/layer_noise_analysis/noise_results/<output_layer>`
+    Returns `(layer_name_without_scope, output_layer)` or `None`.
+    """
+    if not isinstance(key, str) or _NOISE_RESULTS_MARKER not in key:
+        return None
+    raw_layer, raw_output = key.split(_NOISE_RESULTS_MARKER, 1)
+    raw_layer = raw_layer.strip()
+    raw_output = raw_output.strip()
+    if not raw_layer or not raw_output:
+        return None
+    layer_name = raw_layer.rsplit("/", 1)[-1].strip()
+    out_name = raw_output.rsplit("/", 1)[-1].strip()
+    if not layer_name or not out_name:
+        return None
+    return layer_name, out_name
+
+
+def _record_per_output_snr(
+    per_layer_outputs: dict[str, dict[str, float]],
+    layer_name: str,
+    output_layer: str,
+    snr_db: float,
+) -> None:
+    bucket = per_layer_outputs.setdefault(layer_name, {})
+    if output_layer not in bucket:
+        bucket[output_layer] = snr_db
+    else:
+        bucket[output_layer] = min(bucket[output_layer], snr_db)
+
+
+def _scan_stats_container(
+    stats: object,
+    hn_layer_names: list[str],
+    output_layers: list[str],
+    per_layer_outputs: dict[str, dict[str, float]],
+) -> None:
+    """Read documented `<layer>/layer_noise_analysis/noise_results/<out_layer>` entries."""
+    if stats is None:
+        return
+
+    # 1. If stats exposes full keys directly (dict or Mapping-like), parse them directly
+    if isinstance(stats, dict):
+        for k, v in stats.items():
+            parsed = _parse_noise_result_key(k)
+            if parsed is not None:
+                lname, out_name = parsed
+                snr = _extract_scalar_snr_db(v)
+                if snr is not None:
+                    _record_per_output_snr(per_layer_outputs, lname, out_name, snr)
+
+    # 2. If stats exposes `.get()` (e.g. Hailo `ModelParams` or plain dict), query documented keys
+    get_fn = getattr(stats, "get", None)
+    if callable(get_fn) and hn_layer_names and output_layers:
+        for raw_lname in hn_layer_names:
+            clean_lname = raw_lname.rsplit("/", 1)[-1].strip()
+            for out_name in output_layers:
+                if out_name in per_layer_outputs.get(clean_lname, {}):
+                    continue
+                for candidate_layer in (raw_lname, clean_lname):
+                    key = f"{candidate_layer}{_NOISE_RESULTS_MARKER}{out_name}"
+                    try:
+                        raw_val = get_fn(key)
+                    except Exception:
+                        raw_val = None
+                    snr = _extract_scalar_snr_db(raw_val)
                     if snr is not None:
-                        return snr
-    return None
+                        _record_per_output_snr(per_layer_outputs, clean_lname, out_name, snr)
+                        break
+
+
+def extract_hailo_layer_snr_details(
+    runner: object,
+    har_path: str | Path | None = None,
+    *,
+    threshold_db: float = LOW_SNR_THRESHOLD_DB,
+) -> dict[str, object]:
+    """
+    Documented Hailo DFC statistics adapter for `layer_noise_analysis/noise_results`:
+    - Primary source: `runner.get_params_statistics()` (supports `.get()`-only `ModelParams` and `dict`)
+      combined with `runner.get_hn_model()` / `runner.get_hn_dict()`.
+    - Fallback source: `tar.gz` HAR archive read via `tarfile.open(har_path, "r:*")`.
+    - Never averages SNR across output layers; flags layers by minimum (worst-case) SNR.
+    - Computes explicit `coverage_status`: `"unavailable"`, `"partial"`, or `"complete"`.
+    """
+    hn_layer_names: list[str] = []
+    seen_hn_layers: set[str] = set()
+    layer_types: dict[str, str] = {}
+    output_layers: list[str] = []
+    seen_outputs: set[str] = set()
+    per_layer_outputs: dict[str, dict[str, float]] = {}
+
+    def _add_hn_layer(raw_name: object, raw_type: object = None, *, is_output: bool = False) -> None:
+        name = str(raw_name or "").strip()
+        if not name:
+            return
+        clean = name.rsplit("/", 1)[-1].strip()
+        if name not in seen_hn_layers:
+            seen_hn_layers.add(name)
+            hn_layer_names.append(name)
+        ltype = str(raw_type or "").strip().lower()
+        if ltype and clean not in layer_types:
+            layer_types[clean] = ltype
+        if is_output or ltype == "output_layer":
+            if clean not in seen_outputs:
+                seen_outputs.add(clean)
+                output_layers.append(clean)
+
+    def _ingest_hn_dict(hn: object) -> None:
+        if not isinstance(hn, dict):
+            return
+        layers_map = hn.get("layers")
+        if isinstance(layers_map, dict):
+            for lname, linfo in layers_map.items():
+                ltype = None
+                is_out = False
+                if isinstance(linfo, dict):
+                    ltype = linfo.get("layer_type") or linfo.get("type")
+                    is_out = bool(linfo.get("is_output"))
+                _add_hn_layer(lname, ltype, is_output=is_out)
+        out_list = hn.get("output_layers")
+        if isinstance(out_list, (list, tuple)):
+            for o in out_list:
+                clean_o = str(o).rsplit("/", 1)[-1].strip()
+                if clean_o and clean_o not in seen_outputs:
+                    seen_outputs.add(clean_o)
+                    output_layers.append(clean_o)
+
+    # 1. Inspect runner.get_hn_model() and runner.get_hn_dict()
+    try:
+        get_hn_model = getattr(runner, "get_hn_model", None)
+        hn_model = get_hn_model() if callable(get_hn_model) else None
+        if hn_model is not None:
+            get_layers = getattr(hn_model, "get_layers", None)
+            if callable(get_layers):
+                layers_iter = get_layers()
+                if isinstance(layers_iter, dict):
+                    layers_iter = layers_iter.values()
+                for layer_obj in (layers_iter or ()):
+                    lname = getattr(layer_obj, "name", None)
+                    ltype = getattr(layer_obj, "layer_type", None) or getattr(layer_obj, "type", None)
+                    _add_hn_layer(lname, ltype)
+            get_outs = getattr(hn_model, "get_output_layers", None)
+            if callable(get_outs):
+                for out_obj in (get_outs() or ()):
+                    oname = getattr(out_obj, "name", out_obj)
+                    clean_o = str(oname).rsplit("/", 1)[-1].strip()
+                    if clean_o and clean_o not in seen_outputs:
+                        seen_outputs.add(clean_o)
+                        output_layers.append(clean_o)
+    except Exception:
+        pass
+
+    try:
+        get_hn_dict = getattr(runner, "get_hn_dict", None)
+        _ingest_hn_dict(get_hn_dict() if callable(get_hn_dict) else None)
+    except Exception:
+        pass
+
+    # 2. Primary source: runner.get_params_statistics()
+    try:
+        get_stats = getattr(runner, "get_params_statistics", None)
+        params_stats = get_stats() if callable(get_stats) else None
+        _scan_stats_container(params_stats, hn_layer_names, output_layers, per_layer_outputs)
+    except Exception:
+        pass
+
+    # 3. Fallback source: tar.gz HAR archive via tarfile
+    if har_path is not None and not per_layer_outputs:
+        try:
+            hp = Path(har_path)
+            if hp.is_file() and tarfile.is_tarfile(str(hp)):
+                with tarfile.open(str(hp), "r:*") as tf:
+                    stats_payloads: list[dict] = []
+                    for member in tf.getmembers():
+                        if not member.isfile():
+                            continue
+                        lower_m = member.name.lower()
+                        if lower_m.endswith(".hn") or lower_m.endswith(".json"):
+                            fh = tf.extractfile(member)
+                            if fh is None:
+                                continue
+                            try:
+                                payload = json.loads(fh.read().decode("utf-8", errors="replace"))
+                            except Exception:
+                                continue
+                            if not isinstance(payload, dict):
+                                continue
+                            if lower_m.endswith(".hn") or isinstance(payload.get("layers"), dict):
+                                _ingest_hn_dict(payload)
+                            else:
+                                stats_payloads.append(payload)
+                        elif lower_m.endswith(".npz"):
+                            fh = tf.extractfile(member)
+                            if fh is None:
+                                continue
+                            try:
+                                import io as _io
+
+                                with np.load(_io.BytesIO(fh.read()), allow_pickle=False) as npz:
+                                    stats_payloads.append({k: npz[k] for k in npz.files})
+                            except Exception:
+                                continue
+                    for payload in stats_payloads:
+                        _scan_stats_container(payload, hn_layer_names, output_layers, per_layer_outputs)
+        except Exception:
+            pass
+
+    # Record any output layers discovered directly from stats keys
+    for out_map in per_layer_outputs.values():
+        for out_name in out_map:
+            if out_name not in seen_outputs:
+                seen_outputs.add(out_name)
+                output_layers.append(out_name)
+
+    clean_hn_names = {n.rsplit("/", 1)[-1].strip() for n in hn_layer_names}
+    total_layers = max(len(clean_hn_names), len(per_layer_outputs))
+    expected_analyzable = {
+        cname
+        for cname in clean_hn_names
+        if layer_types.get(cname, "") not in _NON_ANALYZABLE_LAYER_TYPES
+    }
+    expected_count = len(expected_analyzable) if expected_analyzable else total_layers
+    analyzed_layers = len(per_layer_outputs)
+
+    if analyzed_layers == 0:
+        return {
+            "low_snr_layers": [],
+            "analyzed_layers": 0,
+            "total_layers": total_layers,
+            "output_layers": output_layers,
+            "coverage_status": "unavailable",
+            "note": (
+                "Per-layer SNR values were not exposed in documented statistics format "
+                "(<layer>/layer_noise_analysis/noise_results/<output_layer>); "
+                "open analytics_report.html for interactive layer SNR charts."
+            ),
+        }
+
+    coverage_status = "complete" if analyzed_layers >= expected_count else "partial"
+    low_snr_layers: list[dict[str, object]] = []
+    for lname, out_map in per_layer_outputs.items():
+        if not out_map:
+            continue
+        worst_output, min_snr = min(out_map.items(), key=lambda kv: (kv[1], kv[0]))
+        if min_snr < threshold_db:
+            low_snr_layers.append(
+                {
+                    "name": lname,
+                    "snr_db": round(float(min_snr), 2),
+                    "worst_output": worst_output,
+                    "per_output_snr": {k: round(float(v), 2) for k, v in sorted(out_map.items())},
+                    "layer_type": layer_types.get(lname, "unknown"),
+                }
+            )
+    low_snr_layers.sort(key=lambda item: (float(item["snr_db"]), str(item["name"])))
+
+    note: str | None = None
+    if coverage_status == "partial":
+        note = (
+            f"Partial SNR coverage: {analyzed_layers} of {expected_count} analyzable layers "
+            "contained noise results."
+        )
+
+    return {
+        "low_snr_layers": low_snr_layers,
+        "analyzed_layers": analyzed_layers,
+        "total_layers": total_layers,
+        "output_layers": output_layers,
+        "coverage_status": coverage_status,
+        "note": note,
+    }
 
 
 def extract_hailo_layer_snr(
@@ -596,142 +871,13 @@ def extract_hailo_layer_snr(
     *,
     threshold_db: float = LOW_SNR_THRESHOLD_DB,
 ) -> tuple[list[dict[str, object]], int, str | None]:
-    """
-    Best-effort extraction of per-layer SNR (dB) and layer type from a Hailo `ClientRunner`
-    and/or saved `.har` archive after `analyze_noise()`.
-    Returns `(low_snr_layers, total_layers, note)`. Never raises.
-    """
-    layer_snrs: dict[str, float] = {}
-    layer_types: dict[str, str] = {}
-    hn_total_layers = 0
-
-    def _record_layer_type(lname: str, linfo: object) -> None:
-        if lname in layer_types or not isinstance(linfo, dict):
-            return
-        raw_t = linfo.get("layer_type") or linfo.get("type")
-        if isinstance(raw_t, str) and raw_t.strip():
-            layer_types[lname] = raw_t.strip()
-
-    def _scan_layer_map(candidate_map: object) -> None:
-        if not isinstance(candidate_map, dict):
-            return
-        for lname, linfo in candidate_map.items():
-            key = str(lname)
-            _record_layer_type(key, linfo)
-            if key not in layer_snrs:
-                snr = _extract_snr_from_layer_entry(linfo)
-                if snr is not None:
-                    layer_snrs[key] = snr
-
-    # 1. Inspect HN dict for total layer count, layer types, and any embedded noise fields
-    try:
-        get_hn = getattr(runner, "get_hn_dict", None)
-        hn = get_hn() if callable(get_hn) else None
-        if isinstance(hn, dict) and isinstance(hn.get("layers"), dict):
-            hn_layers = hn["layers"]
-            hn_total_layers = max(hn_total_layers, len(hn_layers))
-            _scan_layer_map(hn_layers)
-    except Exception:
-        pass
-
-    # 2. Inspect saved HAR archive (zip containing *.hn and noise/profiler JSON stats)
-    if har_path is not None:
-        try:
-            hp = Path(har_path)
-            if hp.is_file() and zipfile.is_zipfile(hp):
-                with zipfile.ZipFile(hp, "r") as zf:
-                    for member in zf.namelist():
-                        lower_m = member.lower()
-                        if not (lower_m.endswith(".hn") or lower_m.endswith(".json")):
-                            continue
-                        try:
-                            payload = json.loads(zf.read(member).decode("utf-8", errors="replace"))
-                        except Exception:
-                            continue
-                        if not isinstance(payload, dict):
-                            continue
-                        if isinstance(payload.get("layers"), dict):
-                            hn_total_layers = max(hn_total_layers, len(payload["layers"]))
-                            _scan_layer_map(payload["layers"])
-                        for section_key in ("layer_stats", "layer_noise", "accuracy", "noise"):
-                            if isinstance(payload.get(section_key), dict):
-                                _scan_layer_map(payload[section_key])
-                        if not lower_m.endswith(".hn"):
-                            _scan_layer_map(payload)
-        except Exception:
-            pass
-
-    # 3. Inspect params_statistics / get_params_statistics() if exposed by DFC
-    for attr_name in ("get_params_statistics", "params_statistics", "noise_results", "get_noise_results"):
-        if layer_snrs:
-            break
-        try:
-            attr = getattr(runner, attr_name, None)
-            stats = attr() if callable(attr) else attr
-            if isinstance(stats, dict):
-                candidate_map = (
-                    stats["layers"]
-                    if isinstance(stats.get("layers"), dict)
-                    else stats
-                )
-                _scan_layer_map(candidate_map)
-        except Exception:
-            pass
-
-    # 4. Inspect runner.profile() output (dict or 4-tuple accuracy_data / summary_json) if no SNR map was found yet
-    if not layer_snrs:
-        try:
-            prof_fn = getattr(runner, "profile", None)
-            prof = prof_fn() if callable(prof_fn) else None
-            prof_candidates: list[object] = []
-            if isinstance(prof, (tuple, list)):
-                if len(prof) >= 4 and prof[3] is not None:
-                    prof_candidates.append(prof[3])
-                if len(prof) >= 1 and prof[0] is not None:
-                    prof_candidates.append(prof[0])
-            elif prof is not None:
-                prof_candidates.append(prof)
-
-            for cand in prof_candidates:
-                if isinstance(cand, (bytes, bytearray)):
-                    cand = cand.decode("utf-8", errors="replace")
-                if isinstance(cand, str) and cand.strip().startswith("{"):
-                    try:
-                        cand = json.loads(cand)
-                    except json.JSONDecodeError:
-                        continue
-                if not isinstance(cand, dict):
-                    continue
-                for section_key in ("layers", "layer_stats", "layer_noise", "accuracy", "noise"):
-                    sec = cand.get(section_key)
-                    if isinstance(sec, dict):
-                        _scan_layer_map(sec)
-                if not layer_snrs:
-                    _scan_layer_map(cand)
-                if layer_snrs:
-                    break
-        except Exception:
-            pass
-
-    if not layer_snrs:
-        return (
-            [],
-            hn_total_layers,
-            "Per-layer SNR values were not exposed directly by this DFC runner; open analytics_report.html for interactive layer SNR charts.",
-        )
-
-    total_layers = max(hn_total_layers, len(layer_snrs))
-    low_snr_layers = [
-        {
-            "name": name,
-            "snr_db": round(float(snr), 2),
-            "layer_type": layer_types.get(name, "unknown"),
-        }
-        for name, snr in layer_snrs.items()
-        if snr < threshold_db
-    ]
-    low_snr_layers.sort(key=lambda item: (float(item["snr_db"]), str(item["name"])))
-    return low_snr_layers, total_layers, None
+    """Backwards-compatible wrapper returning `(low_snr_layers, total_layers, note)`."""
+    details = extract_hailo_layer_snr_details(runner, har_path=har_path, threshold_db=threshold_db)
+    return (
+        details["low_snr_layers"],  # type: ignore[return-value]
+        int(details["total_layers"]),  # type: ignore[arg-type]
+        details["note"],  # type: ignore[return-value]
+    )
 
 
 class Converter:
@@ -1339,11 +1485,14 @@ class Converter:
                 check=True,
             )
 
-            low_snr_layers, total_layers, note = extract_hailo_layer_snr(
+            snr_details = extract_hailo_layer_snr_details(
                 runner,
                 har_path=optimized,
                 threshold_db=LOW_SNR_THRESHOLD_DB,
             )
+            low_snr_layers = snr_details["low_snr_layers"]
+            total_layers = int(snr_details["total_layers"])  # type: ignore[arg-type]
+            note = snr_details["note"]
             model_name = (
                 str(
                     (self.cfg.get("output") or {}).get("name")
@@ -1360,7 +1509,10 @@ class Converter:
                 "report_file": report_path.name,
                 "low_snr_threshold_db": LOW_SNR_THRESHOLD_DB,
                 "low_snr_layers": low_snr_layers,
+                "analyzed_layers": int(snr_details["analyzed_layers"]),  # type: ignore[arg-type]
                 "total_layers": total_layers,
+                "output_layers": snr_details["output_layers"],
+                "coverage_status": snr_details["coverage_status"],
             }
             if note is not None:
                 summary_payload["note"] = note
