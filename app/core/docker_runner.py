@@ -127,6 +127,30 @@ def check_docker_daemon(client_factory=docker.from_env) -> str | None:
                 pass
 
 
+def is_docker_gpu_available(client=None) -> bool:
+    """Return True if the local Docker daemon advertises an NVIDIA GPU runtime."""
+    owns = False
+    try:
+        if client is None:
+            client = docker.from_env()
+            owns = True
+        info = client.info()
+        if not isinstance(info, dict):
+            return False
+        runtimes = info.get("Runtimes")
+        if isinstance(runtimes, dict) and any("nvidia" in str(k).lower() for k in runtimes):
+            return True
+        return False
+    except Exception:
+        return False
+    finally:
+        if owns and client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+
 class DockerRunner:
     def __init__(self):
         try:
@@ -152,7 +176,8 @@ class DockerRunner:
         raise ValueError(f'No host bind mount found for {path}')
 
     def run_container(self, image, command=None, volumes=None, environment=None,
-                      working_dir=None, name=None, mem_limit=None, labels=None) -> str:
+                      working_dir=None, name=None, mem_limit=None, labels=None,
+                      use_gpu: bool = False) -> str:
         # Require an explicitly installed image; never download during an export.
         try:
             self.client.images.get(image)
@@ -194,6 +219,19 @@ class DockerRunner:
             run_kwargs['labels'] = dict(labels)
         if effective_mem_limit:
             run_kwargs['mem_limit'] = effective_mem_limit
+        if use_gpu:
+            run_kwargs['device_requests'] = [
+                docker.types.DeviceRequest(count=-1, capabilities=[['gpu']])
+            ]
+            try:
+                container = self.client.containers.run(image, command, **run_kwargs)
+                return container.id
+            except Exception as exc:
+                print(
+                    f"Warning: GPU passthrough unavailable ({exc}); falling back to CPU-only mode.",
+                    flush=True,
+                )
+                run_kwargs.pop('device_requests', None)
         container = self.client.containers.run(image, command, **run_kwargs)
         return container.id
 

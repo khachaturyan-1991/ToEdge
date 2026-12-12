@@ -38,11 +38,82 @@ COMPRESSION_LEVEL_LABELS: dict[int, str] = {
 
 HAILO_CHIPS_DFC_3: list[str] = ["hailo8", "hailo8l", "hailo8r"]
 HAILO_CHIPS_DFC_5: list[str] = ["hailo10h", "hailo15h", "hailo15l"]
+_PREFLIGHT_CACHE: dict[str, dict] = {}
 
 HAILO_NORMALIZATION_NONE_WARNING = (
     "Calibration data stays uint8 [0, 255]. "
     "Only use None if your ONNX model handles raw [0, 255] input internally."
 )
+
+
+def resolve_effective_hailo_optimization(
+    requested_level: int,
+    dataset_size: int | None,
+    gpu_available: bool,
+) -> dict[str, object]:
+    """
+    Evaluate documented Hailo DFC optimization_level constraints against runtime mode
+    and calibration dataset size. Kept in sync with `vendor_containers/hailo/cmon/app/converter.py`.
+    """
+    req = max(0, min(4, int(requested_level)))
+    ds = int(dataset_size) if dataset_size is not None else None
+    exec_mode = "gpu" if gpu_available else "cpu"
+    eff = req
+    reasons: list[str] = []
+
+    if req in (2, 4):
+        if ds is not None and ds < 1024:
+            if gpu_available:
+                eff = min(eff, 1)
+                reasons.append(
+                    f"optimization_level={req} requires >= 1024 calibration images (got {ds}); "
+                    f"GPU mode caps effective level to {eff}."
+                )
+            else:
+                eff = 0
+                reasons.append(
+                    f"optimization_level={req} requires >= 1024 calibration images (got {ds}) "
+                    "and GPU acceleration; CPU-only mode defaults effective level to 0."
+                )
+        elif not gpu_available:
+            eff = 0
+            reasons.append(
+                f"optimization_level={req} recommends GPU acceleration; "
+                "CPU-only mode defaults effective level to 0 (or very long runtime)."
+            )
+    elif req == 3:
+        if ds is not None and ds < 256:
+            if gpu_available:
+                eff = min(eff, 1)
+                reasons.append(
+                    f"optimization_level=3 requires >= 256 calibration images (got {ds}); "
+                    f"GPU mode caps effective level to {eff}."
+                )
+            else:
+                eff = 0
+                reasons.append(
+                    f"optimization_level=3 requires >= 256 calibration images (got {ds}) "
+                    "and GPU acceleration; CPU-only mode defaults effective level to 0."
+                )
+        elif not gpu_available:
+            reasons.append(
+                "Running optimization_level=3 in CPU-only mode (GPU recommended for faster AdaRound)."
+            )
+    elif req == 1 and not gpu_available:
+        reasons.append("Running optimization_level=1 in CPU-only mode.")
+
+    differs = (eff != req) or bool(reasons and (
+        (req in (2, 4) and ((ds is not None and ds < 1024) or not gpu_available))
+        or (req == 3 and ((ds is not None and ds < 256) or not gpu_available))
+    ))
+    return {
+        "requested_optimization_level": req,
+        "effective_optimization_level": eff,
+        "execution_mode": exec_mode,
+        "dataset_size": ds,
+        "differs": differs,
+        "reasons": reasons,
+    }
 
 
 def _validate_positive_int(value: object, field_key: str) -> str | None:
@@ -921,6 +992,95 @@ class HailoAdapter(VendorAdapter):
             "lines": lines,
             "note": note,
         }
+
+    @property
+    def supports_preflight(self) -> bool:
+        return True
+
+    def run_preflight(self, force_refresh: bool = False) -> dict | None:
+        """
+        Execute `python3 -m app.main --preflight` inside the Hailo worker container,
+        caching the JSON result in memory keyed by the Docker image digest (or tag).
+        """
+        from app.core.docker_runner import (
+            DockerRunner,
+            inspect_image_provenance,
+            is_docker_gpu_available,
+        )
+
+        image = self.docker_image()
+        cache_key = image
+        try:
+            prov = inspect_image_provenance(image)
+            if isinstance(prov, dict):
+                digests = prov.get("repo_digests")
+                if isinstance(digests, list) and digests:
+                    cache_key = str(digests[0])
+                elif prov.get("image_id"):
+                    cache_key = str(prov["image_id"])
+        except Exception:
+            pass
+
+        if not force_refresh and cache_key in _PREFLIGHT_CACHE:
+            return dict(_PREFLIGHT_CACHE[cache_key])
+
+        runner = None
+        cid = None
+        try:
+            runner = DockerRunner()
+            use_gpu = is_docker_gpu_available(getattr(runner, "client", None))
+            cid = runner.run_container(
+                image,
+                command=["python3", "-m", "app.main", "--preflight"],
+                volumes={},
+                use_gpu=use_gpu,
+            )
+            chunks = [
+                c.decode("utf-8", errors="replace") if isinstance(c, (bytes, bytearray)) else str(c)
+                for c in runner.stream_logs(cid)
+            ]
+            runner.wait(cid, timeout=30)
+            raw_out = "".join(chunks).strip()
+            for line in reversed(raw_out.splitlines()):
+                line = line.strip()
+                if line.startswith("{") and line.endswith("}"):
+                    parsed = json.loads(line)
+                    if isinstance(parsed, dict):
+                        _PREFLIGHT_CACHE[cache_key] = dict(parsed)
+                        return parsed
+            return None
+        except Exception:
+            return None
+        finally:
+            if runner is not None:
+                if cid is not None:
+                    try:
+                        runner.remove(cid)
+                    except Exception:
+                        pass
+                try:
+                    runner.close()
+                except Exception:
+                    pass
+
+    def evaluate_effective_settings(
+        self,
+        config: dict,
+        preflight: dict | None,
+        dataset_size: int | None,
+    ) -> dict | None:
+        flavor = ((config or {}).get("optimize") or {}).get("flavor") or {}
+        raw_req = flavor.get("optimization_level", 2)
+        try:
+            req_level = int(raw_req)
+        except (TypeError, ValueError):
+            req_level = 2
+        gpu_avail = bool((preflight or {}).get("gpu_available")) if isinstance(preflight, dict) else False
+        return resolve_effective_hailo_optimization(
+            requested_level=req_level,
+            dataset_size=dataset_size,
+            gpu_available=gpu_avail,
+        )
 
     def build_effective_script(self, config: dict) -> dict | None:
         """

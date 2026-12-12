@@ -387,6 +387,9 @@ def build_run_manifest(
     metric_source: str | None = None,
     metric_meta: dict | None = None,
     calibration_source: str | None = None,
+    requested_settings: dict | None = None,
+    effective_settings: dict | None = None,
+    preflight_env: dict | None = None,
 ) -> dict:
     """Construct a per-run provenance manifest capturing toolchain, input hashes, and effective config."""
     cal_sha = None
@@ -411,7 +414,7 @@ def build_run_manifest(
             except Exception:
                 pass
 
-    return {
+    manifest = {
         "run_id": run_id,
         "vendor_slug": vendor_slug,
         "status": status,
@@ -436,6 +439,13 @@ def build_run_manifest(
             "metric_meta": dict(metric_meta) if isinstance(metric_meta, dict) else {},
         },
     }
+    if requested_settings is not None:
+        manifest["requested_settings"] = dict(requested_settings)
+    if effective_settings is not None:
+        manifest["effective_settings"] = dict(effective_settings)
+    if preflight_env is not None:
+        manifest["preflight_env"] = dict(preflight_env)
+    return manifest
 
 
 def extract_performance_details(logs) -> dict:

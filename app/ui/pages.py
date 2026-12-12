@@ -1827,6 +1827,70 @@ def vendor_config_page(slug: str):
                 "autoscroll_fn": _autoscroll_log_textarea,
             }
 
+        if getattr(adapter, "supports_preflight", False) and (
+            check_vendor_image(adapter.resolve_docker_image(config)) is None
+        ):
+            preflight_state: dict[str, object] = {"data": None}
+            with ui.element("div").classes("prep-preview-box q-mb-md") as preflight_card:
+                with ui.row().classes("items-center justify-between w-full gap-2 flex-wrap"):
+                    with ui.row().classes("items-center gap-2 flex-wrap"):
+                        ui.label("Environment Preflight").classes("prep-preview-title")
+                        pf_mode_badge = ui.label("Not checked").classes("model-profile-pill analytics-snr-pill")
+                    pf_btn = ui.button("Check Environment", icon="speed").props("outline dense color=primary")
+                pf_details = ui.label(
+                    "Run preflight to detect GPU acceleration, SDK/TensorFlow versions, and host RAM."
+                ).classes("text-xs q-mt-xs").style("color: var(--text-secondary);")
+                pf_effective_banner = ui.label("").classes("save-indicator warning analytics-snr-pill q-mt-xs")
+                pf_effective_banner.set_visibility(False)
+
+            def _refresh_preflight_banner() -> None:
+                data = preflight_state.get("data")
+                if isinstance(data, dict):
+                    mode = str(data.get("execution_mode") or "cpu").lower()
+                    if mode == "gpu":
+                        pf_mode_badge.set_text("● GPU")
+                        pf_mode_badge.classes(replace="save-indicator saved analytics-snr-pill")
+                    else:
+                        pf_mode_badge.set_text("▲ CPU only")
+                        pf_mode_badge.classes(replace="save-indicator warning analytics-snr-pill")
+                    ram_gb = float(data.get("ram_total_gb") or 0.0)
+                    ram_part = f"RAM {ram_gb:.1f} GB" + (" (< 16 GB!)" if 0.0 < ram_gb < 16.0 else "")
+                    gpus = ", ".join(str(g) for g in (data.get("tf_gpus") or [])) or "none"
+                    pf_details.set_text(
+                        f"SDK {data.get('hailo_sdk_version') or '?'} · "
+                        f"Python {data.get('python_version') or '?'} · "
+                        f"{data.get('arch') or '?'} · {ram_part} · TF GPUs: {gpus}"
+                    )
+                    pf_btn.set_text("Refresh")
+                eval_fn = getattr(adapter, "evaluate_effective_settings", None)
+                if callable(eval_fn):
+                    eff = eval_fn(config, data if isinstance(data, dict) else None, None)
+                    if isinstance(eff, dict) and eff.get("differs"):
+                        reasons = "; ".join(str(r) for r in (eff.get("reasons") or []) if r)
+                        pf_effective_banner.set_text(
+                            f"▲ Requested level {eff.get('requested_optimization_level')} "
+                            f"→ Effective level {eff.get('effective_optimization_level')} "
+                            f"({eff.get('execution_mode')}): {reasons}"
+                        )
+                        pf_effective_banner.set_visibility(True)
+                    else:
+                        pf_effective_banner.set_visibility(False)
+
+            async def _run_preflight_click():
+                pf_btn.disable()
+                pf_btn.props("loading")
+                try:
+                    preflight_state["data"] = await run.io_bound(
+                        lambda: adapter.run_preflight(force_refresh=True)
+                    )
+                finally:
+                    pf_btn.props(remove="loading")
+                    pf_btn.enable()
+                _refresh_preflight_banner()
+
+            pf_btn.on_click(_run_preflight_click)
+            _refresh_preflight_banner()
+
         select_updaters.update(
             render_config_form(
                 adapter,

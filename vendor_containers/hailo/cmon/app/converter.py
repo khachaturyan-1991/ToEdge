@@ -7,8 +7,10 @@ import inspect
 import json
 import math
 import os
+import platform
 import re
 import subprocess
+import sys
 import tarfile
 import tempfile
 import zipfile
@@ -22,6 +24,10 @@ import numpy as np
 import yaml
 import onnx
 try:
+    import tensorflow as tf
+except ImportError:  # pragma: no cover - allows importing helper functions outside Hailo container
+    tf = None  # type: ignore[assignment]
+try:
     from hailo_sdk_client import ClientRunner
     from hailo_sdk_common.paths_manager.paths import SDKPaths
 except ImportError:  # pragma: no cover - allows importing helper functions outside Hailo container
@@ -29,6 +35,163 @@ except ImportError:  # pragma: no cover - allows importing helper functions outs
     SDKPaths = None  # type: ignore[assignment,misc]
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _read_linux_ram_gb() -> tuple[float, float]:
+    """Read `(ram_total_gb, ram_available_gb)` from `/proc/meminfo` (or OS fallback)."""
+    total_kb = 0.0
+    avail_kb = 0.0
+    meminfo = Path("/proc/meminfo")
+    if meminfo.is_file():
+        try:
+            for line in meminfo.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("MemTotal:"):
+                    total_kb = float(line.split()[1])
+                elif line.startswith("MemAvailable:"):
+                    avail_kb = float(line.split()[1])
+        except Exception:
+            pass
+    if total_kb > 0.0:
+        return round(total_kb / (1024.0 * 1024.0), 2), round(avail_kb / (1024.0 * 1024.0), 2)
+    return 0.0, 0.0
+
+
+def _detect_hailo_sdk_version() -> str | None:
+    try:
+        import importlib.metadata as _md
+
+        for pkg in ("hailo-dataflow-compiler", "hailo_dataflow_compiler"):
+            try:
+                return str(_md.version(pkg))
+            except Exception:
+                continue
+    except Exception:
+        pass
+    try:
+        import hailo_sdk_client as _hsc
+
+        ver = getattr(_hsc, "__version__", None)
+        if ver:
+            return str(ver)
+    except Exception:
+        pass
+    return None
+
+
+def resolve_effective_hailo_optimization(
+    requested_level: int,
+    dataset_size: int | None,
+    gpu_available: bool,
+) -> dict[str, object]:
+    """
+    Evaluate documented Hailo DFC optimization_level constraints against runtime mode
+    and calibration dataset size. Kept in sync with `app/vendors/hailo.py`.
+    """
+    req = max(0, min(4, int(requested_level)))
+    ds = int(dataset_size) if dataset_size is not None else None
+    exec_mode = "gpu" if gpu_available else "cpu"
+    eff = req
+    reasons: list[str] = []
+
+    if req in (2, 4):
+        if ds is not None and ds < 1024:
+            if gpu_available:
+                eff = min(eff, 1)
+                reasons.append(
+                    f"optimization_level={req} requires >= 1024 calibration images (got {ds}); "
+                    f"GPU mode caps effective level to {eff}."
+                )
+            else:
+                eff = 0
+                reasons.append(
+                    f"optimization_level={req} requires >= 1024 calibration images (got {ds}) "
+                    "and GPU acceleration; CPU-only mode defaults effective level to 0."
+                )
+        elif not gpu_available:
+            eff = 0
+            reasons.append(
+                f"optimization_level={req} recommends GPU acceleration; "
+                "CPU-only mode defaults effective level to 0 (or very long runtime)."
+            )
+    elif req == 3:
+        if ds is not None and ds < 256:
+            if gpu_available:
+                eff = min(eff, 1)
+                reasons.append(
+                    f"optimization_level=3 requires >= 256 calibration images (got {ds}); "
+                    f"GPU mode caps effective level to {eff}."
+                )
+            else:
+                eff = 0
+                reasons.append(
+                    f"optimization_level=3 requires >= 256 calibration images (got {ds}) "
+                    "and GPU acceleration; CPU-only mode defaults effective level to 0."
+                )
+        elif not gpu_available:
+            reasons.append(
+                "Running optimization_level=3 in CPU-only mode (GPU recommended for faster AdaRound)."
+            )
+    elif req == 1 and not gpu_available:
+        reasons.append("Running optimization_level=1 in CPU-only mode.")
+
+    differs = (eff != req) or bool(reasons and (
+        (req in (2, 4) and ((ds is not None and ds < 1024) or not gpu_available))
+        or (req == 3 and ((ds is not None and ds < 256) or not gpu_available))
+    ))
+    return {
+        "requested_optimization_level": req,
+        "effective_optimization_level": eff,
+        "execution_mode": exec_mode,
+        "dataset_size": ds,
+        "differs": differs,
+        "reasons": reasons,
+    }
+
+
+def collect_hailo_preflight() -> dict[str, object]:
+    """Probe the Hailo worker runtime environment and return a JSON-serializable dict."""
+    python_version = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    hailo_sdk_version = _detect_hailo_sdk_version()
+    tf_version = str(getattr(tf, "__version__", "")) if tf is not None else None
+    if tf_version == "":
+        tf_version = None
+    arch = platform.machine()
+    ram_total_gb, ram_available_gb = _read_linux_ram_gb()
+
+    tf_gpus: list[str] = []
+    if tf is not None:
+        try:
+            cfg_mod = getattr(tf, "config", None)
+            list_fn = getattr(cfg_mod, "list_physical_devices", None)
+            if callable(list_fn):
+                for dev in list_fn("GPU") or ():
+                    tf_gpus.append(str(getattr(dev, "name", dev)))
+        except Exception:
+            tf_gpus = []
+
+    gpu_available = bool(tf_gpus)
+    warnings: list[str] = []
+    if arch.lower() not in ("x86_64", "amd64"):
+        warnings.append(f"Non-x86_64 architecture detected ({arch}); Hailo DFC targets x86_64 Linux.")
+    if ram_total_gb > 0.0 and ram_total_gb < 16.0:
+        warnings.append(f"Low system RAM ({ram_total_gb:.1f} GB < 16 GB minimum required by Hailo DFC).")
+    elif ram_total_gb > 0.0 and ram_total_gb < 32.0:
+        warnings.append(f"RAM is {ram_total_gb:.1f} GB (32 GB+ recommended for Hailo DFC optimization).")
+    if not gpu_available:
+        warnings.append("No TensorFlow-visible GPU detected; running in CPU-only mode.")
+
+    return {
+        "python_version": python_version,
+        "hailo_sdk_version": hailo_sdk_version,
+        "tensorflow_version": tf_version,
+        "arch": arch,
+        "ram_total_gb": ram_total_gb,
+        "ram_available_gb": ram_available_gb,
+        "tf_gpus": tf_gpus,
+        "gpu_available": gpu_available,
+        "execution_mode": "gpu" if gpu_available else "cpu",
+        "warnings": warnings,
+    }
 
 
 def _coerce_positive_float(val: object) -> float | None:
@@ -1277,6 +1440,31 @@ class Converter:
 
         calibration_dataset, calib_path = self._load_calib_dataset_with_path(io, output_dir)
 
+        preflight = collect_hailo_preflight()
+        self._last_preflight = preflight
+        flavor = opt_cfg.get("flavor", {}) or {}
+        req_opt_level = int(flavor.get("optimization_level", 2))
+        opt_eval = resolve_effective_hailo_optimization(
+            requested_level=req_opt_level,
+            dataset_size=int(calibration_dataset.shape[0]),
+            gpu_available=bool(preflight.get("gpu_available")),
+        )
+        self._last_opt_eval = opt_eval
+        print(
+            f"Hailo preflight: mode={preflight['execution_mode']}, "
+            f"sdk={preflight['hailo_sdk_version']}, tf={preflight['tensorflow_version']}, "
+            f"arch={preflight['arch']}, ram={preflight['ram_total_gb']}GB",
+            flush=True,
+        )
+        print(
+            f"Hailo optimization: requested={opt_eval['requested_optimization_level']}, "
+            f"effective={opt_eval['effective_optimization_level']}, "
+            f"dataset_size={opt_eval['dataset_size']}",
+            flush=True,
+        )
+        for reason in opt_eval["reasons"]:  # type: ignore[union-attr]
+            print(f"Warning: {reason}", flush=True)
+
         print(
             "Calibration dataset:",
             f"shape={calibration_dataset.shape},",
@@ -1533,6 +1721,17 @@ class Converter:
                 "calibration_sha256": _sha256_file_if_exists(calib_path),
                 "effective_script_sha256": _sha256_file_if_exists(effective_script_path),
                 "hw_arch": hw_arch,
+                "preflight_env": getattr(self, "_last_preflight", None),
+                "requested_settings": (
+                    {
+                        "optimization_level": getattr(self, "_last_opt_eval", {}).get(
+                            "requested_optimization_level"
+                        )
+                    }
+                    if getattr(self, "_last_opt_eval", None)
+                    else None
+                ),
+                "effective_settings": getattr(self, "_last_opt_eval", None),
             }
             if note is not None:
                 summary_payload["note"] = note

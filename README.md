@@ -26,7 +26,7 @@ flowchart LR
 
 ## Quick Start
 
-**Requirements:** Docker + Docker Compose v2, Linux or macOS (`linux/amd64` container support), 8+ GB RAM (16+ GB recommended for Hailo/NXP), and 15–30 GB free disk space per heavy vendor SDK.
+**Requirements:** Docker + Docker Compose v2, Linux or macOS (`linux/amd64` container support), 8+ GB RAM (Hailo DFC: 16 GB RAM minimum, 32 GB+ recommended; optional NVIDIA GPU with driver 555+, CUDA 12.5.1, cuDNN 9.10 — WSL2 is CPU-only), and 15–30 GB free disk space per heavy vendor SDK.
 
 ```sh
 git clone https://github.com/khachaturyan-1991/ToEdge.git

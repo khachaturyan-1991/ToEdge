@@ -887,3 +887,21 @@ class VendorAdapter(ABC):
         Returns `None` for vendors without a generated/patched model script.
         """
         return None
+
+    @property
+    def supports_preflight(self) -> bool:
+        """Return True if this vendor supports an in-container environment preflight check."""
+        return False
+
+    def run_preflight(self, force_refresh: bool = False) -> dict | None:
+        """Optional hook executing an environment preflight probe inside the vendor container."""
+        return None
+
+    def evaluate_effective_settings(
+        self,
+        config: dict,
+        preflight: dict | None,
+        dataset_size: int | None,
+    ) -> dict | None:
+        """Optional hook contrasting requested vs. effective optimization settings."""
+        return None
