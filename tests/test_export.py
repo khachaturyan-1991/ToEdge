@@ -1125,7 +1125,7 @@ class ExportTests(unittest.TestCase):
             summary_str = format_performance_summary(
                 fetched['fps'], fetched['latency_ms'], fetched['metric_source'], fetched['metric_meta']
             )
-            self.assertIn('Estimated:', summary_str)
+            self.assertIn('Compiler estimate:', summary_str)
             self.assertIn('210.5 FPS', summary_str)
             self.assertIn('hailo10h', summary_str)
 

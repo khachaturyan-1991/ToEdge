@@ -457,6 +457,59 @@ def extract_performance_details(logs) -> dict:
     `device=...`, `runtime=...`). Keeps missing latency or FPS as `None` rather than inventing values.
     """
     text = "".join(logs) if not isinstance(logs, str) else logs
+    json_matches = list(re.finditer(r"HAILO_METRICS_JSON:\s*(\{[^\r\n]+\})", text))
+    if json_matches:
+        try:
+            payload_obj = json.loads(json_matches[-1].group(1))
+        except json.JSONDecodeError:
+            payload_obj = None
+        if isinstance(payload_obj, dict):
+            def _num(raw: object) -> float | None:
+                if isinstance(raw, bool) or raw is None:
+                    return None
+                try:
+                    val = float(raw)
+                    return val if val > 0 else None
+                except (TypeError, ValueError):
+                    return None
+
+            lat_j = _num(payload_obj.get("latency_ms"))
+            fps_j = _num(payload_obj.get("fps"))
+            src_j = str(payload_obj.get("source") or "").strip().lower() or (
+                "compiler_estimate" if (lat_j is not None or fps_j is not None) else "unavailable"
+            )
+            meta_j: dict[str, object] = {
+                "source": src_j,
+                "units": {"latency": "ms", "throughput": "fps"},
+            }
+            for k in (
+                "device",
+                "runtime",
+                "runtime_data_attempted",
+                "runtime_data_used",
+                "fallback_reason",
+                "unavailable_reason",
+                "measurement_scope",
+                "measurement_scope_note",
+            ):
+                if k in payload_obj and payload_obj[k] is not None:
+                    meta_j[k] = (
+                        str(payload_obj[k]).replace("_", " ")
+                        if k == "device"
+                        else payload_obj[k]
+                    )
+            meta_j.setdefault("measurement_scope", "model_device_only")
+            meta_j.setdefault(
+                "measurement_scope_note",
+                "Model/device inference only — excludes camera capture, host preprocessing, host-device transfer, and post-processing.",
+            )
+            return {
+                "latency_ms": lat_j,
+                "fps": fps_j,
+                "metric_source": src_j,
+                "metric_meta": meta_j,
+            }
+
     matches = list(
         re.finditer(
             r"(TOEDGE_METRICS|QAIHUB_METRICS|HAILO_METRICS):\s*([^\r\n]+)",
@@ -487,17 +540,22 @@ def extract_performance_details(logs) -> dict:
     latency_ms = _parse_num(tokens.get("latency_ms"))
     fps = _parse_num(tokens.get("fps"))
     default_source = (
-        "measured"
+        "hardware_measured"
         if prefix == "QAIHUB_METRICS"
-        else "estimated"
+        else "compiler_estimate"
         if prefix == "HAILO_METRICS"
-        else "estimated"
+        else "compiler_estimate"
     )
     source = tokens.get("source") or (default_source if (latency_ms is not None or fps is not None) else None)
     meta: dict[str, object] = {}
     if source:
         meta["source"] = source
         meta["units"] = {"latency": "ms", "throughput": "fps"}
+        meta["measurement_scope"] = tokens.get("measurement_scope") or "model_device_only"
+        meta["measurement_scope_note"] = (
+            "Model/device inference only — excludes camera capture, host preprocessing, "
+            "host-device transfer, and post-processing."
+        )
     for extra_key in ("device", "runtime", "batch", "context_count"):
         if extra_key in tokens:
             meta[extra_key] = tokens[extra_key].replace("_", " ") if extra_key == "device" else tokens[extra_key]

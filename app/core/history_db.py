@@ -79,24 +79,49 @@ def init_db(db_path: Path | str | None = None) -> Path:
     return target
 
 
+DEFAULT_MEASUREMENT_SCOPE_NOTE = (
+    "Model/device inference only — excludes camera capture, host preprocessing, "
+    "host-device transfer, and post-processing."
+)
+
+
 def format_performance_summary(
     fps: float | None,
     latency_ms: float | None,
     metric_source: str | None = None,
     metric_meta: dict | None = None,
 ) -> str:
-    """Format performance metrics with explicit provenance (`Estimated` vs `Measured`, units, and device/runtime)."""
+    """
+    Format performance metrics with explicit provenance:
+    - `hardware_measured` / legacy `measured` -> `Hardware-measured`
+    - `compiler_estimate` / legacy `estimated` -> `Compiler estimate`
+    - `unavailable` -> `Unavailable`
+    """
+    meta = metric_meta if isinstance(metric_meta, dict) else {}
+    src = str(metric_source or meta.get("source") or "").strip().lower()
+    if src == "unavailable" or (fps is None and latency_ms is None and meta):
+        reason = str(meta.get("unavailable_reason") or meta.get("fallback_reason") or "").strip()
+        ctx_parts: list[str] = []
+        if meta.get("device"):
+            ctx_parts.append(str(meta["device"]).replace("_", " "))
+        if reason:
+            ctx_parts.append(reason)
+        ctx_suffix = f" ({' · '.join(ctx_parts)})" if ctx_parts else ""
+        return f"Unavailable{ctx_suffix}"
     if fps is None and latency_ms is None:
         return "—"
-    src = str(metric_source or (metric_meta or {}).get("source") or "").strip().lower()
-    prefix = "Measured" if src == "measured" else "Estimated" if src == "estimated" else "Profiled"
+    if src in ("hardware_measured", "measured"):
+        prefix = "Hardware-measured"
+    elif src in ("compiler_estimate", "estimated"):
+        prefix = "Compiler estimate"
+    else:
+        prefix = "Profiled"
     parts: list[str] = []
     if latency_ms is not None:
         parts.append(f"{float(latency_ms):.2f} ms")
     if fps is not None:
         parts.append(f"{float(fps):.1f} FPS")
-    meta = metric_meta if isinstance(metric_meta, dict) else {}
-    ctx_parts: list[str] = []
+    ctx_parts = []
     if meta.get("device"):
         ctx_parts.append(str(meta["device"]).replace("_", " "))
     if meta.get("runtime"):

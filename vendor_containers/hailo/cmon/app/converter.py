@@ -1535,7 +1535,52 @@ class Converter:
         hef_path: str | Path | None = None,
         runner: ClientRunner | None = None,
     ) -> tuple[float | None, float | None]:
-        """Run Hailo DFC profiler on the produced HAR/HEF and print latency (ms) and FPS."""
+        """Run Hailo DFC profiler on the produced HAR/HEF and emit accurate provenance metadata."""
+        scope = "model_device_only"
+        scope_note = (
+            "Model/device inference only — excludes camera capture, host preprocessing, "
+            "host-device transfer, and post-processing."
+        )
+        hw_arch = str((self.cfg.get("hardware") or {}).get("hw_arch") or "hailo").strip()
+        runtime_data_attempted = False
+        runtime_data_used = False
+        fallback_reason: str | None = None
+        unavailable_reason: str | None = None
+        latency_ms: float | None = None
+        fps: float | None = None
+        metric_source = "unavailable"
+
+        def _clean_reason(exc_or_msg: object) -> str:
+            txt = str(exc_or_msg or "").replace("\n", " ").strip()
+            return txt[:240] if txt else "unknown error"
+
+        def _emit_metrics() -> None:
+            payload = {
+                "latency_ms": latency_ms,
+                "fps": fps,
+                "source": metric_source,
+                "device": hw_arch,
+                "runtime": "hailo_dfc",
+                "runtime_data_attempted": runtime_data_attempted,
+                "runtime_data_used": runtime_data_used,
+                "fallback_reason": fallback_reason,
+                "unavailable_reason": unavailable_reason,
+                "measurement_scope": scope,
+                "measurement_scope_note": scope_note,
+            }
+            self._last_profile_meta = payload
+            lat_token = f"{latency_ms:.4f}" if latency_ms is not None else "na"
+            fps_token = f"{fps:.4f}" if fps is not None else "na"
+            print(
+                f"HAILO_METRICS: latency_ms={lat_token} fps={fps_token} "
+                f"source={metric_source} device={hw_arch} runtime=hailo_dfc "
+                f"runtime_data_attempted={str(runtime_data_attempted).lower()} "
+                f"runtime_data_used={str(runtime_data_used).lower()} "
+                f"measurement_scope={scope}",
+                flush=True,
+            )
+            print(f"HAILO_METRICS_JSON: {json.dumps(payload)}", flush=True)
+
         try:
             active_runner = runner if runner is not None else ClientRunner(har=str(har_path))
             profile_cfg = self.cfg.get("profile", {}) or {}
@@ -1552,33 +1597,72 @@ class Converter:
                 if hef_path is not None and Path(hef_path).is_file()
                 else None
             )
-            try:
-                profile_export = active_runner.profile(
-                    hef_filename=hef_arg,
-                    runtime_data=runtime_data_arg,
-                )
-            except Exception:
-                fresh_runner = ClientRunner(har=str(har_path))
-                profile_export = fresh_runner.profile()
 
-            latency_ms, fps = extract_hailo_profile_metrics(profile_export)
-            hw_arch = str((self.cfg.get("hardware") or {}).get("hw_arch") or "hailo").strip()
-            metric_source = "measured" if runtime_data_arg else "estimated"
-            if latency_ms is not None or fps is not None:
-                lat_token = f"{latency_ms:.4f}" if latency_ms is not None else "na"
-                fps_token = f"{fps:.4f}" if fps is not None else "na"
-                print(
-                    f"HAILO_METRICS: latency_ms={lat_token} fps={fps_token} "
-                    f"source={metric_source} device={hw_arch} runtime=hailo_dfc",
-                    flush=True,
-                )
+            if runtime_data_arg is not None:
+                runtime_data_attempted = True
+                try:
+                    profile_export = active_runner.profile(
+                        hef_filename=hef_arg,
+                        runtime_data=runtime_data_arg,
+                    )
+                    lat_a, fps_a = extract_hailo_profile_metrics(profile_export)
+                    if lat_a is not None or fps_a is not None:
+                        latency_ms, fps = lat_a, fps_a
+                        runtime_data_used = True
+                        metric_source = "hardware_measured"
+                    else:
+                        fallback_reason = "runtime_data profile returned no latency or FPS metrics"
+                except Exception as exc:
+                    fallback_reason = _clean_reason(exc)
+
+                if not runtime_data_used:
+                    try:
+                        fresh_runner = ClientRunner(har=str(har_path))
+                        fb_export = fresh_runner.profile()
+                        lat_b, fps_b = extract_hailo_profile_metrics(fb_export)
+                        if lat_b is not None or fps_b is not None:
+                            latency_ms, fps = lat_b, fps_b
+                            metric_source = "compiler_estimate"
+                        else:
+                            unavailable_reason = (
+                                "Fallback compiler estimate returned no latency or FPS metrics."
+                            )
+                    except Exception as fb_exc:
+                        unavailable_reason = _clean_reason(fb_exc)
             else:
-                print(
-                    "Hailo HAR profile completed (FPS/latency not available without device runtime_data for multi-context models).",
-                    flush=True,
-                )
+                try:
+                    profile_export = active_runner.profile(
+                        hef_filename=hef_arg,
+                        runtime_data=None,
+                    )
+                    lat_c, fps_c = extract_hailo_profile_metrics(profile_export)
+                    if lat_c is not None or fps_c is not None:
+                        latency_ms, fps = lat_c, fps_c
+                        metric_source = "compiler_estimate"
+                except Exception as exc:
+                    first_err = _clean_reason(exc)
+                    try:
+                        fresh_runner = ClientRunner(har=str(har_path))
+                        fb_export = fresh_runner.profile()
+                        lat_c2, fps_c2 = extract_hailo_profile_metrics(fb_export)
+                        if lat_c2 is not None or fps_c2 is not None:
+                            latency_ms, fps = lat_c2, fps_c2
+                            metric_source = "compiler_estimate"
+                        else:
+                            unavailable_reason = first_err
+                    except Exception as fb_exc:
+                        unavailable_reason = _clean_reason(fb_exc)
+
+                if metric_source == "unavailable" and unavailable_reason is None:
+                    unavailable_reason = (
+                        "FPS/latency not available without device runtime_data (e.g., multi-context model)."
+                    )
+
+            _emit_metrics()
             return latency_ms, fps
         except Exception as exc:
+            unavailable_reason = _clean_reason(exc)
+            _emit_metrics()
             print(f"Warning: Skipping Hailo HAR performance profiling: {exc}", flush=True)
             return None, None
 

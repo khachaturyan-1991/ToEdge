@@ -82,6 +82,7 @@ from app.core.onnx_profiler import (
     run_onnx_profiler,
 )
 from app.ui.components import (
+    format_metric_provenance_details,
     inject_theme,
     render_breadcrumb,
     render_config_form,
@@ -1753,16 +1754,29 @@ def vendor_config_page(slug: str):
                 await run.io_bound(current_job.start, adapter)
                 refresh_export()
                 if current_job.status == "completed":
-                    if current_job.fps is not None or current_job.latency_ms is not None:
+                    job_src = getattr(current_job, "metric_source", None)
+                    job_meta = getattr(current_job, "metric_meta", None)
+                    prov_info = format_metric_provenance_details(job_src, job_meta)
+                    if (
+                        current_job.fps is not None
+                        or current_job.latency_ms is not None
+                        or str(job_src or "").strip().lower() == "unavailable"
+                    ):
                         perf_summary = format_performance_summary(
                             current_job.fps,
                             current_job.latency_ms,
-                            getattr(current_job, "metric_source", None),
-                            getattr(current_job, "metric_meta", None),
+                            job_src,
+                            job_meta,
                         )
+                        extra_parts: list[str] = []
+                        if prov_info["fallback_warning"]:
+                            extra_parts.append(f"⚠ {prov_info['fallback_warning']}")
+                        if prov_info["scope_note"]:
+                            extra_parts.append(prov_info["scope_note"])
+                        extra_suffix = f" {' '.join(extra_parts)}" if extra_parts else ""
                         terminal_export_message = (
                             f"Export completed ({perf_summary}). "
-                            "Files are in the configured output directory."
+                            f"Files are in the configured output directory.{extra_suffix}"
                         )
                     else:
                         terminal_export_message = (
@@ -2320,9 +2334,12 @@ def history_page():
                 ] or ["—"]
                 src = str(r.get("metric_source") or "").strip().lower()
                 meta = r.get("metric_meta") if isinstance(r.get("metric_meta"), dict) else {}
-                prov_tag = "Measured" if src == "measured" else "Estimated" if src == "estimated" else ""
+                prov_info = format_metric_provenance_details(src, meta)
+                prov_tag = str(prov_info["label"] or "")
                 if meta.get("device"):
                     prov_tag = f"{prov_tag} · {meta['device']}".strip(" ·")
+                if prov_info["fallback_warning"]:
+                    prov_tag = f"{prov_tag} · ⚠ Fallback".strip(" ·")
                 cal_src = str(r.get("calibration_source") or "").strip().lower()
                 cal_badge = SYNTHETIC_CALIBRATION_BADGE if cal_src == "synthetic" else ""
                 rows.append(
