@@ -1,0 +1,126 @@
+// Shapes returned by the Python API (`app/api/v1.py`). Keep in sync with `workspace_payload`.
+
+export type VendorSummary = {
+  slug: string
+  title: string
+  name: string
+  description: string
+  icon: string
+  enabled: boolean
+  ready: boolean
+  installed_versions: string[]
+  busy: boolean
+}
+
+export type FieldType = "text" | "number" | "select" | "slider" | "folder" | "file" | "analytics_panel"
+
+export type FieldOption = { value: string | number | boolean; label: string }
+
+export type ConfigField = {
+  key: string
+  label: string
+  type: FieldType
+  help: string
+  section: string
+  advanced: boolean
+  required: boolean
+  options: FieldOption[]
+  min: number | null
+  max: number | null
+  step: number | null
+  level_labels: Record<string, string>
+  accept: string | null
+  value: unknown
+  visible: boolean
+  warning: string | null
+}
+
+export type TensorInput = {
+  name: string
+  shape: (number | string | null)[] | null
+  dtype: string
+  dynamic_batch?: boolean
+}
+
+export type ExportMetrics = {
+  fps: number | null
+  latency_ms: number | null
+  source: string | null
+  label: string
+  fallback_warning: string | null
+  scope_note: string | null
+}
+
+export type ExportStatus = "idle" | "running" | "completed" | "failed" | "cancelled" | "unknown"
+
+export type ExportSnapshot = {
+  status: ExportStatus
+  run_id: string | null
+  logs: string
+  error: string | null
+  orphaned: boolean
+  calibration_source?: string | null
+  metrics: ExportMetrics | null
+}
+
+export type Workspace = {
+  vendor: {
+    slug: string
+    title: string
+    name: string
+    description: string
+    icon: string
+    supports_analytics: boolean
+    supports_preflight: boolean
+    uses_local_calibration: boolean
+  }
+  sdk: { version: string; options: string[]; installed: string[]; image: string; notice: string | null }
+  load_warning: string | null
+  model: { path: string | null; inputs: TensorInput[]; error: string | null }
+  calibration: { source: string; summary: string; image_count: number }
+  fields: ConfigField[]
+  advanced_modified: number
+  readiness: { ready: boolean; reason: string | null }
+  busy: boolean
+  export: ExportSnapshot
+  classic_url: string
+}
+
+export type HistoryRow = {
+  id: string
+  created_at: string
+  vendor_slug: string
+  vendor_name: string
+  original_model_name: string
+  io_details: string
+  settings_summary: string
+  status: string
+  artifact_name: string
+  artifact_paths: string[]
+  fps: number | null
+  latency_ms: number | null
+  metric_source: string | null
+  metric_meta: Record<string, unknown> | null
+  calibration_source: string | null
+}
+
+export type BuildSnapshot = { tag: string; status: string; error: string | null; logs: string }
+
+export type SdkStatus = {
+  slug: string
+  title: string
+  subtitle: string
+  icon: string
+  repo: string
+  ready: boolean
+  installed_versions: string[]
+  package: { required: boolean; extension: string | null; detected: string | null }
+  next_build_tag: string | null
+  build: BuildSnapshot | null
+  supports_token: boolean
+}
+
+export type SdkOverview = {
+  environment: { docker_error: string | null; free_disk_gb: number | null }
+  sdks: SdkStatus[]
+}

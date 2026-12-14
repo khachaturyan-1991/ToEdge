@@ -32,3 +32,5 @@ vendor_containers/deepx/cmon/calibration/
 vendor_containers/deepx/cmon/output/
 vendor_containers/onnx/cmon/models/
 vendor_containers/onnx/cmon/output/
+frontend/node_modules/
+frontend/dist/

@@ -21,6 +21,7 @@ from app.core.calibration_pipeline import (
 from app.core.config import get_nested, set_nested
 from app.core.converter import get_export_lock
 from app.core.docker_runner import check_vendor_image
+from app.core.history_db import format_metric_provenance_details  # re-exported for existing callers
 from app.core.model_inputs import local_model_path
 from app.core.upload_limits import (
     ensure_free_disk_space,
@@ -49,8 +50,9 @@ def inject_theme() -> None:
 def render_header() -> None:
     """Render the shared top bar with logo on the left and History, Install SDKs, and theme toggle on the right."""
     with ui.element("div").classes("toedge-header"):
-        ui.html('<a href="/" class="toedge-logo" style="text-decoration:none;">To<span>Edge</span></a>')
+        ui.html('<a href="/classic" class="toedge-logo" style="text-decoration:none;">To<span>Edge</span></a>')
         with ui.element("div").classes("toedge-header-right"):
+            ui.link("New interface", "/app/").classes("header-nav-link")
             ui.link("History", "/history").classes("header-nav-link")
             ui.link("Install SDKs", "/install").classes("header-nav-link")
             ui.button(
@@ -64,7 +66,7 @@ def render_header() -> None:
 def render_breadcrumb(vendor_name: str) -> None:
     """Render the breadcrumb navigation bar on vendor pages."""
     with ui.element("div").classes("breadcrumb"):
-        ui.link("← Vendors", "/").classes("breadcrumb-pill")
+        ui.link("← Vendors", "/classic").classes("breadcrumb-pill")
         ui.label("/").classes("separator")
         ui.label(vendor_name).style("color:var(--text-primary); font-weight:600;")
 
@@ -1000,44 +1002,6 @@ def _format_analytics_timestamp(raw_ts: object) -> str:
                 break
         cleaned = f"{head}{tz_part}"
     return f"{cleaned.strip()} UTC" if cleaned.strip() else ""
-
-
-def format_metric_provenance_details(
-    metric_source: str | None,
-    metric_meta: dict | None = None,
-) -> dict[str, str | None]:
-    """
-    Vendor-agnostic formatter returning canonical provenance label, fallback warning,
-    and measurement scope note for export status and history views.
-    """
-    meta = metric_meta if isinstance(metric_meta, dict) else {}
-    src = str(metric_source or meta.get("source") or "").strip().lower()
-    if src in ("hardware_measured", "measured"):
-        label = "Hardware-measured"
-    elif src in ("compiler_estimate", "estimated"):
-        label = "Compiler estimate"
-    elif src == "unavailable":
-        label = "Unavailable"
-    else:
-        label = ""
-
-    fb = str(meta.get("fallback_reason") or "").strip()
-    fallback_warning = (
-        f"Runtime data was NOT used (fell back to compiler estimate): {fb}"
-        if fb
-        else None
-    )
-    raw_scope = str(meta.get("measurement_scope_note") or "").strip()
-    scope_note = raw_scope if raw_scope else (
-        "Scope: model/device performance only — not camera-to-result application latency."
-        if label
-        else None
-    )
-    return {
-        "label": label,
-        "fallback_warning": fallback_warning,
-        "scope_note": scope_note,
-    }
 
 
 def _classify_analytics_snr_pills(

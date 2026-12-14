@@ -5,6 +5,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+- Web interface at `/app/` built with React, shadcn/ui and Tailwind CSS: vendor list, workspace (model and calibration upload with progress, SDK version, settings, readiness checklist, live export log and metrics), SDK management and a sortable, filterable history. Light and dark themes. `/` now opens it; the previous interface moved to `/classic`.
+- JSON API at `/api/v1` and a UI-independent service layer (`app/services/`). Mutating requests require the `X-ToEdge-Client` header and a same-origin `Origin`.
+- `make web` / `make web-dev`; the UI image builds the web interface in a Node stage; CI type-checks, lints and builds it.
+
 ### Fixed
 - Installing an SDK version no longer deletes other installed versions of that SDK or force-removes running containers.
 - SDK image rebuilds wait for layer-noise analyses that use the image.

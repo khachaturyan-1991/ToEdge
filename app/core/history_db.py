@@ -85,6 +85,44 @@ DEFAULT_MEASUREMENT_SCOPE_NOTE = (
 )
 
 
+def format_metric_provenance_details(
+    metric_source: str | None,
+    metric_meta: dict | None = None,
+) -> dict[str, str | None]:
+    """
+    Vendor-agnostic formatter returning canonical provenance label, fallback warning,
+    and measurement scope note for export status and history views.
+    """
+    meta = metric_meta if isinstance(metric_meta, dict) else {}
+    src = str(metric_source or meta.get("source") or "").strip().lower()
+    if src in ("hardware_measured", "measured"):
+        label = "Hardware-measured"
+    elif src in ("compiler_estimate", "estimated"):
+        label = "Compiler estimate"
+    elif src == "unavailable":
+        label = "Unavailable"
+    else:
+        label = ""
+
+    fb = str(meta.get("fallback_reason") or "").strip()
+    fallback_warning = (
+        f"Runtime data was NOT used (fell back to compiler estimate): {fb}"
+        if fb
+        else None
+    )
+    raw_scope = str(meta.get("measurement_scope_note") or "").strip()
+    scope_note = raw_scope if raw_scope else (
+        "Scope: model/device performance only — not camera-to-result application latency."
+        if label
+        else None
+    )
+    return {
+        "label": label,
+        "fallback_warning": fallback_warning,
+        "scope_note": scope_note,
+    }
+
+
 def format_performance_summary(
     fps: float | None,
     latency_ms: float | None,

@@ -1,0 +1,244 @@
+import { ChevronDown } from "lucide-react"
+import { useEffect, useMemo, useRef, useState } from "react"
+
+import { Section } from "@/components/section"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Slider } from "@/components/ui/slider"
+import type { ConfigField } from "@/lib/types"
+import { cn } from "@/lib/utils"
+
+/** Field types rendered by dedicated sections (calibration upload) or the classic UI (analytics, script files). */
+const HANDLED_ELSEWHERE = new Set(["folder", "analytics_panel"])
+
+type OnChange = (key: string, value: unknown) => void
+
+/** The vendor's declarative settings as panel sections; advanced ones collapse into a single section. */
+export function ConfigSections({
+  fields,
+  advancedModified,
+  disabled,
+  onChange,
+}: {
+  fields: ConfigField[]
+  advancedModified: number
+  disabled: boolean
+  onChange: OnChange
+}) {
+  const shown = fields.filter((f) => f.visible && !HANDLED_ELSEWHERE.has(f.type))
+  const basic = groupBySection(shown.filter((f) => !f.advanced))
+  const advanced = groupBySection(shown.filter((f) => f.advanced))
+
+  return (
+    <>
+      {basic.map(([section, sectionFields]) => (
+        <Section key={section} title={section}>
+          <FieldGrid fields={sectionFields} disabled={disabled} onChange={onChange} />
+        </Section>
+      ))}
+
+      {advanced.length > 0 && (
+        <Collapsible defaultOpen={false} className="group/adv">
+          <CollapsibleTrigger className="hover:bg-muted/40 focus-visible:bg-muted/40 flex w-full items-center gap-3 px-5 py-4 text-left transition-colors outline-none">
+            <span className="flex-1 text-sm font-medium">Advanced</span>
+            <span className="text-muted-foreground text-xs">
+              {advancedModified ? `${advancedModified} changed from default` : "Defaults"}
+            </span>
+            <ChevronDown
+              className="text-muted-foreground size-4 transition-transform group-data-[state=open]/adv:rotate-180"
+              aria-hidden
+            />
+          </CollapsibleTrigger>
+          <CollapsibleContent className="space-y-8 px-5 pb-6">
+            {advanced.map(([section, sectionFields]) => (
+              <div key={section} className="space-y-4">
+                <h3 className="text-muted-foreground text-xs font-medium">{section}</h3>
+                <FieldGrid fields={sectionFields} disabled={disabled} onChange={onChange} />
+              </div>
+            ))}
+          </CollapsibleContent>
+        </Collapsible>
+      )}
+    </>
+  )
+}
+
+function FieldGrid({ fields, disabled, onChange }: { fields: ConfigField[]; disabled: boolean; onChange: OnChange }) {
+  return (
+    <FieldGroup className="grid gap-x-6 gap-y-5 md:grid-cols-2">
+      {fields.map((f) => (
+        <ConfigFieldControl key={f.key} field={f} disabled={disabled} onChange={onChange} />
+      ))}
+    </FieldGroup>
+  )
+}
+
+function groupBySection(fields: ConfigField[]): [string, ConfigField[]][] {
+  const groups = new Map<string, ConfigField[]>()
+  for (const f of fields) groups.set(f.section, [...(groups.get(f.section) ?? []), f])
+  return [...groups.entries()]
+}
+
+function fieldId(key: string) {
+  return `field-${key.replaceAll(".", "-")}`
+}
+
+function ConfigFieldControl({ field, disabled, onChange }: { field: ConfigField; disabled: boolean; onChange: OnChange }) {
+  const id = fieldId(field.key)
+  const wide = field.type === "slider" || field.help.length > 120
+  return (
+    <Field data-invalid={field.warning ? true : undefined} className={cn(wide && "md:col-span-2")}>
+      <FieldLabel htmlFor={id}>
+        {field.label}
+        {!field.required && <span className="text-muted-foreground font-normal">(optional)</span>}
+      </FieldLabel>
+      <FieldControl id={id} field={field} disabled={disabled} onChange={onChange} />
+      {field.help && <FieldDescription>{field.help}</FieldDescription>}
+      {field.warning && (
+        <p role="status" className="text-xs text-amber-700 dark:text-amber-400">
+          {field.warning}
+        </p>
+      )}
+    </Field>
+  )
+}
+
+function FieldControl({ id, field, disabled, onChange }: { id: string; field: ConfigField; disabled: boolean; onChange: OnChange }) {
+  switch (field.type) {
+    case "select":
+      return <SelectControl id={id} field={field} disabled={disabled} onChange={onChange} />
+    case "slider":
+      return <SliderControl id={id} field={field} disabled={disabled} onChange={onChange} />
+    case "number":
+      return <TextControl id={id} field={field} disabled={disabled} onChange={onChange} numeric />
+    case "file":
+      return (
+        <Input id={id} value={String(field.value ?? "")} readOnly disabled className="font-mono text-xs" title="Upload script files in the classic workspace" />
+      )
+    default:
+      return <TextControl id={id} field={field} disabled={disabled} onChange={onChange} />
+  }
+}
+
+function toText(value: unknown): string {
+  if (Array.isArray(value)) return value.length ? JSON.stringify(value) : ""
+  return value == null ? "" : String(value)
+}
+
+const SAVE_DELAY_MS = 500
+
+/** Text/number input that saves after typing pauses or on blur, and follows server-side changes otherwise. */
+function TextControl({ id, field, disabled, onChange, numeric }: { id: string; field: ConfigField; disabled: boolean; onChange: OnChange; numeric?: boolean }) {
+  const serverText = toText(field.value)
+  const [text, setText] = useState(serverText)
+  const [editing, setEditing] = useState(false)
+  const [lastServerText, setLastServerText] = useState(serverText)
+  const timer = useRef<number | undefined>(undefined)
+
+  // Follow server-side changes (e.g. dependent field updates) unless the user is mid-edit.
+  if (serverText !== lastServerText) {
+    setLastServerText(serverText)
+    if (!editing) setText(serverText)
+  }
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+
+  const commit = (next: string) => {
+    window.clearTimeout(timer.current)
+    setEditing(false)
+    if (next === serverText) return
+    if (numeric) {
+      const n = Number(next)
+      if (next.trim() === "" || Number.isNaN(n)) return
+      onChange(field.key, n)
+    } else onChange(field.key, next)
+  }
+
+  return (
+    <Input
+      id={id}
+      type={numeric ? "number" : "text"}
+      inputMode={numeric ? "decimal" : undefined}
+      value={text}
+      disabled={disabled}
+      aria-invalid={field.warning ? true : undefined}
+      onChange={(e) => {
+        const next = e.target.value
+        setText(next)
+        setEditing(true)
+        window.clearTimeout(timer.current)
+        timer.current = window.setTimeout(() => commit(next), SAVE_DELAY_MS)
+      }}
+      onBlur={() => editing && commit(text)}
+    />
+  )
+}
+
+function SelectControl({ id, field, disabled, onChange }: { id: string; field: ConfigField; disabled: boolean; onChange: OnChange }) {
+  // Option values can be numbers or booleans; Radix Select needs strings, so key them by index.
+  const keyed = useMemo(() => field.options.map((o, i) => ({ ...o, id: String(i) })), [field.options])
+  const current = keyed.find((o) => o.value === field.value)?.id
+  return (
+    <Select
+      value={current}
+      disabled={disabled}
+      onValueChange={(v) => {
+        const opt = keyed.find((o) => o.id === v)
+        if (opt) onChange(field.key, opt.value)
+      }}
+    >
+      <SelectTrigger id={id} className="w-full">
+        <SelectValue placeholder={field.value == null ? "Select…" : String(field.value)} />
+      </SelectTrigger>
+      <SelectContent>
+        {keyed.map((o) => (
+          <SelectItem key={o.id} value={o.id}>
+            {o.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+}
+
+function SliderControl({ id, field, disabled, onChange }: { id: string; field: ConfigField; disabled: boolean; onChange: OnChange }) {
+  const min = field.min ?? 0
+  const max = field.max ?? 10
+  const step = field.step ?? 1
+  const serverValue = Number(field.value ?? min)
+  const [value, setValue] = useState(serverValue)
+  const [lastServerValue, setLastServerValue] = useState(serverValue)
+  if (serverValue !== lastServerValue) {
+    setLastServerValue(serverValue)
+    setValue(serverValue)
+  }
+  const ticks = Array.from({ length: Math.floor((max - min) / step) + 1 }, (_, i) => min + i * step)
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between text-sm">
+        <span className="text-muted-foreground">Level</span>
+        <span className="font-mono text-xs tabular-nums">{field.level_labels[String(value)] ?? value}</span>
+      </div>
+      <Slider
+        id={id}
+        min={min}
+        max={max}
+        step={step}
+        value={[value]}
+        disabled={disabled}
+        aria-label={field.label}
+        onValueChange={([v]) => setValue(v)}
+        onValueCommit={([v]) => v !== serverValue && onChange(field.key, v)}
+      />
+      {ticks.length <= 8 && (
+        <div className="text-muted-foreground flex justify-between text-xs">
+          {ticks.map((t) => (
+            <span key={t}>{field.level_labels[String(t)] ?? t}</span>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}

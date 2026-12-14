@@ -34,8 +34,8 @@ cd ToEdge
 bash startapp.sh
 ```
 
-Open **[http://127.0.0.1:8080](http://127.0.0.1:8080)** in your browser:
-1. Click **Install SDKs** (or any vendor marked `▲ Not installed`) to build only the backends you need.
+Open **[http://127.0.0.1:8080](http://127.0.0.1:8080)** in your browser. It opens the web interface at `/app/`; the previous interface stays available at `/classic` (and is used automatically when the web interface has not been built).
+1. Open **SDKs** (or any vendor marked *Not installed*) to build only the backends you need.
 2. Select a vendor, upload an `.onnx` model (single 4D RGB input; dynamic batch axis `0` is automatically pinned to `1`), and pick your target device.
 3. *(Optional)* Upload a calibration image folder (`.png`/`.jpg`) for accurate quantization—or skip it to run a quick convertibility test with synthetic calibration data.
 4. *(Optional)* Use the **Analytics** section (**Run Analysis** → **Open Report**) to inspect per-layer quantization sensitivity (SQNR in dB, MSE loss, and histograms) before compiling.
@@ -48,6 +48,17 @@ Stop the app or inspect logs anytime:
 docker compose down
 docker compose logs --tail 100 ui
 ```
+
+## Web Interface Development
+
+The web interface in `frontend/` is React + TypeScript with [shadcn/ui](https://ui.shadcn.com) and Tailwind CSS. It talks to the Python app only through the JSON API at `/api/v1` (`app/api/v1.py`), which sits on the same service layer (`app/services/`) the classic interface uses. The Docker image builds it automatically; for local work you need Node 22:
+
+```sh
+make web       # build frontend/dist, served at /app/ by `python -m app.main`
+make web-dev   # hot reload on http://localhost:5173/app/, proxying /api to :8080
+```
+
+Layer-noise analysis, environment preflight, `.alls` upload and the calibration preview are still classic-only; the web workspace links to them.
 
 ## Obtaining Vendor SDKs
 
