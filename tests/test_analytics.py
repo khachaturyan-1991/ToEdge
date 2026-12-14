@@ -1036,7 +1036,8 @@ class OnnxQuantSensitivityTests(unittest.IsolatedAsyncioTestCase):
             fake_analyzer.export_per_layer_stats_histogram.assert_called_once()
 
             # Verify self-contained HTML report and atomic analytics_summary.json
-            self.assertEqual(report_path, cmon_root / "output" / "analytics_report.html")
+            # Compare resolved paths: on macOS the temp dir is reached via the /var -> /private/var symlink
+            self.assertEqual(report_path.resolve(), (cmon_root / "output" / "analytics_report.html").resolve())
             html_text = report_path.read_text(encoding="utf-8")
             self.assertIn("Conv_sensitive", html_text)
             self.assertIn("7.15 dB", html_text)

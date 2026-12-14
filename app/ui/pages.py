@@ -1501,10 +1501,11 @@ def vendor_config_page(slug: str):
             if export_job is not None:
                 _autoscroll_log_textarea(export_log, "".join(list(export_job.logs)))
             if analytics_job is not None:
-                refresh_logs_fn = select_updaters.get("__refresh_analytics_logs__")
-                if callable(refresh_logs_fn):
-                    refresh_logs_fn()
                 now_running = _is_analytics_active()
+                # Logs only change while the job runs; refresh once more on the tick it finishes.
+                refresh_logs_fn = select_updaters.get("__refresh_analytics_logs__")
+                if callable(refresh_logs_fn) and (now_running or analytics_was_running):
+                    refresh_logs_fn()
                 if analytics_was_running and not now_running:
                     analytics_was_running = False
                     update_export_state(preserve_terminal_status=True)
@@ -1905,7 +1906,7 @@ def vendor_config_page(slug: str):
                 pf_btn.props("loading")
                 try:
                     preflight_state["data"] = await run.io_bound(
-                        lambda: adapter.run_preflight(force_refresh=True)
+                        lambda: adapter.run_preflight(force_refresh=True, config=dict(config))
                     )
                 finally:
                     pf_btn.props(remove="loading")

@@ -3,6 +3,8 @@ from pathlib import Path
 import os
 import re
 import stat
+import threading
+import time
 
 import docker
 
@@ -379,9 +381,20 @@ def list_installed_vendor_versions(
     return sorted(versions, key=_version_sort_key, reverse=True)
 
 
+IMAGE_CHECK_TTL_S = 3.0
+_IMAGE_CHECK_CACHE: dict[tuple[str, bool], tuple[float, str | None]] = {}
+_IMAGE_CHECK_LOCK = threading.Lock()
+
+
+def invalidate_image_check_cache() -> None:
+    """Forget cached image-availability results (call after building or removing images)."""
+    with _IMAGE_CHECK_LOCK:
+        _IMAGE_CHECK_CACHE.clear()
+
+
 def check_vendor_image(
     image: str,
-    client_factory=docker.from_env,
+    client_factory=None,
     *,
     allow_any_repo_tag: bool = False,
 ) -> str | None:
@@ -391,7 +404,25 @@ def check_vendor_image(
     By default (`allow_any_repo_tag=False`), verifies the exact requested image tag or digest.
     When `allow_any_repo_tag=True` (e.g. landing page vendor readiness summary), accepts any
     installed version tag for the same repository.
+
+    Without an explicit `client_factory`, results are cached for `IMAGE_CHECK_TTL_S` seconds because
+    the UI re-checks on every config change; builds and removals invalidate the cache.
     """
+    if client_factory is not None:
+        return _check_vendor_image_uncached(image, client_factory, allow_any_repo_tag=allow_any_repo_tag)
+    key = (str(image), bool(allow_any_repo_tag))
+    now = time.monotonic()
+    with _IMAGE_CHECK_LOCK:
+        cached = _IMAGE_CHECK_CACHE.get(key)
+        if cached is not None and now - cached[0] < IMAGE_CHECK_TTL_S:
+            return cached[1]
+    result = _check_vendor_image_uncached(image, docker.from_env, allow_any_repo_tag=allow_any_repo_tag)
+    with _IMAGE_CHECK_LOCK:
+        _IMAGE_CHECK_CACHE[key] = (time.monotonic(), result)
+    return result
+
+
+def _check_vendor_image_uncached(image: str, client_factory, *, allow_any_repo_tag: bool) -> str | None:
     client = None
     try:
         client = client_factory()
@@ -492,6 +523,7 @@ def remove_vendor_images(
     except Exception as exc:
         raise RuntimeError(format_docker_error(exc)) from exc
     finally:
+        invalidate_image_check_cache()
         if client is not None:
             try:
                 client.close()

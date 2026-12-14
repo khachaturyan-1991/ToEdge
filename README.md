@@ -91,6 +91,6 @@ Upload `examples/reference/reference_cnn.onnx` in the UI (and optionally `exampl
 
 ## Notes & Licensing
 
-- **Local-only by default:** Binds to `127.0.0.1:8080`. Exposing on a non-loopback address requires `TOEDGE_AUTH_TOKEN`. Only **Qualcomm AI Hub** uploads models to the cloud. See [SECURITY.md](SECURITY.md).
+- **Local-only by default:** Binds to `127.0.0.1:8080`. Exposing on a non-loopback address requires `TOEDGE_AUTH_TOKEN`. Without a token, requests must use a loopback `Host` (DNS-rebinding guard); add names via `TOEDGE_ALLOWED_HOSTS`. Only **Qualcomm AI Hub** uploads models to the cloud. See [SECURITY.md](SECURITY.md).
 - **Files on disk:** Outputs are stored per run under `vendor_containers/<vendor>/cmon/output/runs/<run_id>/` (with latest copies in `output/`) and active configs at `vendor_containers/<vendor>/cmon/config.yaml`.
 - **Licenses:** ToEdge source code is licensed under [LICENSE](LICENSE). Proprietary vendor SDKs are never bundled and remain governed by their respective vendor terms—see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

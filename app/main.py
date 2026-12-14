@@ -15,9 +15,9 @@ import secrets
 
 from fastapi import Request
 from fastapi.responses import PlainTextResponse
-from nicegui import app, ui
+from nicegui import app, run, ui
 
-from app.core.converter import reconcile_all_active_runs, shutdown_active_jobs
+from app.core.converter import reconcile_all_active_runs, reconcile_orphaned_runs, shutdown_active_jobs
 # Import pages (side-effect: registers routes via @ui.page decorators)
 from app.ui import pages  # noqa: F401
 
@@ -63,6 +63,32 @@ def resolve_runtime_bind_config(
     return listen_host, port, bind_address
 
 
+def _host_without_port(host_header: str) -> str:
+    host = host_header.strip().lower()
+    if host.startswith("["):
+        end = host.find("]")
+        return host[1:end] if end != -1 else host
+    return host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+
+
+def is_allowed_host(host_header: str | None, environ: dict[str, str] | None = None) -> bool:
+    """
+    Return True when the request's `Host` header names this machine (or an allow-listed name).
+
+    Without an auth token the app trusts every local request, so a DNS-rebinding page
+    (`evil.example` resolving to 127.0.0.1) must not be able to talk to it. Extra names can be
+    allowed with a comma-separated `TOEDGE_ALLOWED_HOSTS`.
+    """
+    env = environ if environ is not None else os.environ
+    host = _host_without_port(str(host_header or ""))
+    if not host:
+        return False
+    if is_loopback_address(host) or host.endswith(".localhost"):
+        return True
+    extra = {h.strip().lower() for h in str(env.get("TOEDGE_ALLOWED_HOSTS") or "").split(",") if h.strip()}
+    return host in extra
+
+
 def is_request_authorized(headers: dict[str, str] | object, expected_token: str) -> bool:
     """Validate an incoming request's `Authorization` header (Bearer or HTTP Basic) against `expected_token`."""
     token = str(expected_token or "").strip()
@@ -102,6 +128,8 @@ async def enforce_optional_auth(request: Request, call_next):
             "ToEdge remote access is disabled without TOEDGE_AUTH_TOKEN.",
             status_code=403,
         )
+    if not expected_token and not is_allowed_host(request.headers.get("host")):
+        return PlainTextResponse("Unknown host. Set TOEDGE_ALLOWED_HOSTS to allow it.", status_code=421)
     if expected_token and not is_request_authorized(request.headers, expected_token):
         return PlainTextResponse(
             "Authentication required.",
@@ -111,11 +139,24 @@ async def enforce_optional_auth(request: Request, call_next):
     return await call_next(request)
 
 
+ORPHAN_RECONCILE_INTERVAL_S = 15.0
+
+
+async def _reconcile_orphans_tick() -> None:
+    await run.io_bound(reconcile_orphaned_runs)
+
+
+def _start_orphan_reconciler() -> None:
+    """Periodically finalize runs left behind by a previous UI process once their worker exits."""
+    app.timer(ORPHAN_RECONCILE_INTERVAL_S, _reconcile_orphans_tick, immediate=False)
+
+
 def main():
     listen_host, port, _ = resolve_runtime_bind_config()
     atexit.register(shutdown_active_jobs)
     if hasattr(app, "on_startup"):
         app.on_startup(reconcile_all_active_runs)
+        app.on_startup(_start_orphan_reconciler)
     if hasattr(app, "on_shutdown"):
         app.on_shutdown(shutdown_active_jobs)
     ui.run(

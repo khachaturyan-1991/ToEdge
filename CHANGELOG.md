@@ -3,6 +3,22 @@
 All notable changes to ToEdge are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Installing an SDK version no longer deletes other installed versions of that SDK or force-removes running containers.
+- SDK image rebuilds wait for layer-noise analyses that use the image.
+- Runs still running when the UI restarted are finalized once their worker exits; cancelling an already-finished orphaned run records it in history instead of discarding it.
+- Performance metrics are no longer lost when a run prints more than 1,000 log chunks after them.
+- Hailo environment preflight probes the selected SDK version and mounts the worker code it needs.
+- History-recording failures are logged and shown in the run log instead of being swallowed.
+
+### Security
+- Without `TOEDGE_AUTH_TOKEN`, requests must use a loopback `Host` header (DNS-rebinding guard); extra names via `TOEDGE_ALLOWED_HOSTS`.
+
+### Performance
+- Config edits no longer re-read and re-hash the model on every keystroke (metadata-keyed caches, input debounce, short Docker image-check cache).
+
 ## [0.1.0] - 2026-11-27
 
 ### Added

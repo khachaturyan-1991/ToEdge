@@ -117,6 +117,9 @@ def render_vendor_grid(
                     card.style("cursor:pointer;")
 
 
+TEXT_INPUT_DEBOUNCE_MS = 400
+
+
 def render_config_form(
     adapter,
     config: dict,
@@ -158,7 +161,10 @@ def render_config_form(
         for refresh_fn in conditional_refreshers:
             refresh_fn()
 
+    advanced_refresh_count = {"n": 0}
+
     def _refresh_advanced_state() -> None:
+        advanced_refresh_count["n"] += 1
         _refresh_conditionals()
         pill = adv_expansion_ref["pill"]
         exp = adv_expansion_ref["expansion"]
@@ -178,8 +184,11 @@ def render_config_form(
                 exp.value = True
 
     def wrapped_autosave(k: str, v: object) -> None:
+        refreshes_before = advanced_refresh_count["n"]
         autosave_fn(k, v)
-        _refresh_advanced_state()
+        # The vendor page's autosave already refreshes advanced state; avoid doing that work twice.
+        if advanced_refresh_count["n"] == refreshes_before:
+            _refresh_advanced_state()
 
     def _render_fields_list(fields: list[dict]) -> None:
         current_section = None
@@ -383,6 +392,9 @@ def render_config_form(
                         continue
 
                     control.props(f'outlined dense input-id="{input_id}"').classes("w-full")
+                    if ftype in ("text", "number"):
+                        # Save once typing pauses instead of on every keystroke.
+                        control.props(f"debounce={TEXT_INPUT_DEBOUNCE_MS}")
                     if section == "Analytics" or key.startswith("analytics."):
                         analytics_input_controls.append(control)
                     on_change_updates = field.get("on_change_updates")

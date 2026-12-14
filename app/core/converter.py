@@ -3,6 +3,7 @@ from collections import deque
 from copy import deepcopy
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -26,6 +27,7 @@ from app.core.docker_runner import (
     inspect_image_provenance,
     normalize_workspace_ownership,
 )
+from app.core.file_cache import StatCache, file_stat_key, tree_stat_key
 from app.core.history_db import (
     PROJECT_ROOT,
     discover_artifacts,
@@ -43,6 +45,8 @@ from app.core.model_inputs import (
 )
 from app.core.workspace_paths import resolve_cmon_path
 from app.vendors.base import VendorAdapter
+
+logger = logging.getLogger(__name__)
 
 _VENDOR_LOCKS_GUARD = Lock()
 _VENDOR_LOCKS: dict[str, Lock] = {}
@@ -323,9 +327,18 @@ def _prune_old_subdirs(
     return warnings
 
 
+_FILE_SHA_CACHE: StatCache[str | None] = StatCache(maxsize=256)
+_DIR_SHA_CACHE: StatCache[str | None] = StatCache(maxsize=32)
+
+
 def _compute_file_sha256(path: Path | None) -> str | None:
+    """SHA-256 of `path`, cached by file metadata so unchanged models are not re-read on every UI change."""
     if path is None or not path.is_file():
         return None
+    return _FILE_SHA_CACHE.get_or_compute(file_stat_key(path), lambda: _hash_file_uncached(path))
+
+
+def _hash_file_uncached(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as f:
         while True:
@@ -337,8 +350,13 @@ def _compute_file_sha256(path: Path | None) -> str | None:
 
 
 def _compute_dir_sha256(directory: Path | None) -> str | None:
+    """SHA-256 over relative paths and contents of every file under `directory`, cached by metadata."""
     if directory is None or not directory.is_dir():
         return None
+    return _DIR_SHA_CACHE.get_or_compute(tree_stat_key(directory), lambda: _hash_dir_uncached(directory))
+
+
+def _hash_dir_uncached(directory: Path) -> str | None:
     files = sorted(p for p in directory.rglob("*") if p.is_file())
     if not files:
         return None
@@ -446,6 +464,9 @@ def build_run_manifest(
     if preflight_env is not None:
         manifest["preflight_env"] = dict(preflight_env)
     return manifest
+
+
+_METRIC_MARKER = "_METRICS"
 
 
 def extract_performance_details(logs) -> dict:
@@ -768,7 +789,22 @@ def _finalize_reconciled_run(root: Path, state: dict, exit_code: int | None) -> 
             db_path=db_path,
         )
     except Exception:
-        pass
+        logger.exception("Could not record history for reconciled %s run %s", vendor_slug, run_id)
+
+
+_LIVE_CONTAINER_STATES = ("running", "restarting", "paused", "created")
+
+
+def _safe_container_status(runner, container_id: str) -> tuple[str, int | None]:
+    """Return `(status, exit_code)` for `container_id`, or `("unknown", None)` when Docker cannot tell."""
+    status_fn = getattr(runner, "container_status", None)
+    if not callable(status_fn):
+        return "unknown", None
+    try:
+        c_status, exit_code = status_fn(container_id)
+    except Exception:
+        return "unknown", None
+    return str(c_status), exit_code
 
 
 def reconcile_workspace_active_run(
@@ -777,12 +813,15 @@ def reconcile_workspace_active_run(
     runner_factory=DockerRunner,
     *,
     force_cancel: bool = False,
+    finalize_exited_on_cancel: bool = False,
 ) -> dict | None:
     """
     Reconcile any persisted `.active_run.json` in `root`.
 
     - If `force_cancel=True`, stops and removes the owned container and clears `.active_run.json`
       only when container termination is confirmed (failing closed if Docker/stop fails).
+      With `finalize_exited_on_cancel=True`, a worker that has already exited is finalized
+      (artifacts staged, history recorded) instead of being discarded as cancelled.
     - If the container has already exited (`exited`, `dead`, `not_found`), removes the container,
       stages artifacts, writes `run_manifest.json`, records history, and clears `.active_run.json`.
     - If the container is still `running` (or its status cannot be verified because Docker is
@@ -802,6 +841,17 @@ def reconcile_workspace_active_run(
         if active_runner is None:
             active_runner = runner_factory()
             owns_runner = True
+
+        if force_cancel and finalize_exited_on_cancel and container_id:
+            c_status, exit_code = _safe_container_status(active_runner, container_id)
+            if c_status in ("exited", "dead"):
+                try:
+                    active_runner.remove(container_id)
+                except Exception:
+                    pass
+                _finalize_reconciled_run(root, state, exit_code)
+                clear_active_run_state(root, expected_run_id=run_id)
+                return state
 
         if force_cancel:
             if container_id:
@@ -827,7 +877,7 @@ def reconcile_workspace_active_run(
         else:
             c_status, exit_code = "not_found", 0
 
-        if c_status in ("running", "restarting", "paused", "created"):
+        if c_status in _LIVE_CONTAINER_STATES:
             raise RuntimeError(
                 f"Previous {vendor_slug} worker container '{container_id}' (run {run_id[:8]}) is still running. "
                 "Wait for it to finish or cancel it before starting a new export."
@@ -843,8 +893,8 @@ def reconcile_workspace_active_run(
             return state
 
         if c_status == "not_found":
-            # An vanished container without a confirmed 0 exit code must be recorded as failed
-            _finalize_reconciled_run(root, state, exit_code if exit_code == 0 and c_status == "exited" else 1)
+            # A vanished container has no confirmed exit code, so it is recorded as failed
+            _finalize_reconciled_run(root, state, 1)
             clear_active_run_state(root, expected_run_id=run_id)
             state["status"] = "reaped"
             return state
@@ -911,7 +961,14 @@ def cancel_active_workspace_run(
     for job in matching_jobs:
         job.cancel(runner_factory=runner_factory)
 
-    return reconcile_workspace_active_run(root, runner_factory=runner_factory, force_cancel=True)
+    # With no in-process job owning the run (e.g. after a UI restart), a worker that already
+    # finished must be finalized rather than silently dropped.
+    return reconcile_workspace_active_run(
+        root,
+        runner_factory=runner_factory,
+        force_cancel=True,
+        finalize_exited_on_cancel=not matching_jobs,
+    )
 
 
 def reconcile_all_active_runs(runner_factory=DockerRunner) -> list[dict]:
@@ -932,6 +989,39 @@ def reconcile_all_active_runs(runner_factory=DockerRunner) -> list[dict]:
             if state:
                 reconciled.append(state)
     return reconciled
+
+
+def reconcile_orphaned_runs(runner_factory=DockerRunner) -> list[dict]:
+    """
+    Finalize persisted runs whose worker has exited and that no in-process job owns.
+
+    Runs that were still running when the UI restarted are otherwise never finalized. Holding the
+    vendor's export lock (non-blocking) guarantees no `ConversionJob`/`AnalyticsJob` is mid-flight,
+    so this never races a job that finalizes its own run. Live workers are left untouched.
+    """
+    finalized: list[dict] = []
+    vc_dir = PROJECT_ROOT / "vendor_containers"
+    if not vc_dir.is_dir():
+        return finalized
+    for cmon_dir in sorted(vc_dir.glob("*/cmon")):
+        if not active_run_file_path(cmon_dir).is_file():
+            continue
+        state = read_active_run_state(cmon_dir)
+        slug = str((state or {}).get("vendor_slug") or "").strip()
+        if not slug:
+            continue
+        lock = get_export_lock(slug)
+        if not lock.acquire(blocking=False):
+            continue
+        try:
+            res = reconcile_workspace_active_run(cmon_dir, runner_factory=runner_factory)
+            if res:
+                finalized.append(res)
+        except RuntimeError:
+            continue  # still running or Docker unreachable: try again on the next tick
+        finally:
+            lock.release()
+    return finalized
 
 
 def shutdown_active_jobs(runner_factory=DockerRunner) -> list[str]:
@@ -968,6 +1058,9 @@ class ConversionJob:
         self.config = deepcopy(config)
         self.status = 'pending'
         self.logs = deque(maxlen=1000)
+        # Metric marker lines are kept outside the bounded log deque so long runs never lose them.
+        self._metric_lines: list[str] = []
+        self._partial_line = ''
         self.error = None
         self.container_id = None
         self.run_id: str | None = None
@@ -1299,7 +1392,9 @@ class ConversionJob:
                 watchdog.start()
 
             for chunk in runner.stream_logs(self.container_id):
-                self.logs.append(chunk.decode('utf-8', errors='replace'))
+                text = chunk.decode('utf-8', errors='replace')
+                self.logs.append(text)
+                self._capture_metric_lines(text)
                 if self.cancel_requested:
                     break
                 if self.timeout_seconds and (time.monotonic() - start_mono) > self.timeout_seconds:
@@ -1487,6 +1582,15 @@ class ConversionJob:
                         self.logs.append(f'Could not close Docker client: {exc}')
             export_lock.release()
 
+    def _capture_metric_lines(self, text: str, *, flush: bool = False) -> None:
+        """Keep complete `*_METRICS*` marker lines from streamed chunks (which may split lines)."""
+        buffered = self._partial_line + text
+        lines = buffered.split('\n')
+        self._partial_line = '' if flush else lines.pop()
+        for line in lines:
+            if _METRIC_MARKER in line:
+                self._metric_lines.append(line + '\n')
+
     def _record_history(self, adapter, root: Path | None, model_file: Path | None, inputs: list[dict] | None, job_id: str) -> None:
         if root is None or not isinstance(root, Path):
             return
@@ -1508,7 +1612,8 @@ class ConversionJob:
             except ValueError:
                 import os
                 db_path = None if os.environ.get('TOEDGE_HISTORY_DB') else (root / 'history.db')
-            perf = extract_performance_details(self.logs)
+            self._capture_metric_lines('', flush=True)
+            perf = extract_performance_details(self._metric_lines or self.logs)
             latency_ms = perf["latency_ms"]
             fps = perf["fps"]
             metric_source = perf["metric_source"]
@@ -1555,5 +1660,7 @@ class ConversionJob:
                 calibration_source=self.calibration_source,
                 db_path=db_path,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            # A missing history row hides a finished run from /history, so never fail silently.
+            logger.exception("Could not record history for %s run %s", self.vendor_slug, job_id)
+            self.logs.append(f'Warning: could not record this run in history: {exc}\n')

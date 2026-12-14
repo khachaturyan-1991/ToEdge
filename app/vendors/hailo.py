@@ -1014,10 +1014,10 @@ class HailoAdapter(VendorAdapter):
     def supports_preflight(self) -> bool:
         return True
 
-    def run_preflight(self, force_refresh: bool = False) -> dict | None:
+    def run_preflight(self, force_refresh: bool = False, config: dict | None = None) -> dict | None:
         """
-        Execute `python3 -m app.main --preflight` inside the Hailo worker container,
-        caching the JSON result in memory keyed by the Docker image digest (or tag).
+        Execute `python3 -m app.main --preflight` inside the Hailo worker container for the SDK
+        version selected in `config`, caching the JSON result keyed by image digest (or tag).
         """
         from app.core.docker_runner import (
             DockerRunner,
@@ -1025,7 +1025,7 @@ class HailoAdapter(VendorAdapter):
             is_docker_gpu_available,
         )
 
-        image = self.docker_image()
+        image = self.resolve_docker_image(config)
         cache_key = image
         try:
             prov = inspect_image_provenance(image)
@@ -1046,10 +1046,12 @@ class HailoAdapter(VendorAdapter):
         try:
             runner = DockerRunner()
             use_gpu = is_docker_gpu_available(getattr(runner, "client", None))
+            # The SDK image ships only the DFC wheel, so mount the worker package read-only.
             cid = runner.run_container(
                 image,
                 command=["python3", "-m", "app.main", "--preflight"],
-                volumes={},
+                volumes={str(self.cmon_dir / "app"): {"bind": "/workspace/cmon/app", "mode": "ro"}},
+                working_dir="/workspace/cmon",
                 use_gpu=use_gpu,
             )
             chunks = [

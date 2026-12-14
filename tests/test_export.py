@@ -2310,12 +2310,19 @@ class ExportTests(unittest.TestCase):
             other_container.attrs = {"Config": {"Labels": {}}}
             other_container.image = Mock(tags=["nxp-local:1.0"])
 
+            running_hailo_worker = Mock(name="running_c")
+            running_hailo_worker.name = "toedge-hailo-analytics-1"
+            running_hailo_worker.status = "running"
+            running_hailo_worker.attrs = {"Config": {"Labels": {"toedge.vendor": "hailo"}}}
+            running_hailo_worker.image = Mock(tags=["hailo-local:5.3.0"])
+
             call_order: list[str] = []
             client = Mock()
-            client.containers.list.return_value = [stale_hailo_container, other_container]
+            client.containers.list.return_value = [stale_hailo_container, other_container, running_hailo_worker]
             stale_hailo_container.remove.side_effect = lambda force=True: call_order.append("remove_container")
             client.images.list.return_value = [
                 Mock(tags=["hailo-local:5.3.0", "hailo-local:5.3"]),
+                Mock(tags=["hailo-local:3.33.0"]),
                 Mock(tags=["nxp-local:1.0"]),
             ]
             client.images.remove.side_effect = lambda image, force=True: call_order.append(f"remove_image:{image}")
@@ -2345,6 +2352,9 @@ class ExportTests(unittest.TestCase):
                 ],
             )
             self.assertIn("build_start", call_order)
+            # Other installed SDK versions and running workers are never touched by a rebuild
+            self.assertNotIn("remove_image:hailo-local:3.33.0", call_order)
+            running_hailo_worker.remove.assert_not_called()
             # Clean base .dockerignore is restored without the dirty .whl entry
             self.assertEqual((ctx / ".dockerignore").read_text(encoding="utf-8"), "cmon/\n")
 

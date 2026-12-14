@@ -16,6 +16,7 @@ import docker
 
 from app.core.docker_runner import (
     format_docker_error,
+    invalidate_image_check_cache,
     normalize_workspace_ownership,
     parse_image_repo_and_version,
 )
@@ -101,6 +102,17 @@ def extract_hailo_wheel_version(whl_filename: str | Path) -> str:
     if generic:
         return generic.group(1).strip()
     return "5.3"
+
+
+def _analytics_uses_image(job, tag: str) -> bool:
+    """
+    Return True when a running analytics job uses (or may still be resolving) image `tag`.
+
+    A job that has not resolved its image yet is treated as a user, so a rebuild never
+    pulls an image out from under a worker that is about to start.
+    """
+    target = getattr(job, "target_image", None)
+    return target is None or target == tag
 
 
 def get_build_lock(vendor_slug: str) -> Lock:
@@ -357,12 +369,30 @@ class ImageBuildJob:
             except OSError:
                 pass
 
-    def _cleanup_previous_installation(self, client) -> None:
-        """Remove existing vendor images, leftover containers, and dangling artifacts before building."""
-        repo, _ = parse_image_repo_and_version(self.tag)
-        prefix = f"{repo}:" if repo else ""
+    def _target_image_tags(self, images) -> set[str]:
+        """Return the target tag plus any alias tags that point at the same image object."""
+        tags: set[str] = {self.tag}
+        for img in images:
+            img_tags = [t for t in (getattr(img, "tags", None) or []) if isinstance(t, str)]
+            if self.tag in img_tags:
+                tags.update(t for t in img_tags if not t.endswith(":<none>"))
+        return tags
 
-        # 1. Remove leftover stopped/stale vendor containers (when no export is running)
+    def _cleanup_previous_installation(self, client) -> None:
+        """
+        Free the target tag before a (re)build without touching other installed SDK versions.
+
+        Only the image being rebuilt (and alias tags of that same image) is removed, so
+        `qairt-local:2.45` survives a build of `qairt-local:2.52`. Running containers are never
+        force-removed: they may be export or analytics workers that share the image.
+        """
+        try:
+            images = client.images.list()
+        except Exception:
+            images = None
+        target_tags = self._target_image_tags(images) if isinstance(images, (list, tuple)) else {self.tag}
+
+        # 1. Remove leftover, non-running containers of this vendor's build or of the target image
         try:
             containers = client.containers.list(all=True)
         except Exception:
@@ -371,17 +401,15 @@ class ImageBuildJob:
             for container in containers:
                 try:
                     cname = str(getattr(container, "name", "") or "").lstrip("/")
+                    if getattr(container, "status", None) == "running":
+                        continue
                     attrs = getattr(container, "attrs", None) or {}
                     labels = dict((attrs.get("Config") or {}).get("Labels") or {})
                     cimage_tags = list(getattr(getattr(container, "image", None), "tags", None) or [])
                     matches_vendor = (
                         cname in {f"{self.vendor_slug}-dev", f"toedge-{self.vendor_slug}-build"}
-                        or cname.startswith(f"toedge-{self.vendor_slug}-")
                         or labels.get("toedge.vendor") == self.vendor_slug
-                        or any(
-                            isinstance(t, str) and (t == self.tag or (prefix and t.startswith(prefix)))
-                            for t in cimage_tags
-                        )
+                        or any(isinstance(t, str) and t in target_tags for t in cimage_tags)
                     )
                     if matches_vendor:
                         container.remove(force=True)
@@ -389,20 +417,15 @@ class ImageBuildJob:
                 except Exception:
                     pass
 
-        # 2. Remove existing installed Docker image(s) for this vendor so installation starts clean
-        try:
-            images = client.images.list()
-        except Exception:
-            images = None
+        # 2. Remove only the image being rebuilt so other installed versions stay usable
         if isinstance(images, (list, tuple)):
             tags_to_remove: list[str] = []
             for img in images:
                 for tag in getattr(img, "tags", None) or []:
                     if not isinstance(tag, str) or tag.endswith(":<none>"):
                         continue
-                    if tag == self.tag or (prefix and tag.startswith(prefix)):
-                        if tag not in tags_to_remove:
-                            tags_to_remove.append(tag)
+                    if tag in target_tags and tag not in tags_to_remove:
+                        tags_to_remove.append(tag)
             for tag in tags_to_remove:
                 try:
                     client.images.remove(image=tag, force=True)
@@ -419,11 +442,19 @@ class ImageBuildJob:
                 pass
 
     def start(self, client_factory=None, *, wait_timeout: float = 3.0) -> None:
+        from app.core.analytics import list_active_analytics_jobs
         from app.core.converter import is_vendor_export_running
 
         if is_vendor_export_running(self.vendor_slug):
             self.status = "failed"
             self.error = f"Cannot install {self.vendor_slug} SDK while an export job is running."
+            return
+        if any(
+            job.status == "running" and _analytics_uses_image(job, self.tag)
+            for job in list_active_analytics_jobs()
+        ):
+            self.status = "failed"
+            self.error = f"Cannot rebuild {self.tag} while a layer-noise analysis is using it."
             return
 
         acquired_lock = self._acquire_build_slot(wait_timeout=wait_timeout)
@@ -560,6 +591,7 @@ class ImageBuildJob:
                     except Exception:
                         pass
         finally:
+            invalidate_image_check_cache()
             self._stream = None
             self._client = None
             if modified_dockerignore:

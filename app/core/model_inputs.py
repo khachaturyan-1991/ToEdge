@@ -5,6 +5,7 @@ from pathlib import Path
 import onnx
 from onnx import TensorProto
 
+from app.core.file_cache import StatCache, file_stat_key
 from app.core.workspace_paths import resolve_cmon_path
 
 
@@ -47,7 +48,21 @@ def normalize_inputs_batch(inputs: list[dict]) -> list[dict]:
     return normalized
 
 
+_INSPECT_CACHE: StatCache[list[dict]] = StatCache(maxsize=16)
+
+
 def inspect_inputs(path: Path) -> list[dict]:
+    """
+    Return the runtime tensor inputs of the ONNX model at `path` (dynamic batch pinned to 1).
+
+    Results are cached by file metadata: the UI asks for them on every config change, and
+    loading plus checking a large model takes hundreds of milliseconds.
+    """
+    model_path = Path(path)
+    return _INSPECT_CACHE.get_or_compute(file_stat_key(model_path), lambda: _inspect_inputs_uncached(model_path))
+
+
+def _inspect_inputs_uncached(path: Path) -> list[dict]:
     model = onnx.load(str(path), load_external_data=False)
     # Uploaded models must be self-contained; no external weight file is uploaded.
     from onnx.external_data_helper import _get_all_tensors

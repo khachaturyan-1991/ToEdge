@@ -506,6 +506,7 @@ class AnalyticsJob:
         self.logs: deque[str] = deque(maxlen=1000)
         self.error: str | None = None
         self.container_id: str | None = None
+        self.target_image: str | None = None
         self.run_id: str | None = None
         self.report_path: Path | None = None
         self.summary_path: Path | None = None
@@ -657,6 +658,7 @@ class AnalyticsJob:
                 target_image = resolved_img if isinstance(resolved_img, str) else analytics_image
             else:
                 target_image = analytics_image
+            self.target_image = target_image
 
             effective_checker = image_checker
             if effective_checker is None and (

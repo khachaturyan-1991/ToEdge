@@ -893,8 +893,12 @@ class VendorAdapter(ABC):
         """Return True if this vendor supports an in-container environment preflight check."""
         return False
 
-    def run_preflight(self, force_refresh: bool = False) -> dict | None:
-        """Optional hook executing an environment preflight probe inside the vendor container."""
+    def run_preflight(self, force_refresh: bool = False, config: dict | None = None) -> dict | None:
+        """
+        Optional hook executing an environment preflight probe inside the vendor container.
+
+        `config` selects the SDK version (`docker_version`) to probe; without it the default image is used.
+        """
         return None
 
     def evaluate_effective_settings(
