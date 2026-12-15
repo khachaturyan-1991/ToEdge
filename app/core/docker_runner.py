@@ -554,10 +554,25 @@ def inspect_image_provenance(
     try:
         client = client_factory()
         img = client.images.get(image)
-        attrs = getattr(img, "attrs", None) or {}
-        info["image_id"] = getattr(img, "id", None) or attrs.get("Id")
-        info["repo_digests"] = list(attrs.get("RepoDigests") or [])
-        labels = dict((attrs.get("Config") or {}).get("Labels") or {})
+        raw_attrs = getattr(img, "attrs", None)
+        attrs = raw_attrs if isinstance(raw_attrs, dict) else {}
+        raw_id = getattr(img, "id", None)
+        info["image_id"] = (
+            raw_id if isinstance(raw_id, str)
+            else attrs.get("Id") if isinstance(attrs.get("Id"), str)
+            else None
+        )
+        raw_digests = attrs.get("RepoDigests")
+        info["repo_digests"] = (
+            [str(d) for d in raw_digests] if isinstance(raw_digests, (list, tuple)) else []
+        )
+        raw_cfg = attrs.get("Config")
+        raw_labels = raw_cfg.get("Labels") if isinstance(raw_cfg, dict) else None
+        labels = (
+            {str(k): str(v) for k, v in raw_labels.items()}
+            if isinstance(raw_labels, dict)
+            else {}
+        )
         info["labels"] = labels
         if labels.get("toedge.sdk_version"):
             info["sdk_version"] = str(labels["toedge.sdk_version"])

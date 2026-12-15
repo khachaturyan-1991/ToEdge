@@ -131,6 +131,13 @@ class ExportTests(unittest.TestCase):
         for _ in range(2):
             with tempfile.TemporaryDirectory() as folder:
                 adapter = Mock(active_config_path=Path(folder) / 'config.yaml')
+                adapter.name = 'Qualcomm QAIRT'
+                adapter.slug = 'qualcomm'
+                adapter.docker_image.return_value = 'qairt-local:2.45'
+                adapter.docker_command.return_value = ['echo']
+                adapter.artifact_candidates.return_value = ([], [])
+                adapter.format_artifact_name.return_value = 'model'
+                adapter.summarize_settings.return_value = 'Default'
                 adapter.input_error.side_effect = QualcommAdapter().input_error
                 write_model(Path(folder) / 'm.onnx')
                 runner = Mock()
