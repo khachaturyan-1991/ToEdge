@@ -51,7 +51,7 @@ export function FileDrop({ accept, multiple, directory, disabled, title, hint, a
       )}
     >
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm">{title}</p>
+        <p className="text-sm break-words">{title}</p>
         {hint && (
           <p id={hintId} className="text-muted-foreground text-xs">
             {hint}

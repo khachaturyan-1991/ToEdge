@@ -67,7 +67,7 @@ export function ConfigSections({
 
 function FieldGrid({ fields, disabled, onChange }: { fields: ConfigField[]; disabled: boolean; onChange: OnChange }) {
   return (
-    <FieldGroup className="grid gap-x-6 gap-y-5 md:grid-cols-2">
+    <FieldGroup className="grid grid-cols-1 gap-x-6 gap-y-5 md:grid-cols-2">
       {fields.map((f) => (
         <ConfigFieldControl key={f.key} field={f} disabled={disabled} onChange={onChange} />
       ))}

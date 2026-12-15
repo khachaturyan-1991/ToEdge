@@ -81,7 +81,7 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
         </Alert>
       )}
 
-      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
+      <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
         <Panel>
           <ModelSection ws={ws} disabled={locked} />
           {ws.vendor.uses_local_calibration && <CalibrationSection ws={ws} disabled={locked} />}
@@ -168,7 +168,7 @@ function WorkspaceSkeleton() {
   return (
     <div className="space-y-8">
       <Skeleton className="h-14 w-72" />
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
         <Skeleton className="h-[32rem]" />
         <Skeleton className="h-72" />
       </div>

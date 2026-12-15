@@ -70,7 +70,7 @@ export function SdksPage() {
         </Alert>
       )}
 
-      <div className="grid gap-4 xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         {isPending
           ? Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-64 rounded-xl" />)
           : data?.sdks.map((sdk) => <SdkCard key={sdk.slug} sdk={sdk} highlighted={sdk.slug === focus} />)}
