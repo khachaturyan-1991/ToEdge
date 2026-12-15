@@ -1,15 +1,104 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { ChevronLeft, ChevronRight } from "lucide-react"
 import { useState } from "react"
 import { toast } from "sonner"
 
 import { FileDrop } from "@/components/file-drop"
 import { Section } from "@/components/section"
 import { StatusIndicator } from "@/components/status-indicator"
+import { Button } from "@/components/ui/button"
 import { queryKeys } from "@/hooks/queries"
 import { api, errorMessage } from "@/lib/api"
 import type { Workspace } from "@/lib/types"
 
 const IMAGE_EXT = /\.(png|jpe?g)$/i
+
+export function PreprocessingPreview({ ws }: { ws: Workspace }) {
+  const slug = ws.vendor.slug
+  const [sampleIndex, setSampleIndex] = useState(0)
+  const uploaded = ws.calibration.source === "uploaded"
+
+  const prepKey = JSON.stringify(
+    ws.fields
+      .filter((f) => f.key.startsWith("calibration.preprocessing."))
+      .map((f) => [f.key, f.value]),
+  )
+
+  const previewQuery = useQuery({
+    queryKey: ["calibration-preview", slug, sampleIndex, prepKey, ws.model.path, ws.calibration.image_count],
+    queryFn: () => api.calibrationPreview(slug, sampleIndex),
+    enabled: uploaded,
+    staleTime: 0,
+  })
+  const preview = previewQuery.data?.preview ?? null
+  if (!preview) return null
+
+  return (
+    <div className="bg-muted/20 mt-5 space-y-3 rounded-lg border p-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium">Preprocessing preview</span>
+        {preview.total_images > 1 && (
+          <div className="flex items-center gap-1">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-7"
+              aria-label="Previous calibration image"
+              onClick={() => setSampleIndex((i) => (i - 1 + preview.total_images) % preview.total_images)}
+            >
+              <ChevronLeft className="size-4" />
+            </Button>
+            <span className="text-muted-foreground min-w-12 text-center text-xs tabular-nums">
+              {preview.sample_index + 1} / {preview.total_images}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-7"
+              aria-label="Next calibration image"
+              onClick={() => setSampleIndex((i) => (i + 1) % preview.total_images)}
+            >
+              <ChevronRight className="size-4" />
+            </Button>
+          </div>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="bg-background space-y-2 rounded-md border p-2">
+          <p className="text-muted-foreground truncate text-xs font-medium">
+            Original — {preview.original_meta.filename}
+          </p>
+          <img
+            src={preview.original_data_uri}
+            alt={`Original calibration sample ${preview.original_meta.filename}`}
+            className="bg-muted/40 max-h-52 w-full rounded border object-contain"
+          />
+          <p className="text-muted-foreground font-mono text-[11px]">
+            {preview.original_meta.shape} · {preview.original_meta.dtype} · range {preview.original_meta.value_range}
+          </p>
+        </div>
+        <div className="bg-background space-y-2 rounded-md border p-2">
+          <p className="text-muted-foreground truncate text-xs font-medium">
+            Preprocessed ({preview.preprocessed_meta.resize_strategy.replace("_", " ")}
+            {preview.preprocessed_meta.color_format === "bgr" ? " · BGR shown as RGB" : " · RGB"})
+          </p>
+          <img
+            src={preview.preprocessed_data_uri}
+            alt="Preprocessed calibration sample"
+            className="bg-muted/40 max-h-52 w-full rounded border object-contain"
+          />
+          <p className="text-muted-foreground font-mono text-[11px]">
+            {preview.preprocessed_meta.shape} · {preview.preprocessed_meta.dtype} · range{" "}
+            {preview.preprocessed_meta.value_range}
+          </p>
+        </div>
+      </div>
+    </div>
+  )
+}
 
 export function CalibrationSection({ ws, disabled }: { ws: Workspace; disabled: boolean }) {
   const slug = ws.vendor.slug
@@ -23,6 +112,7 @@ export function CalibrationSection({ ws, disabled }: { ws: Workspace; disabled: 
     onSettled: () => setProgress(null),
     onSuccess: ({ processed, workspace }) => {
       queryClient.setQueryData(queryKeys.workspace(slug), workspace)
+      queryClient.invalidateQueries({ queryKey: ["calibration-preview", slug] })
       toast.success(`${processed} calibration images prepared`)
     },
     onError: (err) => toast.error("Calibration upload failed", { description: errorMessage(err) }),

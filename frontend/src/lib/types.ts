@@ -138,3 +138,94 @@ export type SdkOverview = {
   environment: { docker_error: string | null; free_disk_gb: number | null }
   sdks: SdkStatus[]
 }
+
+export type CalibrationPreview = {
+  original_data_uri: string
+  preprocessed_data_uri: string
+  original_meta: { filename: string; shape: string; dtype: string; value_range: string }
+  preprocessed_meta: {
+    shape: string
+    dtype: string
+    value_range: string
+    resize_strategy: string
+    interpolation: string
+    pad_value: number
+    pad_position: string
+    color_format: string
+  }
+  sample_index: number
+  total_images: number
+}
+
+export type EffectiveScriptPayload = {
+  uploaded_text: string
+  effective_text: string
+  changed: boolean
+  filename: string
+  error?: string
+}
+
+export type PreflightResult = {
+  python_version?: string
+  hailo_sdk_version?: string | null
+  tensorflow_version?: string | null
+  arch?: string
+  ram_total_gb?: number
+  ram_available_gb?: number
+  tf_gpus?: string[]
+  gpu_available?: boolean
+  execution_mode?: string
+  warnings?: string[]
+}
+
+export type EffectiveSettingsResult = {
+  requested_optimization_level: number
+  effective_optimization_level: number
+  execution_mode: string
+  dataset_size: number | null
+  differs: boolean
+  reasons: string[]
+}
+
+export type PreflightSnapshot = {
+  preflight: PreflightResult | null
+  effective_settings: EffectiveSettingsResult | null
+}
+
+export type AnalyticsSummary = {
+  model_name?: string
+  generated_at?: string
+  data_count?: number
+  requested_data_count?: number
+  effective_data_count?: number
+  available_samples?: number
+  dataset_source?: string
+  is_synthetic?: boolean
+  is_limited_diagnostic?: boolean
+  diagnostic_warnings?: string[]
+  batch_size?: number
+  report_file?: string
+  low_snr_threshold_db?: number
+  low_snr_layers?: { name: string; snr_db: number; worst_output?: string; layer_type?: string }[]
+  analyzed_layers?: number
+  total_layers?: number
+  coverage_status?: "unavailable" | "partial" | "complete"
+  note?: string
+}
+
+export type AnalyticsSnapshot = {
+  supported: boolean
+  is_running: boolean
+  is_busy: boolean
+  status: string
+  error: string | null
+  logs: string
+  analytics_image_ready: boolean
+  requirement_label: string
+  report_exists: boolean
+  report_url: string
+  summary: AnalyticsSummary | null
+  is_stale: boolean
+  stale_reasons: string[]
+  suggestion: { target_key?: string; lines?: string[]; note?: string | null }
+}

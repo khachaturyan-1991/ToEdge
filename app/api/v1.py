@@ -12,16 +12,33 @@ from __future__ import annotations
 
 from pathlib import Path
 import shutil
+from threading import Thread
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
 from app.api.downloads import build_history_download_response
-from app.core.config import ConfigConflictError
-from app.core.docker_runner import list_installed_vendor_versions
+from app.core.analytics import (
+    AnalyticsJob,
+    cancel_active_analytics,
+    evaluate_analytics_freshness,
+    get_active_analytics_job,
+    is_vendor_analytics_running,
+    load_analytics_state,
+    load_analytics_summary,
+)
+from app.core.calibration_pipeline import (
+    build_preprocessing_preview,
+    resolve_target_hw_dtype_and_layout,
+)
+from app.core.config import ConfigConflictError, get_nested
+from app.core.docker_runner import check_vendor_image, list_installed_vendor_versions
 from app.core.history_db import delete_conversions, list_conversions
+from app.core.model_inputs import local_model_path
+from app.core.workspace_paths import is_approved_artifact_path
 from app.services import exports, sdks, uploads
 from app.services import history as history_service
 from app.services import workspace as ws_service
@@ -218,6 +235,253 @@ async def upload_calibration(slug: str, request: Request) -> dict:
         if staging is not None:
             shutil.rmtree(staging, ignore_errors=True)
     return {"processed": processed, "workspace": workspace_payload(ws)}
+
+
+@router.get("/vendors/{slug}/calibration/preview")
+def get_calibration_preview(slug: str, sample_index: int = Query(0)) -> dict:
+    """Return base64 PNG data URIs and metadata for Original vs. Preprocessed calibration image."""
+    adapter = _adapter_or_404(slug)
+    ws = ws_service.open_workspace(adapter, persist=False)
+    raw_cal = str(get_nested(ws.config, "calibration.directory") or "calibration/").strip() or "calibration/"
+    try:
+        cal_dir = local_model_path(adapter.cmon_dir, raw_cal)
+    except Exception:
+        return {"preview": None}
+    images_dir = cal_dir / "images"
+    try:
+        target_h, target_w, dtype, _ = resolve_target_hw_dtype_and_layout(ws.config, adapter.cmon_dir)
+    except Exception:
+        target_h, target_w, dtype = 224, 224, "float32"
+    prep_cfg = get_nested(ws.config, "calibration.preprocessing")
+    preview = build_preprocessing_preview(
+        images_dir=images_dir,
+        target_h=target_h,
+        target_w=target_w,
+        preprocessing_cfg=prep_cfg if isinstance(prep_cfg, dict) else {},
+        dtype=dtype,
+        sample_index=sample_index,
+    )
+    return {"preview": preview}
+
+
+# ---------------------------------------------------------------------------- script & effective script
+
+
+@router.get("/vendors/{slug}/effective-script")
+def get_effective_script_json(slug: str) -> dict:
+    """Return uploaded vs. effective compiler script preview payload for `slug`."""
+    adapter = _adapter_or_404(slug)
+    build_fn = getattr(adapter, "build_effective_script", None)
+    if not callable(build_fn):
+        raise HTTPException(status_code=404, detail="Effective script is not supported for this vendor.")
+    ws = ws_service.open_workspace(adapter, persist=False)
+    try:
+        payload = build_fn(ws.config)
+    except ValueError as exc:
+        raise _bad_request(exc)
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=404, detail="Effective script is not available for this vendor.")
+    return payload
+
+
+@router.get("/vendors/{slug}/effective-script/download")
+def download_effective_script(slug: str):
+    """Download the effective compiler script for `slug` as a plain-text attachment."""
+    payload = get_effective_script_json(slug)
+    eff_text = str(payload.get("effective_text") or "")
+    if not eff_text:
+        raise HTTPException(status_code=404, detail="Effective script is empty.")
+    safe_name = Path(str(payload.get("filename") or "effective_model_script.alls")).name or "effective_model_script.alls"
+    return PlainTextResponse(
+        content=eff_text,
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+    )
+
+
+@router.put("/vendors/{slug}/script", dependencies=mutating)
+async def upload_script(
+    slug: str,
+    request: Request,
+    filename: str = Query(..., min_length=1),
+    key: str = Query("optimize.model_script"),
+) -> dict:
+    """Upload a vendor script file (e.g. Hailo .alls) and run its `on_upload` hook."""
+    adapter = _adapter_or_404(slug)
+    if exports.is_workspace_busy(adapter):
+        raise HTTPException(status_code=409, detail=f"Cannot replace script while a {adapter.name} job is running.")
+    ws = await run_in_threadpool(ws_service.open_workspace, adapter)
+    field = next((f for f in adapter.config_fields if f.get("key") == key and f.get("type") == "file"), None)
+    if field is None:
+        raise HTTPException(status_code=400, detail=f"Unknown script field '{key}'.")
+    accept_ext = str(field.get("accept") or ".alls").lower()
+    if Path(filename).suffix.lower() != accept_ext:
+        raise _bad_request(ValueError(f"Please upload a {accept_ext} file."))
+    dest_rel = str(field.get("dest") or "model_script.alls")
+    dest_path = local_model_path(adapter.cmon_dir, dest_rel)
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dest_path.with_suffix(dest_path.suffix + ".tmp")
+    try:
+        await uploads.stream_to_file(
+            request.stream(), tmp_path, max_bytes=10 * 1024 * 1024, label="script file"
+        )
+        tmp_path.replace(dest_path)
+    except ValueError as exc:
+        tmp_path.unlink(missing_ok=True)
+        raise _bad_request(exc)
+    except Exception as exc:
+        tmp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail=f"Script upload failed: {exc}")
+
+    def _apply_hook() -> dict:
+        ws_service.apply_field_change(ws, key, dest_rel)
+        hook = field.get("on_upload")
+        if callable(hook):
+            updates = hook(dest_path) or {}
+            for uk, uv in updates.items():
+                try:
+                    ws_service.apply_field_change(ws, uk, uv)
+                except Exception:
+                    pass
+        build_fn = getattr(adapter, "build_effective_script", None)
+        if callable(build_fn):
+            try:
+                return build_fn(ws.config) or {}
+            except ValueError as exc:
+                return {"error": str(exc)}
+        return {}
+
+    script_payload = await run_in_threadpool(_apply_hook)
+    return {"script": script_payload, "workspace": workspace_payload(ws)}
+
+
+# ---------------------------------------------------------------------------- preflight
+
+
+@router.get("/vendors/{slug}/preflight")
+def get_preflight(slug: str, refresh: bool = Query(False)) -> dict:
+    """Run (or return cached) environment preflight and requested-vs-effective settings evaluation."""
+    adapter = _adapter_or_404(slug)
+    if not getattr(adapter, "supports_preflight", False):
+        raise HTTPException(status_code=404, detail="Environment preflight is not supported for this vendor.")
+    ws = ws_service.open_workspace(adapter, persist=False)
+    pf = adapter.run_preflight(force_refresh=refresh)
+    eval_fn = getattr(adapter, "evaluate_effective_settings", None)
+    eff = eval_fn(ws.config, pf, None) if callable(eval_fn) else None
+    return {"preflight": pf, "effective_settings": eff}
+
+
+# ---------------------------------------------------------------------------- analytics
+
+
+def _analytics_snapshot(adapter: VendorAdapter, ws) -> dict:
+    state = load_analytics_state(adapter, ws.config)
+    summary = state["summary"]
+    job = get_active_analytics_job(adapter.slug)
+    is_running = is_vendor_analytics_running(adapter.slug)
+    img_fn = getattr(adapter, "analytics_docker_image", None)
+    img = img_fn() if callable(img_fn) else adapter.docker_image()
+    img_ready = check_vendor_image(img, allow_any_repo_tag=True) is None
+    req_lbl_fn = getattr(adapter, "analytics_image_requirement_label", None)
+    req_lbl = req_lbl_fn() if callable(req_lbl_fn) else None
+    report_exists = False
+    try:
+        rpath = adapter.analytics_report_path(ws.config)
+        report_exists = bool(
+            isinstance(rpath, Path)
+            and is_approved_artifact_path(rpath, extra_roots=(adapter.cmon_dir,))
+            and rpath.is_file()
+            and not rpath.is_symlink()
+            and rpath.stat().st_size > 0
+        )
+    except Exception:
+        report_exists = False
+    sug_fn = getattr(adapter, "suggest_analytics_overrides", None)
+    suggestion = sug_fn(summary, ws.config) if callable(sug_fn) else {}
+    return {
+        "supported": bool(getattr(adapter, "supports_analytics", False)),
+        "is_running": is_running,
+        "is_busy": exports.is_workspace_busy(adapter),
+        "status": job.status if job is not None else ("completed" if report_exists else "idle"),
+        "error": job.error if job is not None else None,
+        "logs": "".join(list(job.logs)) if job is not None else "",
+        "analytics_image_ready": img_ready,
+        "requirement_label": req_lbl or img,
+        "report_exists": report_exists,
+        "report_url": f"/api/vendor/{adapter.slug}/analytics-report",
+        "summary": summary,
+        "is_stale": bool(state["is_stale"]),
+        "stale_reasons": list(state["stale_reasons"]),
+        "suggestion": suggestion if isinstance(suggestion, dict) else {},
+    }
+
+
+@router.get("/vendors/{slug}/analytics")
+def get_analytics(slug: str) -> dict:
+    adapter = _adapter_or_404(slug)
+    if not getattr(adapter, "supports_analytics", False):
+        raise HTTPException(status_code=404, detail="Analytics is not supported for this vendor.")
+    ws = ws_service.open_workspace(adapter, persist=False)
+    return _analytics_snapshot(adapter, ws)
+
+
+@router.post("/vendors/{slug}/analytics", dependencies=mutating)
+def start_analytics(slug: str) -> dict:
+    adapter = _adapter_or_404(slug)
+    if not getattr(adapter, "supports_analytics", False):
+        raise HTTPException(status_code=404, detail="Analytics is not supported for this vendor.")
+    if exports.is_workspace_busy(adapter):
+        raise HTTPException(status_code=409, detail=f"Another {adapter.name} job is already running.")
+    ws = ws_service.open_workspace(adapter)
+    job = AnalyticsJob(slug, ws.config)
+    Thread(target=job.start, args=(adapter,), daemon=True).start()
+    return _analytics_snapshot(adapter, ws)
+
+
+@router.post("/vendors/{slug}/analytics/cancel", dependencies=mutating)
+def cancel_analytics(slug: str) -> dict:
+    adapter = _adapter_or_404(slug)
+    if not getattr(adapter, "supports_analytics", False):
+        raise HTTPException(status_code=404, detail="Analytics is not supported for this vendor.")
+    cancel_active_analytics(slug)
+    ws = ws_service.open_workspace(adapter, persist=False)
+    return _analytics_snapshot(adapter, ws)
+
+
+class ApplySuggestionBody(BaseModel):
+    target_key: str
+    lines: list[str]
+
+
+@router.post("/vendors/{slug}/analytics/apply-suggestion", dependencies=mutating)
+def apply_analytics_suggestion_api(slug: str, body: ApplySuggestionBody) -> dict:
+    adapter = _adapter_or_404(slug)
+    if not getattr(adapter, "supports_analytics", False):
+        raise HTTPException(status_code=404, detail="Analytics is not supported for this vendor.")
+    if exports.is_workspace_busy(adapter):
+        raise HTTPException(status_code=409, detail=f"Settings are locked while a {adapter.name} job runs.")
+    ws = ws_service.open_workspace(adapter)
+    summary = load_analytics_summary(adapter, ws.config)
+    if isinstance(summary, dict) and (
+        summary.get("is_synthetic")
+        or str(summary.get("dataset_source") or "").strip().lower() == "synthetic_random"
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot apply overrides from synthetic/random smoke-test analysis. Upload representative images first.",
+        )
+    freshness = evaluate_analytics_freshness(adapter, ws.config, summary)
+    if freshness["is_stale"]:
+        reasons = "; ".join(freshness["stale_reasons"]) or "inputs changed"
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot apply overrides from a stale report ({reasons}). Re-run Analysis first.",
+        )
+    try:
+        ws_service.apply_field_change(ws, body.target_key, list(body.lines))
+    except (KeyError, ValueError) as exc:
+        raise _bad_request(exc)
+    return {"workspace": workspace_payload(ws), "analytics": _analytics_snapshot(adapter, ws)}
 
 
 def _copy_upload(upload, dest: Path, max_bytes: int) -> int:

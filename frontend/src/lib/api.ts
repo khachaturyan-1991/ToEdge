@@ -1,4 +1,16 @@
-import type { ExportSnapshot, HistoryRow, RunDetail, SdkOverview, SdkStatus, VendorSummary, Workspace } from "@/lib/types"
+import type {
+  AnalyticsSnapshot,
+  CalibrationPreview,
+  EffectiveScriptPayload,
+  ExportSnapshot,
+  HistoryRow,
+  PreflightSnapshot,
+  RunDetail,
+  SdkOverview,
+  SdkStatus,
+  VendorSummary,
+  Workspace,
+} from "@/lib/types"
 
 const BASE = "/api/v1"
 
@@ -84,6 +96,32 @@ export const api = {
     files.forEach((f) => form.append("files", f, f.name))
     return upload<{ processed: number; workspace: Workspace }>("POST", `/vendors/${enc(slug)}/calibration`, form, onProgress)
   },
+  calibrationPreview: (slug: string, sampleIndex = 0) =>
+    request<{ preview: CalibrationPreview | null }>(`/vendors/${enc(slug)}/calibration/preview?sample_index=${sampleIndex}`),
+
+  effectiveScript: (slug: string) => request<EffectiveScriptPayload>(`/vendors/${enc(slug)}/effective-script`),
+  effectiveScriptDownloadUrl: (slug: string) => `${BASE}/vendors/${enc(slug)}/effective-script/download`,
+  uploadScript: (slug: string, file: File, key = "optimize.model_script", onProgress?: UploadProgress) =>
+    upload<{ script: EffectiveScriptPayload; workspace: Workspace }>(
+      "PUT",
+      `/vendors/${enc(slug)}/script?filename=${enc(file.name)}&key=${enc(key)}`,
+      file,
+      onProgress,
+    ),
+
+  preflight: (slug: string, refresh = false) =>
+    request<PreflightSnapshot>(`/vendors/${enc(slug)}/preflight?refresh=${refresh}`),
+
+  analytics: (slug: string) => request<AnalyticsSnapshot>(`/vendors/${enc(slug)}/analytics`),
+  startAnalytics: (slug: string) => request<AnalyticsSnapshot>(`/vendors/${enc(slug)}/analytics`, { method: "POST" }),
+  cancelAnalytics: (slug: string) =>
+    request<AnalyticsSnapshot>(`/vendors/${enc(slug)}/analytics/cancel`, { method: "POST" }),
+  applyAnalyticsSuggestion: (slug: string, target_key: string, lines: string[]) =>
+    request<{ workspace: Workspace; analytics: AnalyticsSnapshot }>(
+      `/vendors/${enc(slug)}/analytics/apply-suggestion`,
+      { method: "POST", body: JSON.stringify({ target_key, lines }) },
+    ),
+
   exportStatus: (slug: string) => request<ExportSnapshot>(`/vendors/${enc(slug)}/export`),
   startExport: (slug: string) => request<ExportSnapshot>(`/vendors/${enc(slug)}/export`, { method: "POST" }),
   cancelExport: (slug: string) =>

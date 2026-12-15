@@ -12,10 +12,12 @@ import { useUpdateField, useWorkspace } from "@/hooks/queries"
 import { errorMessage } from "@/lib/api"
 import type { Workspace } from "@/lib/types"
 
+import { AnalyticsSection } from "./analytics-section"
 import { CalibrationSection } from "./calibration-section"
 import { ConfigSections } from "./config-sections"
 import { ExportPanel } from "./export-panel"
 import { ModelSection } from "./model-section"
+import { PreflightSection } from "./preflight-section"
 
 export function WorkspacePage() {
   const { slug = "" } = useParams()
@@ -86,7 +88,11 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
           <ModelSection ws={ws} disabled={locked} />
           {ws.vendor.uses_local_calibration && <CalibrationSection ws={ws} disabled={locked} />}
           <SdkSection ws={ws} disabled={locked} onChange={(v) => update.mutate({ key: "docker_version", value: v })} />
+          <PreflightSection ws={ws} />
+          <AnalyticsSection ws={ws} disabled={locked} />
           <ConfigSections
+            ws={ws}
+            slug={ws.vendor.slug}
             fields={ws.fields}
             advancedModified={ws.advanced_modified}
             disabled={locked}
@@ -94,14 +100,18 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
           />
         </Panel>
 
-        {/* Wide screens: a sticky side column. Narrow screens: the column dissolves so Export
-            leads the page and the classic-tools note trails it. */}
         <div className="contents xl:sticky xl:top-18 xl:block xl:space-y-4">
           <div className="order-first xl:order-none">
             <ExportPanel ws={ws} />
           </div>
           <div className="order-last xl:order-none">
-            <ClassicToolsNote ws={ws} />
+            <p className="text-muted-foreground px-1 text-xs leading-relaxed">
+              Need the legacy layout? Open the{" "}
+              <a href={ws.classic_url} className="text-foreground underline underline-offset-4">
+                classic workspace
+              </a>
+              .
+            </p>
           </div>
         </div>
       </div>
@@ -139,28 +149,6 @@ function SdkSection({ ws, disabled, onChange }: { ws: Workspace; disabled: boole
         )}
       </Field>
     </Section>
-  )
-}
-
-/** Tools not yet ported to this interface stay one click away in the classic workspace. */
-function ClassicToolsNote({ ws }: { ws: Workspace }) {
-  const tools = [
-    ws.vendor.supports_analytics && "Layer-noise analysis",
-    ws.vendor.supports_preflight && "environment preflight",
-    ws.fields.some((f) => f.type === "file") && "model-script upload",
-    "calibration preview",
-  ].filter(Boolean) as string[]
-  const list = tools.length > 1 ? `${tools.slice(0, -1).join(", ")} and ${tools.at(-1)}` : tools[0]
-  const sentence = list.charAt(0).toUpperCase() + list.slice(1)
-
-  return (
-    <p className="text-muted-foreground px-1 text-xs leading-relaxed">
-      {sentence} {tools.length > 1 ? "are" : "is"} in the{" "}
-      <a href={ws.classic_url} className="text-foreground underline underline-offset-4">
-        classic workspace
-      </a>
-      .
-    </p>
   )
 }
 

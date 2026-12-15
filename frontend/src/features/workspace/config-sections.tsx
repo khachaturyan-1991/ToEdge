@@ -8,8 +8,11 @@ import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Slider } from "@/components/ui/slider"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import type { ConfigField } from "@/lib/types"
+import type { ConfigField, Workspace } from "@/lib/types"
 import { cn } from "@/lib/utils"
+
+import { PreprocessingPreview } from "./calibration-section"
+import { ScriptFileControl } from "./script-section"
 
 /** Field types rendered by dedicated sections (calibration upload) or the classic UI (analytics, script files). */
 const HANDLED_ELSEWHERE = new Set(["folder", "analytics_panel"])
@@ -18,11 +21,15 @@ type OnChange = (key: string, value: unknown) => void
 
 /** The vendor's declarative settings as panel sections; advanced ones collapse into a single section. */
 export function ConfigSections({
+  ws,
+  slug,
   fields,
   advancedModified,
   disabled,
   onChange,
 }: {
+  ws: Workspace
+  slug: string
   fields: ConfigField[]
   advancedModified: number
   disabled: boolean
@@ -31,12 +38,18 @@ export function ConfigSections({
   const shown = fields.filter((f) => f.visible && !HANDLED_ELSEWHERE.has(f.type))
   const basic = groupBySection(shown.filter((f) => !f.advanced))
   const advanced = groupBySection(shown.filter((f) => f.advanced))
+  const scriptRefreshKey = JSON.stringify(
+    fields
+      .filter((f) => f.key.startsWith("optimize."))
+      .map((f) => [f.key, f.value]),
+  )
 
   return (
     <>
       {basic.map(([section, sectionFields]) => (
         <Section key={section} title={section} meta={<ModifiedCount fields={sectionFields} />}>
-          <FieldGrid fields={sectionFields} disabled={disabled} onChange={onChange} />
+          <FieldGrid slug={slug} fields={sectionFields} disabled={disabled} onChange={onChange} scriptRefreshKey={scriptRefreshKey} />
+          {section === "Calibration" && ws.vendor.uses_local_calibration && <PreprocessingPreview ws={ws} />}
         </Section>
       ))}
 
@@ -56,7 +69,7 @@ export function ConfigSections({
             {advanced.map(([section, sectionFields]) => (
               <div key={section} className="space-y-4">
                 <h3 className="text-muted-foreground text-xs font-medium">{section}</h3>
-                <FieldGrid fields={sectionFields} disabled={disabled} onChange={onChange} />
+                <FieldGrid slug={slug} fields={sectionFields} disabled={disabled} onChange={onChange} scriptRefreshKey={scriptRefreshKey} />
               </div>
             ))}
           </CollapsibleContent>
@@ -66,11 +79,23 @@ export function ConfigSections({
   )
 }
 
-function FieldGrid({ fields, disabled, onChange }: { fields: ConfigField[]; disabled: boolean; onChange: OnChange }) {
+function FieldGrid({
+  slug,
+  fields,
+  disabled,
+  onChange,
+  scriptRefreshKey,
+}: {
+  slug: string
+  fields: ConfigField[]
+  disabled: boolean
+  onChange: OnChange
+  scriptRefreshKey: string
+}) {
   return (
     <FieldGroup className="grid grid-cols-1 gap-x-6 gap-y-5 md:grid-cols-2">
       {fields.map((f) => (
-        <ConfigFieldControl key={f.key} field={f} disabled={disabled} onChange={onChange} />
+        <ConfigFieldControl key={f.key} slug={slug} field={f} disabled={disabled} onChange={onChange} scriptRefreshKey={scriptRefreshKey} />
       ))}
     </FieldGroup>
   )
@@ -102,9 +127,21 @@ function fieldId(key: string) {
   return `field-${key.replaceAll(".", "-")}`
 }
 
-function ConfigFieldControl({ field, disabled, onChange }: { field: ConfigField; disabled: boolean; onChange: OnChange }) {
+function ConfigFieldControl({
+  slug,
+  field,
+  disabled,
+  onChange,
+  scriptRefreshKey,
+}: {
+  slug: string
+  field: ConfigField
+  disabled: boolean
+  onChange: OnChange
+  scriptRefreshKey: string
+}) {
   const id = fieldId(field.key)
-  const wide = field.type === "slider" || field.help.length > 120
+  const wide = field.type === "slider" || field.type === "file" || field.help.length > 120
   return (
     <Field data-invalid={field.warning ? true : undefined} className={cn(wide && "md:col-span-2")}>
       <div className="flex min-h-5 items-center gap-2">
@@ -135,7 +172,7 @@ function ConfigFieldControl({ field, disabled, onChange }: { field: ConfigField;
           </>
         )}
       </div>
-      <FieldControl id={id} field={field} disabled={disabled} onChange={onChange} />
+      <FieldControl id={id} slug={slug} field={field} disabled={disabled} onChange={onChange} scriptRefreshKey={scriptRefreshKey} />
       {field.help && <FieldDescription>{field.help}</FieldDescription>}
       {field.warning && (
         <p role="status" className="text-xs text-amber-700 dark:text-amber-400">
@@ -146,7 +183,21 @@ function ConfigFieldControl({ field, disabled, onChange }: { field: ConfigField;
   )
 }
 
-function FieldControl({ id, field, disabled, onChange }: { id: string; field: ConfigField; disabled: boolean; onChange: OnChange }) {
+function FieldControl({
+  id,
+  slug,
+  field,
+  disabled,
+  onChange,
+  scriptRefreshKey,
+}: {
+  id: string
+  slug: string
+  field: ConfigField
+  disabled: boolean
+  onChange: OnChange
+  scriptRefreshKey: string
+}) {
   switch (field.type) {
     case "select":
       return <SelectControl id={id} field={field} disabled={disabled} onChange={onChange} />
@@ -155,9 +206,7 @@ function FieldControl({ id, field, disabled, onChange }: { id: string; field: Co
     case "number":
       return <TextControl id={id} field={field} disabled={disabled} onChange={onChange} numeric />
     case "file":
-      return (
-        <Input id={id} value={String(field.value ?? "")} readOnly disabled className="font-mono text-xs" title="Upload script files in the classic workspace" />
-      )
+      return <ScriptFileControl slug={slug} field={field} disabled={disabled} refreshKey={scriptRefreshKey} />
     default:
       return <TextControl id={id} field={field} disabled={disabled} onChange={onChange} />
   }
