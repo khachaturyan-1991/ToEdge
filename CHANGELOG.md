@@ -5,6 +5,17 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+- Web interface at `/app/` built with React, shadcn/ui and Tailwind CSS: vendor list, workspace (model and calibration upload with progress, SDK version, settings, readiness checklist, live export log and metrics), SDK management and a sortable, filterable history. Light and dark themes. `/` now opens it; the previous interface moved to `/classic`.
+- JSON API at `/api/v1` and a UI-independent service layer (`app/services/`). Mutating requests require the `X-ToEdge-Client` header and a same-origin `Origin`.
+- `make web` / `make web-dev`; the UI image builds the web interface in a Node stage; CI type-checks, lints and builds it.
+- Overview home: readiness and export statistics, live "In progress" exports and SDK builds with elapsed time and latest log line, each target's last export, and recent exports.
+- Run details panel (from History, the overview, search or a notification): throughput and latency with their provenance, settings, model I/O, calibration source, and artifacts with size and SHA-256.
+- Compare 2–6 runs: throughput and latency bar charts that set hardware measurements apart from compiler estimates and warn when they are mixed or the models differ, plus a table view.
+- Search and command menu (⌘K / Ctrl+K) for pages, targets, recent runs and theme; notifications when an export finishes elsewhere in the app.
+- Workspace: per-setting "changed from default" markers with reset, export elapsed time and duration, current stage while running, and ⌘↵ / Ctrl+Enter to export.
+- API: `GET /api/v1/history/{run_id}`; workspace fields carry `default` and `modified`; export status carries `started_at`, `finished_at` and `model_name`.
+
 ### Fixed
 - Installing an SDK version no longer deletes other installed versions of that SDK or force-removes running containers.
 - SDK image rebuilds wait for layer-noise analyses that use the image.

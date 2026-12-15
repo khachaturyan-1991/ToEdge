@@ -18,8 +18,13 @@ from fastapi.responses import PlainTextResponse
 from nicegui import app, run, ui
 
 from app.core.converter import reconcile_all_active_runs, reconcile_orphaned_runs, shutdown_active_jobs
+from app.api.spa import mount_spa
+from app.api.v1 import router as api_v1_router
 # Import pages (side-effect: registers routes via @ui.page decorators)
 from app.ui import pages  # noqa: F401
+
+app.include_router(api_v1_router)
+mount_spa(app)
 
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 

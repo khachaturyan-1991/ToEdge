@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import io
 import json
 import os
 from pathlib import Path
 from uuid import uuid4
-import zipfile
 
 from fastapi import HTTPException
-from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from nicegui import app, ui, run
-import tempfile
 
 from app.core.analytics import (
     AnalyticsJob,
@@ -44,12 +41,9 @@ from app.core.docker_runner import (
     remove_vendor_images,
 )
 from app.core.history_db import (
-    PROJECT_ROOT,
     delete_conversions,
     format_performance_summary,
-    get_conversion,
     list_conversions,
-    resolve_db_path,
 )
 from app.core.workspace_paths import is_approved_artifact_path
 from app.core.image_builder import (
@@ -81,6 +75,8 @@ from app.core.onnx_profiler import (
     onnx_docker_image,
     run_onnx_profiler,
 )
+from app.api.downloads import build_history_download_response  # noqa: F401  (re-exported)
+from app.services import workspace as workspace_service
 from app.ui.components import (
     format_metric_provenance_details,
     inject_theme,
@@ -116,7 +112,7 @@ def _autoscroll_log_textarea(widget: ui.textarea, text: str) -> None:
         pass
 
 
-@ui.page("/")
+@ui.page("/classic")
 def landing_page():
     """Vendor selection — the first thing users see."""
     inject_theme()
@@ -899,7 +895,7 @@ def vendor_config_page(slug: str):
     inject_theme()
     info = VENDORS.get(slug)
     if not info or not info["enabled"]:
-        ui.navigate.to("/")
+        ui.navigate.to("/classic")
         return
 
     adapter = info["adapter"]
@@ -987,25 +983,7 @@ def vendor_config_page(slug: str):
         model_revision = 0
 
         def missing_required_labels() -> list[str]:
-            missing: list[str] = []
-            for f in adapter.config_fields:
-                if f.get("optional") and not f.get("required", False):
-                    continue
-                has_explicit = (
-                    adapter._has_explicit_key(config, f["key"])
-                    if hasattr(adapter, "_has_explicit_key") and callable(adapter._has_explicit_key)
-                    else True
-                )
-                value = get_nested(config, f["key"])
-                if value is None and not has_explicit:
-                    value = (
-                        adapter.default_for_field(f, docker_version=active_docker_ver)
-                        if hasattr(adapter, "default_for_field") and callable(adapter.default_for_field)
-                        else f.get("default")
-                    )
-                if value is None or (isinstance(value, str) and not value.strip()):
-                    missing.append(f["label"])
-            return missing
+            return workspace_service.missing_required_labels(adapter, config, active_docker_ver)
 
         def fields_complete() -> bool:
             return len(missing_required_labels()) == 0
@@ -1041,52 +1019,12 @@ def vendor_config_page(slug: str):
             return model_file.is_file()
 
         def _has_required_model_script() -> bool:
-            has_script_field = any(f.get("key") == "optimize.model_script" for f in adapter.config_fields)
-            if not has_script_field:
-                return True
-            raw_script = str(get_nested(config, "optimize.model_script") or "").strip()
-            if not raw_script:
-                return True
-            try:
-                script_path = local_model_path(adapter.cmon_dir, raw_script)
-            except ValueError:
-                return False
-            if script_path.is_file() and script_path.stat().st_size > 0:
-                return True
-            if raw_script == "model_script.alls":
-                default_alls = PROJECT_ROOT / "vendor_containers" / "hailo" / "cmon" / "model_script.alls"
-                return default_alls.is_file() and default_alls.stat().st_size > 0
-            return False
+            return workspace_service.has_required_model_script(adapter, config)
 
         def get_preflight_error() -> str | None:
-            current_path = str(config.get("model", {}).get("path", "") or "").strip()
-            if not current_path:
-                return "Upload an ONNX model to enable export."
-            try:
-                model_file = local_model_path(adapter.cmon_dir, current_path)
-            except ValueError as exc:
-                return str(exc)
-            if not model_file.is_file():
-                return f"Configured ONNX model not found: {current_path}"
-            if model_error:
-                return model_error
-            missing = missing_required_labels()
-            if missing:
-                return f"Required fields needed: {', '.join(missing)}"
-            cfg_err = (
-                adapter.config_error(config)
-                if hasattr(adapter, "config_error") and callable(adapter.config_error)
-                else None
+            return workspace_service.export_block_reason(
+                adapter, config, active_docker_ver, model_error, image_check=check_vendor_image
             )
-            if cfg_err:
-                return cfg_err
-            if not _has_required_model_script():
-                return "Upload a Hailo model script (.alls) to enable export."
-            selected_ver = str(config.get("docker_version") or "").strip() or active_docker_ver
-            img_err = check_vendor_image(adapter.image_for_version(selected_ver))
-            if img_err:
-                return img_err
-            return None
 
         def _is_export_active() -> bool:
             if export_job is not None and export_job.status == "running":
@@ -1963,64 +1901,6 @@ def vendor_config_page(slug: str):
 
         update_export_state()
         ui.timer(0.5, refresh_export)
-
-
-def build_history_download_response(run_id: str, db_path: Path | str | None = None):
-    """Build a FileResponse (single primary artifact) or zip Response (multi-file artifact like Qualcomm .cpp+.bin)."""
-    rec = get_conversion(run_id, db_path=db_path)
-    if rec is None:
-        raise HTTPException(status_code=404, detail="Conversion record not found.")
-
-    active_db = resolve_db_path(db_path)
-    extra_roots = (active_db.parent,) if db_path is not None else ()
-    raw_paths = [Path(p) for p in rec.get("artifact_paths", [])]
-    for candidate in raw_paths:
-        if not is_approved_artifact_path(candidate, extra_roots=extra_roots):
-            raise HTTPException(
-                status_code=403,
-                detail="Artifact path is outside approved workspace directory.",
-            )
-
-    existing_files = [p.resolve() for p in raw_paths if p.is_file() and not p.is_symlink()]
-    if not existing_files:
-        raise HTTPException(status_code=404, detail="Compiled artifact file(s) no longer exist on disk.")
-
-    vendor_slug = rec.get("vendor_slug", "")
-    if vendor_slug in ("hailo", "nxp", "deepx") or len(existing_files) == 1:
-        primary = existing_files[0]
-        return FileResponse(
-            path=str(primary),
-            filename=primary.name,
-            media_type="application/octet-stream",
-        )
-
-    spooled = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b")
-    with zipfile.ZipFile(spooled, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for fpath in existing_files:
-            zf.write(fpath, arcname=fpath.name)
-    total_size = spooled.tell()
-    spooled.seek(0)
-    stem = existing_files[0].stem or "model"
-    zip_filename = f"{stem}_{vendor_slug}_artifacts.zip"
-
-    def _stream_zip():
-        try:
-            while True:
-                chunk = spooled.read(64 * 1024)
-                if not chunk:
-                    break
-                yield chunk
-        finally:
-            spooled.close()
-
-    return StreamingResponse(
-        _stream_zip(),
-        media_type="application/zip",
-        headers={
-            "Content-Disposition": f'attachment; filename="{zip_filename}"',
-            "Content-Length": str(total_size),
-        },
-    )
 
 
 @app.get("/api/vendor/{slug}/analytics-report")

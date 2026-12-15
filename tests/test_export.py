@@ -1027,8 +1027,10 @@ class ExportTests(unittest.TestCase):
         pages_src = (Path(__file__).resolve().parent.parent / 'app' / 'ui' / 'pages.py').read_text(encoding='utf-8')
         self.assertIn('async def apply_inspection(', pages_src)
         self.assertIn('await run.io_bound(_prepare_calibration_locked)', pages_src)
-        self.assertIn('SpooledTemporaryFile', pages_src)
-        self.assertIn('StreamingResponse', pages_src)
+        # The history download helper moved unchanged from pages.py to app/api/downloads.py.
+        downloads_src = (Path(__file__).resolve().parent.parent / 'app' / 'api' / 'downloads.py').read_text(encoding='utf-8')
+        self.assertIn('SpooledTemporaryFile', downloads_src)
+        self.assertIn('StreamingResponse', downloads_src)
 
         # 3. Verify ConversionJob cleanup only normalizes scoped run/job/artifact paths, not models/ or calibration/
         conv_src = (Path(__file__).resolve().parent.parent / 'app' / 'core' / 'converter.py').read_text(encoding='utf-8')

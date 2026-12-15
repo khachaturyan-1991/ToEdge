@@ -1,4 +1,4 @@
-.PHONY: setup up down build-ui build-qualcomm build-qairt build-qaihub build-hailo build-nxp build-deepx build-onnx test audit-deps reference-example
+.PHONY: setup up down build-ui web web-dev build-qualcomm build-qairt build-qaihub build-hailo build-nxp build-deepx build-onnx test audit-deps reference-example
 
 setup:
 	./setup.sh
@@ -11,6 +11,15 @@ down:
 
 build-ui: setup
 	docker compose up -d --build ui
+
+# Build the web interface into frontend/dist (served at /app/ by `python -m app.main`).
+web:
+	npm --prefix frontend ci --no-audit --no-fund
+	npm --prefix frontend run build
+
+# Hot-reloading web interface on :5173, proxying /api to the app on :8080.
+web-dev:
+	npm --prefix frontend run dev
 
 build-qualcomm: setup
 	./scripts/setup.sh qualcomm
