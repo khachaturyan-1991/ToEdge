@@ -152,6 +152,67 @@ class ApiV1Tests(unittest.TestCase):
         rows = self.client.get("/api/v1/history", params={"vendor": "nxp"}).json()
         self.assertEqual([r["id"] for r in rows], ["c" * 32])
 
+    def test_history_run_detail_has_provenance_and_artifacts(self):
+        from app.core.history_db import record_conversion
+
+        record_conversion(
+            run_id="d" * 32,
+            vendor_slug="nxp",
+            vendor_name="NXP",
+            original_model_name="net.onnx",
+            io_details="image",
+            settings_summary="W8/A8",
+            status="completed",
+            artifact_name="net.tflite",
+            artifact_paths=[str(self.root / "output" / "net.tflite")],
+            fps=120.0,
+            latency_ms=8.3,
+            metric_source="measured",
+        )
+        detail = self.client.get(f"/api/v1/history/{'d' * 32}").json()
+        self.assertEqual(detail["provenance"]["label"], "Hardware-measured")
+        self.assertEqual(detail["artifacts"][0]["filename"], "net.tflite")
+        # Outside an approved vendor workspace, so it is listed but not offered for download.
+        self.assertFalse(detail["artifacts"][0]["available"])
+        self.assertEqual(self.client.get(f"/api/v1/history/{'e' * 32}").status_code, 404)
+
+    def test_fields_report_default_and_modified(self):
+        def pad_field():
+            fields = self.client.get("/api/v1/vendors/nxp/workspace").json()["fields"]
+            return next(f for f in fields if f["key"] == "calibration.preprocessing.pad_value")
+
+        before = pad_field()
+        self.assertFalse(before["modified"])
+        self.client.patch(
+            "/api/v1/vendors/nxp/config",
+            json={"key": "calibration.preprocessing.pad_value", "value": before["default"] + 1},
+            headers=HEADERS,
+        )
+        self.assertTrue(pad_field()["modified"])
+        self.client.patch(
+            "/api/v1/vendors/nxp/config",
+            json={"key": "calibration.preprocessing.pad_value", "value": before["default"]},
+            headers=HEADERS,
+        )
+        self.assertFalse(pad_field()["modified"])
+
+    def test_export_snapshot_reports_start_and_finish_times(self):
+        from types import SimpleNamespace
+
+        from app.services import exports
+
+        job = SimpleNamespace(
+            status="completed", run_id="f" * 32, logs=["done\n"], error=None, fps=None, latency_ms=None,
+            metric_source=None, metric_meta={}, calibration_source="synthetic",
+            config={"model": {"path": "models/abc/net.onnx"}},
+        )
+        with patch.dict(exports._LATEST_JOBS, {"nxp": job}), patch.dict(exports._JOB_TIMES, {"nxp": (100.0, 160.0)}):
+            snap = self.client.get("/api/v1/vendors/nxp/export").json()
+        self.assertEqual((snap["started_at"], snap["finished_at"]), (100.0, 160.0))
+        self.assertEqual(snap["model_name"], "net.onnx")
+        idle = self.client.get("/api/v1/vendors/nxp/export").json()
+        self.assertIsNone(idle["started_at"])
+
 
 class WorkspaceServiceTests(unittest.TestCase):
     def test_visibility_and_warning_rules(self):

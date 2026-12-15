@@ -1,4 +1,4 @@
-import { ChevronDown } from "lucide-react"
+import { ChevronDown, RotateCcw } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 
 import { Section } from "@/components/section"
@@ -7,6 +7,7 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Slider } from "@/components/ui/slider"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { ConfigField } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -34,7 +35,7 @@ export function ConfigSections({
   return (
     <>
       {basic.map(([section, sectionFields]) => (
-        <Section key={section} title={section}>
+        <Section key={section} title={section} meta={<ModifiedCount fields={sectionFields} />}>
           <FieldGrid fields={sectionFields} disabled={disabled} onChange={onChange} />
         </Section>
       ))}
@@ -75,6 +76,22 @@ function FieldGrid({ fields, disabled, onChange }: { fields: ConfigField[]; disa
   )
 }
 
+function ModifiedCount({ fields }: { fields: ConfigField[] }) {
+  const n = fields.filter((f) => f.modified).length
+  return n ? <span className="text-muted-foreground text-xs">{n} changed from default</span> : null
+}
+
+/** The default as the user would recognise it: the option label for selects, the level label for sliders. */
+function describeDefault(field: ConfigField): string {
+  if (field.type === "select") {
+    const opt = field.options.find((o) => o.value === field.default)
+    if (opt) return opt.label
+  }
+  if (field.type === "slider") return field.level_labels[String(field.default)] ?? String(field.default)
+  const text = toText(field.default)
+  return text === "" ? "empty" : text
+}
+
 function groupBySection(fields: ConfigField[]): [string, ConfigField[]][] {
   const groups = new Map<string, ConfigField[]>()
   for (const f of fields) groups.set(f.section, [...(groups.get(f.section) ?? []), f])
@@ -90,10 +107,34 @@ function ConfigFieldControl({ field, disabled, onChange }: { field: ConfigField;
   const wide = field.type === "slider" || field.help.length > 120
   return (
     <Field data-invalid={field.warning ? true : undefined} className={cn(wide && "md:col-span-2")}>
-      <FieldLabel htmlFor={id}>
-        {field.label}
-        {!field.required && <span className="text-muted-foreground font-normal">(optional)</span>}
-      </FieldLabel>
+      <div className="flex min-h-5 items-center gap-2">
+        <FieldLabel htmlFor={id}>
+          {field.label}
+          {!field.required && <span className="text-muted-foreground font-normal">(optional)</span>}
+        </FieldLabel>
+        {field.modified && (
+          <>
+            <span className="bg-foreground size-1.5 shrink-0 rounded-full" aria-hidden />
+            <span className="sr-only">Changed from default</span>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => onChange(field.key, field.default)}
+                  className="text-muted-foreground hover:text-foreground ml-auto inline-flex items-center gap-1 text-xs disabled:opacity-50"
+                  aria-label={`Reset ${field.label} to its default, ${describeDefault(field)}`}
+                >
+                  <RotateCcw className="size-3" aria-hidden /> Reset
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>
+                Default: <span className="font-mono">{describeDefault(field)}</span>
+              </TooltipContent>
+            </Tooltip>
+          </>
+        )}
+      </div>
       <FieldControl id={id} field={field} disabled={disabled} onChange={onChange} />
       {field.help && <FieldDescription>{field.help}</FieldDescription>}
       {field.warning && (

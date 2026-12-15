@@ -51,7 +51,7 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
             to="/"
             className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-xs transition-colors"
           >
-            <ArrowLeft className="size-3" aria-hidden /> Vendors
+            <ArrowLeft className="size-3" aria-hidden /> Overview
           </Link>
         }
         title={ws.vendor.title}
@@ -77,7 +77,7 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
       {locked && (
         <Alert>
           <AlertTitle>Settings are locked</AlertTitle>
-          <AlertDescription>A {ws.vendor.name} job is running. Settings unlock when it finishes.</AlertDescription>
+          <AlertDescription>An export or analysis is running for {ws.vendor.name}. Settings unlock when it finishes.</AlertDescription>
         </Alert>
       )}
 

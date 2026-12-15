@@ -1,7 +1,9 @@
 """Start, observe and cancel vendor exports independently of any UI."""
 from __future__ import annotations
 
+from pathlib import PurePosixPath
 from threading import Lock, Thread
+import time
 
 from app.core.analytics import is_vendor_analytics_running
 from app.core.converter import (
@@ -16,6 +18,8 @@ from app.vendors.base import VendorAdapter
 
 _GUARD = Lock()
 _LATEST_JOBS: dict[str, ConversionJob] = {}
+# Wall-clock start/finish (unix seconds) of the jobs in `_LATEST_JOBS`, for elapsed/duration display.
+_JOB_TIMES: dict[str, tuple[float, float | None]] = {}
 
 
 class ExportBusyError(RuntimeError):
@@ -60,6 +64,7 @@ def start_export(ws: Workspace) -> ConversionJob:
             raise ExportNotReadyError(reason)
         job = ConversionJob(adapter.slug, ws.config)
         _LATEST_JOBS[adapter.slug] = job
+        _JOB_TIMES[adapter.slug] = (time.time(), None)
     Thread(target=_run_job, args=(job, adapter), name=f"export-{adapter.slug}", daemon=True).start()
     return job
 
@@ -70,6 +75,11 @@ def _run_job(job: ConversionJob, adapter: VendorAdapter) -> None:
     except Exception as exc:  # start() records its own failures; this guards unexpected crashes
         job.status = "failed"
         job.error = job.error or f"Export failed: {exc}"
+    finally:
+        with _GUARD:
+            started, _ = _JOB_TIMES.get(adapter.slug, (time.time(), None))
+            if _LATEST_JOBS.get(adapter.slug) is job:
+                _JOB_TIMES[adapter.slug] = (started, time.time())
 
 
 def cancel_export(adapter: VendorAdapter) -> str:
@@ -86,19 +96,32 @@ def cancel_export(adapter: VendorAdapter) -> str:
     return "Export cancelled."
 
 
+def _model_name(config: object) -> str | None:
+    """File name of the configured model, for display ("yolov8n.onnx")."""
+    model = config.get("model") if isinstance(config, dict) else None
+    path = str((model or {}).get("path") or "").strip() if isinstance(model, dict) else ""
+    return PurePosixPath(path).name or None
+
+
 def export_snapshot(adapter: VendorAdapter) -> dict:
     """Current or most recent export of this vendor, shaped for the API."""
     with _GUARD:
         job = _LATEST_JOBS.get(adapter.slug)
-    orphaned = job is None and read_active_run_state(adapter.cmon_dir) is not None
+        started_at, finished_at = _JOB_TIMES.get(adapter.slug, (None, None))
     if job is None:
+        state = read_active_run_state(adapter.cmon_dir)
+        orphaned = state is not None
+        orphan_started = state.get("started_at") if orphaned else None
         return {
             "status": "running" if orphaned else "idle",
-            "run_id": None,
+            "run_id": state.get("run_id") if orphaned else None,
             "logs": "",
             "error": None,
             "orphaned": orphaned,
             "metrics": None,
+            "started_at": orphan_started if isinstance(orphan_started, (int, float)) else None,
+            "finished_at": None,
+            "model_name": None,
         }
     provenance = format_metric_provenance_details(job.metric_source, job.metric_meta)
     has_metrics = job.fps is not None or job.latency_ms is not None or job.metric_source == "unavailable"
@@ -108,6 +131,9 @@ def export_snapshot(adapter: VendorAdapter) -> dict:
         "logs": "".join(list(job.logs)),
         "error": job.error,
         "orphaned": False,
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "model_name": _model_name(getattr(job, "config", None)),
         "calibration_source": getattr(job, "calibration_source", None),
         "metrics": (
             {

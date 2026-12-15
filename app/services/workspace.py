@@ -272,9 +272,12 @@ def apply_field_change(ws: Workspace, key: str, value: object) -> dict[str, obje
 def serialize_fields(ws: Workspace) -> list[dict]:
     """Describe the vendor's config fields, with resolved values, options, visibility and warnings."""
     adapter, config = ws.adapter, ws.config
+    template = adapter.load_template_defaults()
     out: list[dict] = []
     for fdef in adapter.config_fields:
         ftype = fdef["type"]
+        value = _jsonable(field_value(adapter, config, fdef, ws.docker_version))
+        default = _jsonable(adapter.default_for_field(fdef, template_cfg=template, docker_version=ws.docker_version))
         options_fn = fdef.get("options_for_version")
         options = list(options_fn(ws.docker_version)) if callable(options_fn) else list(fdef.get("options") or [])
         option_labels = fdef.get("option_labels") or {}
@@ -297,12 +300,27 @@ def serialize_fields(ws: Workspace) -> list[dict]:
                 "step": fdef.get("step"),
                 "level_labels": {str(k): str(v) for k, v in level_labels.items()},
                 "accept": fdef.get("accept"),
-                "value": _jsonable(field_value(adapter, config, fdef, ws.docker_version)),
+                "value": value,
+                "default": default,
+                "modified": ftype not in _NON_RESETTABLE_TYPES and not _same_value(value, default),
                 "visible": is_field_visible(config, fdef),
                 "warning": field_warning(config, fdef),
             }
         )
     return out
+
+
+# Uploads and panels have no meaningful "default" to reset to.
+_NON_RESETTABLE_TYPES = frozenset({"file", "folder", "analytics_panel"})
+
+
+def _same_value(a: object, b: object) -> bool:
+    """Equality for config values: empty equals unset, and 8 equals 8.0."""
+    if a in (None, "") and b in (None, ""):
+        return True
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool) and not isinstance(b, bool):
+        return float(a) == float(b)
+    return a == b
 
 
 def _jsonable(value: object) -> object:

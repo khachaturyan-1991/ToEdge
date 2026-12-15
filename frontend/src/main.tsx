@@ -26,7 +26,7 @@ createRoot(document.getElementById("root")!).render(
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <App />
-          <Toaster richColors closeButton />
+          <Toaster closeButton />
         </TooltipProvider>
       </QueryClientProvider>
     </ThemeProvider>

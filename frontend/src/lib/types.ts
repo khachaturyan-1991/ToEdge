@@ -31,6 +31,9 @@ export type ConfigField = {
   level_labels: Record<string, string>
   accept: string | null
   value: unknown
+  /** Template default for this field; `modified` is true when `value` differs from it. */
+  default: unknown
+  modified: boolean
   visible: boolean
   warning: string | null
 }
@@ -61,6 +64,10 @@ export type ExportSnapshot = {
   orphaned: boolean
   calibration_source?: string | null
   metrics: ExportMetrics | null
+  /** Unix seconds; null when unknown. */
+  started_at: number | null
+  finished_at: number | null
+  model_name: string | null
 }
 
 export type Workspace = {
@@ -102,6 +109,13 @@ export type HistoryRow = {
   metric_source: string | null
   metric_meta: Record<string, unknown> | null
   calibration_source: string | null
+}
+
+export type RunArtifact = { filename: string; size: number | null; sha256: string | null; available: boolean }
+
+export type RunDetail = HistoryRow & {
+  provenance: { label: string; fallback_warning: string | null; scope_note: string | null }
+  artifacts: RunArtifact[]
 }
 
 export type BuildSnapshot = { tag: string; status: string; error: string | null; logs: string }

@@ -169,7 +169,7 @@ function SdkCard({ sdk, highlighted }: { sdk: SdkStatus; highlighted: boolean })
         )}
       </CardContent>
 
-      <CardFooter className="flex flex-wrap items-center justify-between gap-2">
+      <CardFooter className="mt-auto flex flex-wrap items-center justify-between gap-2">
         {building ? (
           <Button variant="outline" size="sm" onClick={() => cancel.mutate(undefined)} disabled={cancel.isPending}>
             <Square /> Cancel build

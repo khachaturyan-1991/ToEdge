@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { type QueryClient, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 
 import { api, errorMessage } from "@/lib/api"
@@ -9,23 +9,28 @@ export const queryKeys = {
   workspace: (slug: string) => ["workspace", slug] as const,
   exportStatus: (slug: string) => ["export", slug] as const,
   history: (vendor: string, q: string) => ["history", vendor, q] as const,
+  run: (runId: string) => ["history", "run", runId] as const,
   sdks: ["sdks"] as const,
 }
 
 const LIVE_POLL_MS = 1000
 
+/** Vendors with readiness; polled while any job runs so the app notices when it finishes. */
 export function useVendors() {
-  return useQuery({ queryKey: queryKeys.vendors, queryFn: api.vendors })
+  return useQuery({
+    queryKey: queryKeys.vendors,
+    queryFn: api.vendors,
+    refetchInterval: (query) => (query.state.data?.some((v) => v.busy) ? 3000 : false),
+  })
 }
 
 export function useWorkspace(slug: string) {
   return useQuery({ queryKey: queryKeys.workspace(slug), queryFn: () => api.workspace(slug) })
 }
 
-/** Export status, polled every second while a run is active. */
-export function useExportStatus(slug: string, initial?: ExportSnapshot) {
-  const queryClient = useQueryClient()
-  return useQuery({
+/** Export status query, polled every second while a run is active; shared by every view that shows it. */
+export function exportStatusQuery(slug: string, queryClient: QueryClient, initial?: ExportSnapshot) {
+  return {
     queryKey: queryKeys.exportStatus(slug),
     queryFn: async () => {
       const previous = queryClient.getQueryData<ExportSnapshot>(queryKeys.exportStatus(slug))
@@ -39,8 +44,20 @@ export function useExportStatus(slug: string, initial?: ExportSnapshot) {
       return next
     },
     initialData: initial,
-    refetchInterval: (query) => (query.state.data?.status === "running" ? LIVE_POLL_MS : false),
-  })
+    refetchInterval: (query: { state: { data?: ExportSnapshot } }) =>
+      query.state.data?.status === "running" ? LIVE_POLL_MS : false,
+  }
+}
+
+export function useExportStatus(slug: string, initial?: ExportSnapshot) {
+  const queryClient = useQueryClient()
+  return useQuery(exportStatusQuery(slug, queryClient, initial))
+}
+
+/** Live export status of several workspaces at once (the overview's "In progress"). */
+export function useExportStatuses(slugs: string[]) {
+  const queryClient = useQueryClient()
+  return useQueries({ queries: slugs.map((slug) => exportStatusQuery(slug, queryClient)) })
 }
 
 /** Apply the server's workspace response to the cache so the UI reflects dependent changes at once. */
@@ -68,6 +85,7 @@ export function useStartExport(slug: string) {
     onSuccess: (snapshot) => {
       queryClient.setQueryData(queryKeys.exportStatus(slug), snapshot)
       void queryClient.invalidateQueries({ queryKey: queryKeys.workspace(slug) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.vendors })
     },
     onError: (err) => toast.error("Export did not start", { description: errorMessage(err) }),
   })
@@ -99,4 +117,12 @@ export function useSdks() {
 
 export function useHistory(vendor: string, q: string) {
   return useQuery({ queryKey: queryKeys.history(vendor, q), queryFn: () => api.history(vendor, q) })
+}
+
+export function useRunDetail(runId: string | null) {
+  return useQuery({
+    queryKey: queryKeys.run(runId ?? ""),
+    queryFn: () => api.historyRun(runId ?? ""),
+    enabled: Boolean(runId),
+  })
 }

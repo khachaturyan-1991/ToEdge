@@ -3,7 +3,7 @@ import { createBrowserRouter, Link, RouterProvider } from "react-router"
 import { AppLayout } from "@/components/app-layout"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
-import { VendorsPage } from "@/features/vendors/vendors-page"
+import { OverviewPage } from "@/features/overview/overview-page"
 
 function NotFound() {
   return (
@@ -14,7 +14,7 @@ function NotFound() {
       </EmptyHeader>
       <EmptyContent>
         <Button asChild>
-          <Link to="/">Back to vendors</Link>
+          <Link to="/">Back to overview</Link>
         </Button>
       </EmptyContent>
     </Empty>
@@ -26,7 +26,7 @@ const router = createBrowserRouter(
     {
       element: <AppLayout />,
       children: [
-        { index: true, element: <VendorsPage />, handle: { crumb: "Vendors" } },
+        { index: true, element: <OverviewPage />, handle: { crumb: "Overview" } },
         // Secondary pages load on demand to keep the first paint small.
         {
           path: "vendors/:slug",
@@ -37,6 +37,11 @@ const router = createBrowserRouter(
           path: "sdks",
           lazy: () => import("@/features/sdks/sdks-page").then((m) => ({ Component: m.SdksPage })),
           handle: { crumb: "SDKs" },
+        },
+        {
+          path: "compare",
+          lazy: () => import("@/features/compare/compare-page").then((m) => ({ Component: m.ComparePage })),
+          handle: { crumb: "Compare" },
         },
         {
           path: "history",

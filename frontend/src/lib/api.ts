@@ -1,4 +1,4 @@
-import type { ExportSnapshot, HistoryRow, SdkOverview, SdkStatus, VendorSummary, Workspace } from "@/lib/types"
+import type { ExportSnapshot, HistoryRow, RunDetail, SdkOverview, SdkStatus, VendorSummary, Workspace } from "@/lib/types"
 
 const BASE = "/api/v1"
 
@@ -95,6 +95,7 @@ export const api = {
     if (q.trim()) params.set("q", q.trim())
     return request<HistoryRow[]>(`/history?${params}`)
   },
+  historyRun: (runId: string) => request<RunDetail>(`/history/${enc(runId)}`),
   deleteHistory: (ids: string[], deleteFiles: boolean) =>
     request<{ deleted: number }>("/history/delete", {
       method: "POST",

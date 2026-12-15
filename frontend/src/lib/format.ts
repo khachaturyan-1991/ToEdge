@@ -27,7 +27,8 @@ export function formatBytes(bytes: number): string {
     value /= 1024
     unit += 1
   }
-  return `${value.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`
+  const digits = unit === 0 ? 0 : 1
+  return `${value.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits })} ${units[unit]}`
 }
 
 export function metricSourceLabel(source: string | null | undefined): string | null {
@@ -36,4 +37,43 @@ export function metricSourceLabel(source: string | null | undefined): string | n
   if (s === "compiler_estimate" || s === "estimated") return "Compiler estimate"
   if (s === "unavailable") return "Unavailable"
   return null
+}
+
+// Relative phrases follow the interface language (English); absolute dates keep the user's locale.
+const RELATIVE = new Intl.RelativeTimeFormat("en", { numeric: "auto" })
+const RELATIVE_STEPS: [Intl.RelativeTimeFormatUnit, number][] = [
+  ["second", 60],
+  ["minute", 60],
+  ["hour", 24],
+  ["day", 7],
+  ["week", 4.35],
+  ["month", 12],
+  ["year", Infinity],
+]
+
+/** "3 minutes ago", "yesterday" — falls back to the raw string when unparseable. */
+export function formatRelative(iso: string, now = Date.now()): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  let value = (date.getTime() - now) / 1000
+  for (const [unit, size] of RELATIVE_STEPS) {
+    if (Math.abs(value) < size) return RELATIVE.format(Math.round(value), unit)
+    value /= size
+  }
+  return formatDateTime(iso)
+}
+
+/** Elapsed seconds as m:ss or h:mm:ss. */
+export function formatDuration(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = String(total % 60).padStart(2, "0")
+  return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`
+}
+
+/** True when the value is a hardware measurement rather than a compiler estimate. */
+export function isMeasured(source: string | null | undefined): boolean {
+  const s = (source ?? "").toLowerCase()
+  return s === "hardware_measured" || s === "measured"
 }

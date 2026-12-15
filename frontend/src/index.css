@@ -74,6 +74,9 @@
     --chart-3: oklch(0.439 0 0);
     --chart-4: oklch(0.371 0 0);
     --chart-5: oklch(0.269 0 0);
+    /* Metric provenance in charts: two steps of one ramp, validated as an ordinal pair on this surface. */
+    --chart-measured: #404040;
+    --chart-estimated: #a3a3a3;
     --radius: 0.5rem;
     --sidebar: oklch(0.985 0 0);
     --sidebar-foreground: oklch(0.145 0 0);
@@ -109,6 +112,8 @@
     --chart-3: oklch(0.439 0 0);
     --chart-4: oklch(0.371 0 0);
     --chart-5: oklch(0.269 0 0);
+    --chart-measured: #e5e5e5;
+    --chart-estimated: #737373;
     --sidebar: oklch(0.205 0 0);
     --sidebar-foreground: oklch(0.985 0 0);
     --sidebar-primary: oklch(0.922 0 0);
@@ -132,4 +137,16 @@
   html {
     @apply font-sans;
     }
+}
+/* Thin indeterminate bar for work without a known end (running exports). */
+@theme {
+  --animate-indeterminate: indeterminate 1.4s ease-in-out infinite;
+  @keyframes indeterminate {
+    0% { left: -33%; }
+    100% { left: 100%; }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-indeterminate { animation: none; left: 0; width: 100%; opacity: 0.4; }
 }

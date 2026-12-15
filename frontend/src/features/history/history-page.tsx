@@ -8,9 +8,9 @@ import {
   getSortedRowModel,
   useReactTable,
 } from "@tanstack/react-table"
-import { ArrowUpDown, Download, Search } from "lucide-react"
+import { ArrowUpDown, Download, Search, X } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
-import { useSearchParams } from "react-router"
+import { useNavigate, useSearchParams } from "react-router"
 import { toast } from "sonner"
 
 import { PageHeader } from "@/components/page-header"
@@ -39,6 +39,8 @@ import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useHistory, useVendors } from "@/hooks/queries"
+import { useRunParam } from "@/hooks/use-run-param"
+import { MAX_COMPARE } from "@/features/compare/constants"
 import { api, errorMessage } from "@/lib/api"
 import { formatDateTime, formatFps, formatLatency, metricSourceLabel } from "@/lib/format"
 import type { HistoryRow } from "@/lib/types"
@@ -101,8 +103,8 @@ const columns: ColumnDef<HistoryRow>[] = [
     accessorKey: "settings_summary",
     header: "Settings",
     cell: ({ row }) => (
-      <div className="space-y-1">
-        <div className="font-mono text-xs">{row.original.settings_summary}</div>
+      <div className="max-w-72 min-w-48 space-y-1 whitespace-normal">
+        <div className="font-mono text-xs break-words">{row.original.settings_summary}</div>
         {row.original.calibration_source === "synthetic" && (
           <StatusIndicator tone="warning" className="font-normal">
             Synthetic calibration
@@ -172,14 +174,11 @@ export function HistoryPage() {
     getSortedRowModel: getSortedRowModel(),
   })
   const selectedIds = Object.keys(rowSelection).filter((id) => rowSelection[id])
+  const { openRun } = useRunParam()
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title="History"
-        description="Every export with its settings, performance and artifacts."
-        actions={selectedIds.length > 0 && <DeleteSelected ids={selectedIds} onDone={() => setRowSelection({})} />}
-      />
+      <PageHeader title="History" description="Every export with its settings, performance and artifacts. Select a row for details." />
 
       <div className="flex flex-col gap-3 sm:flex-row">
         <InputGroup className="sm:max-w-sm">
@@ -245,7 +244,15 @@ export function HistoryPage() {
             </TableHeader>
             <TableBody>
               {table.getRowModel().rows.map((row) => (
-                <TableRow key={row.id} data-state={row.getIsSelected() ? "selected" : undefined}>
+                <TableRow
+                  key={row.id}
+                  data-state={row.getIsSelected() ? "selected" : undefined}
+                  className="cursor-pointer"
+                  onClick={(e) => {
+                    // Checkboxes and the download link act on their own; anywhere else opens the details.
+                    if (!(e.target as HTMLElement).closest("button, a, [role=checkbox]")) openRun(row.original.id)
+                  }}
+                >
                   {row.getVisibleCells().map((cell) => (
                     <TableCell key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</TableCell>
                   ))}
@@ -255,6 +262,36 @@ export function HistoryPage() {
           </Table>
         )}
       </Panel>
+
+      {selectedIds.length > 0 && <SelectionBar ids={selectedIds} onClear={() => setRowSelection({})} />}
+    </div>
+  )
+}
+
+/** Floating actions for the selected rows; stays in view while scrolling the table. */
+function SelectionBar({ ids, onClear }: { ids: string[]; onClear: () => void }) {
+  const navigate = useNavigate()
+  const canCompare = ids.length >= 2 && ids.length <= MAX_COMPARE
+  return (
+    <div className="sticky bottom-4 z-20 flex justify-center">
+      <div className="bg-popover text-popover-foreground flex items-center gap-1 rounded-lg border p-1 pl-3 shadow-lg">
+        <span className="text-sm tabular-nums">{ids.length} selected</span>
+        <Button variant="ghost" size="icon-sm" aria-label="Clear selection" onClick={onClear}>
+          <X />
+        </Button>
+        <span className="bg-border mx-1 h-5 w-px" aria-hidden />
+        <DeleteSelected ids={ids} onDone={onClear} />
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span tabIndex={canCompare ? -1 : 0}>
+              <Button size="sm" disabled={!canCompare} onClick={() => navigate(`/compare?ids=${ids.join(",")}`)}>
+                Compare
+              </Button>
+            </span>
+          </TooltipTrigger>
+          {!canCompare && <TooltipContent>Select 2 to {MAX_COMPARE} runs to compare</TooltipContent>}
+        </Tooltip>
+      </div>
     </div>
   )
 }
@@ -274,8 +311,8 @@ function DeleteSelected({ ids, onDone }: { ids: string[]; onDone: () => void }) 
   return (
     <AlertDialog>
       <AlertDialogTrigger asChild>
-        <Button variant="outline" size="sm">
-          Delete {ids.length} selected
+        <Button variant="ghost" size="sm">
+          Delete
         </Button>
       </AlertDialogTrigger>
       <AlertDialogContent>

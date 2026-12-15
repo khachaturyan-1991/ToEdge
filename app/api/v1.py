@@ -23,6 +23,7 @@ from app.core.config import ConfigConflictError
 from app.core.docker_runner import list_installed_vendor_versions
 from app.core.history_db import delete_conversions, list_conversions
 from app.services import exports, sdks, uploads
+from app.services import history as history_service
 from app.services import workspace as ws_service
 from app.vendors import get_vendor_adapter, get_vendor_adapters
 from app.vendors.base import VendorAdapter
@@ -270,6 +271,14 @@ def cancel_export(slug: str) -> dict:
 @router.get("/history")
 def get_history(vendor: str | None = None, q: str | None = None) -> list[dict]:
     return list_conversions(vendor_slug=vendor, search=q)
+
+
+@router.get("/history/{run_id}")
+def get_history_run(run_id: str) -> dict:
+    detail = history_service.run_detail(run_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Conversion record not found.")
+    return detail
 
 
 @router.get("/history/{run_id}/download")

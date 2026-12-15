@@ -1,4 +1,4 @@
-import { ArrowUpRight, History, LayoutList, Package } from "lucide-react"
+import { ArrowUpRight, History, LayoutDashboard, Package } from "lucide-react"
 import { NavLink, useLocation } from "react-router"
 
 import { StatusIndicator } from "@/components/status-indicator"
@@ -18,9 +18,9 @@ import {
 import { useVendors } from "@/hooks/queries"
 
 const NAV = [
-  { to: "/", label: "Vendors", icon: LayoutList, end: true },
+  { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
   { to: "/sdks", label: "SDKs", icon: Package, end: false },
-  { to: "/history", label: "History", icon: History, end: false },
+  { to: "/history", label: "History", icon: History, end: false, also: "/compare" },
 ]
 
 export function AppSidebar() {
@@ -41,7 +41,9 @@ export function AppSidebar() {
           <SidebarGroupContent>
             <SidebarMenu>
               {NAV.map((item) => {
-                const active = item.end ? pathname === item.to : pathname.startsWith(item.to)
+                const active = item.end
+                  ? pathname === item.to
+                  : pathname.startsWith(item.to) || Boolean(item.also && pathname.startsWith(item.also))
                 return (
                   <SidebarMenuItem key={item.to}>
                     <SidebarMenuButton asChild isActive={active}>
