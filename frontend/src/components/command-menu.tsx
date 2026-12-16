@@ -61,13 +61,13 @@ export function CommandMenu({ open, onOpenChange }: { open: boolean; onOpenChang
           <CommandEmpty>No matches.</CommandEmpty>
           <CommandGroup heading="Pages">
             <CommandItem onSelect={() => run(() => navigate("/"))}>
-              <LayoutDashboard /> Overview
+              <LayoutDashboard /> Main
             </CommandItem>
             <CommandItem onSelect={() => run(() => navigate("/history"))}>
               <History /> History
             </CommandItem>
             <CommandItem onSelect={() => run(() => navigate("/sdks"))}>
-              <Package /> SDKs
+              <Package /> Install SDKs
             </CommandItem>
           </CommandGroup>
           <CommandSeparator />

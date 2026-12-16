@@ -28,7 +28,7 @@ export function OverviewPage() {
   return (
     <div className="space-y-10">
       <PageHeader
-        title="Overview"
+        title="Main"
         description="Compile ONNX models for edge accelerators. Every toolchain runs locally in its own container."
         actions={
           <Button variant="outline" size="sm" asChild>

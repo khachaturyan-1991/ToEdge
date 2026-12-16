@@ -18,9 +18,9 @@ import {
 import { useVendors } from "@/hooks/queries"
 
 const NAV = [
-  { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
-  { to: "/sdks", label: "SDKs", icon: Package, end: false },
+  { to: "/", label: "Main", icon: LayoutDashboard, end: true },
   { to: "/history", label: "History", icon: History, end: false, also: "/compare" },
+  { to: "/sdks", label: "Install SDKs", icon: Package, end: false },
 ]
 
 export function AppSidebar() {

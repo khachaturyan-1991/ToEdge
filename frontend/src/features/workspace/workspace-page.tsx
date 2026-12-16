@@ -53,7 +53,7 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
             to="/"
             className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-xs transition-colors"
           >
-            <ArrowLeft className="size-3" aria-hidden /> Overview
+            <ArrowLeft className="size-3" aria-hidden /> Main
           </Link>
         }
         title={ws.vendor.title}

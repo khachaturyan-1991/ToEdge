@@ -46,7 +46,7 @@ export function SdksPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="SDKs"
+        title="Install SDKs"
         description="Each vendor toolchain is a local Docker image. Licensed packages you upload stay on this machine."
         actions={
           data?.environment.free_disk_gb != null && (
