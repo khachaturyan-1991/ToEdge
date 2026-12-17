@@ -40,9 +40,12 @@ export function WorkspacePage() {
   return <WorkspaceView ws={ws} />
 }
 
+const HEADER_TARGET_KEYS = new Set(["target.soc", "hardware.hw_arch", "target.npu", "target.device"])
+
 function WorkspaceView({ ws }: { ws: Workspace }) {
   const update = useUpdateField(ws.vendor.slug)
   const locked = ws.busy
+  const targetField = ws.fields.find((f) => f.visible && f.type === "select" && HEADER_TARGET_KEYS.has(f.key))
 
   return (
     <div className="space-y-8">
@@ -57,22 +60,31 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
         }
         title={ws.vendor.title}
         titleAddon={
-          <Select
-            value={ws.sdk.version}
-            onValueChange={(v) => update.mutate({ key: "docker_version", value: v })}
-            disabled={locked || ws.sdk.options.length < 2}
-          >
-            <SelectTrigger aria-label="SDK version" title={ws.sdk.image} className="h-8 w-auto min-w-28 font-mono text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {ws.sdk.options.map((v) => (
-                <SelectItem key={v} value={v}>
-                  {v}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          targetField ? (
+            <Select
+              value={String(targetField.value ?? targetField.default ?? "")}
+              onValueChange={(v) => update.mutate({ key: targetField.key, value: v })}
+              disabled={locked || (targetField.options?.length ?? 0) < 2}
+            >
+              <SelectTrigger
+                aria-label={targetField.label}
+                title={targetField.help ?? targetField.label}
+                className="h-8 w-auto min-w-28 font-mono text-xs"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {targetField.options.map((opt) => {
+                  const val = String(opt.value)
+                  return (
+                    <SelectItem key={val} value={val}>
+                      {opt.label}
+                    </SelectItem>
+                  )
+                })}
+              </SelectContent>
+            </Select>
+          ) : undefined
         }
         description={ws.vendor.description}
         actions={
@@ -125,7 +137,7 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
           <ConfigSections
             ws={ws}
             slug={ws.vendor.slug}
-            fields={ws.fields}
+            fields={ws.fields.filter((f) => f.key !== targetField?.key)}
             advancedModified={ws.advanced_modified}
             disabled={locked}
             onChange={(key, value) => update.mutate({ key, value })}
