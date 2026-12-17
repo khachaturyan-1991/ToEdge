@@ -3,7 +3,7 @@
 ToEdge is distributed as **application source code only** under the root `LICENSE` file. That license applies only to ToEdge's own code and documentation. It does **not** license third-party SDKs, compilers, container base images, models, datasets, benchmark data, or generated outputs.
 
 ## 1. Direct Open-Source Dependencies
-* UI and core application packages (`nicegui==4.0.0`, `PyYAML==6.0.4`, `docker==7.2.0`, `onnx==1.23.2`, `Pillow==13.0.0`, `numpy==2.5.5`) are installed from public package indexes under their respective upstream licenses.
+* UI and core application packages (`fastapi==0.168.3`, `uvicorn==0.58.0`, `python-multipart==0.0.36`, `httpx2==2.18.1`, `PyYAML==6.0.4`, `docker==7.2.0`, `onnx==1.23.2`, `Pillow==13.0.0`, `numpy==2.5.5`) are installed from public package indexes under their respective upstream licenses.
 * Transitive Python dependencies and base container OS packages are governed by their own upstream licenses and are not granted under ToEdge's license.
 
 ## 2. Vendor SDKs & External Services

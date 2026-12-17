@@ -1,11 +1,10 @@
-import { ArrowUpRight, History, LayoutDashboard, Package } from "lucide-react"
+import { History, LayoutDashboard, Package } from "lucide-react"
 import { NavLink, useLocation } from "react-router"
 
 import { StatusIndicator } from "@/components/status-indicator"
 import {
   Sidebar,
   SidebarContent,
-  SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
   SidebarGroupLabel,
@@ -85,19 +84,6 @@ export function AppSidebar() {
           </SidebarGroup>
         )}
       </SidebarContent>
-
-      <SidebarFooter>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton asChild size="sm" className="text-muted-foreground">
-              <a href="/classic">
-                <span>Classic interface</span>
-                <ArrowUpRight className="ml-auto" aria-hidden />
-              </a>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-      </SidebarFooter>
     </Sidebar>
   )
 }

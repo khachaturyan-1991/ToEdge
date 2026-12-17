@@ -147,7 +147,7 @@ class HailoAllsNormalizationTests(unittest.TestCase):
     def test_build_effective_script_and_http_route(self):
         from fastapi import HTTPException
         from unittest.mock import patch
-        from app.ui import pages
+        from app.api import v1 as api_v1
 
         with tempfile.TemporaryDirectory() as tmp:
             cmon = Path(tmp)
@@ -204,19 +204,23 @@ class HailoAllsNormalizationTests(unittest.TestCase):
 
             # FastAPI route returns attachment PlainTextResponse for Hailo and 404 for unsupported vendor
             (cmon / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
-            hailo_entry = dict(pages.VENDORS["hailo"], adapter=adapter, enabled=True)
-            with patch.dict(pages.VENDORS, hailo=hailo_entry):
-                resp = pages.get_vendor_effective_script("hailo")
-            self.assertEqual(resp.status_code, 200)
-            self.assertIn('attachment; filename="effective_model_script.alls"', resp.headers["content-disposition"])
-            self.assertIn(
-                "norm_rgb = normalization([123.675, 116.28, 103.53], [58.395, 57.12, 57.375], input_layer1)",
-                resp.body.decode("utf-8"),
-            )
+            real_get = api_v1.get_vendor_adapter
+            with patch.object(
+                api_v1,
+                "get_vendor_adapter",
+                side_effect=lambda s: adapter if s == "hailo" else real_get(s),
+            ):
+                resp = api_v1.download_effective_script("hailo")
+                self.assertEqual(resp.status_code, 200)
+                self.assertIn('attachment; filename="effective_model_script.alls"', resp.headers["content-disposition"])
+                self.assertIn(
+                    "norm_rgb = normalization([123.675, 116.28, 103.53], [58.395, 57.12, 57.375], input_layer1)",
+                    resp.body.decode("utf-8"),
+                )
 
-            with self.assertRaises(HTTPException) as ctx:
-                pages.get_vendor_effective_script("qualcomm")
-            self.assertEqual(ctx.exception.status_code, 404)
+                with self.assertRaises(HTTPException) as ctx:
+                    api_v1.download_effective_script("qualcomm")
+                self.assertEqual(ctx.exception.status_code, 404)
 
 
 if __name__ == "__main__":

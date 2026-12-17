@@ -18,7 +18,7 @@ from app.core.history_db import (
     list_conversions,
     record_conversion,
 )
-from app.ui.pages import build_history_download_response
+from app.api.downloads import build_history_download_response
 from app.vendors.hailo import HailoAdapter
 from app.vendors.qualcomm import QualcommAdapter
 

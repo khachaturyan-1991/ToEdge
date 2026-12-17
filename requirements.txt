@@ -1,4 +1,7 @@
-nicegui==4.0.0
+fastapi==0.168.3
+uvicorn==0.58.0
+python-multipart==0.0.36
+httpx2==2.18.1
 PyYAML==6.0.4
 docker==7.2.0
 onnx==1.23.2

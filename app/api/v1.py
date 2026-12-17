@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from app.api.downloads import build_history_download_response
@@ -34,7 +34,7 @@ from app.core.calibration_pipeline import (
     build_preprocessing_preview,
     resolve_target_hw_dtype_and_layout,
 )
-from app.core.config import ConfigConflictError, get_nested
+from app.core.config import ConfigConflictError, get_nested, load_config
 from app.core.docker_runner import check_vendor_image, list_installed_vendor_versions
 from app.core.history_db import delete_conversions, list_conversions
 from app.core.model_inputs import local_model_path
@@ -139,7 +139,6 @@ def workspace_payload(ws: ws_service.Workspace) -> dict:
         "readiness": {"ready": block_reason is None, "reason": block_reason},
         "busy": exports.is_workspace_busy(adapter),
         "export": exports.export_snapshot(adapter),
-        "classic_url": f"/vendor/{adapter.slug}",
     }
 
 
@@ -408,7 +407,7 @@ def _analytics_snapshot(adapter: VendorAdapter, ws) -> dict:
         "analytics_image_ready": img_ready,
         "requirement_label": req_lbl or img,
         "report_exists": report_exists,
-        "report_url": f"/api/vendor/{adapter.slug}/analytics-report",
+        "report_url": f"/api/v1/vendors/{adapter.slug}/analytics-report",
         "summary": summary,
         "is_stale": bool(state["is_stale"]),
         "stale_reasons": list(state["stale_reasons"]),
@@ -423,6 +422,58 @@ def get_analytics(slug: str) -> dict:
         raise HTTPException(status_code=404, detail="Analytics is not supported for this vendor.")
     ws = ws_service.open_workspace(adapter, persist=False)
     return _analytics_snapshot(adapter, ws)
+
+
+@router.get("/vendors/{slug}/analytics-report")
+def get_vendor_analytics_report(slug: str):
+    """Serve the standalone HTML layer noise / sensitivity report for `slug`."""
+    adapter = _adapter_or_404(slug)
+    if not getattr(adapter, "supports_analytics", False):
+        raise HTTPException(status_code=404, detail="Analytics report is not supported for this vendor.")
+
+    try:
+        cfg = load_config(str(adapter.active_config_path))
+    except (FileNotFoundError, ValueError):
+        try:
+            cfg = load_config(str(adapter.config_template_path))
+        except Exception:
+            cfg = {}
+
+    try:
+        report_path = adapter.analytics_report_path(cfg)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=403,
+            detail="Analytics report path is outside approved workspace directory.",
+        ) from exc
+
+    if report_path is None or not isinstance(report_path, Path):
+        raise HTTPException(status_code=404, detail="Analytics report is not configured.")
+
+    if report_path.is_symlink() or not is_approved_artifact_path(
+        report_path, extra_roots=(adapter.cmon_dir,)
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Analytics report path is outside approved workspace directory.",
+        )
+
+    try:
+        report_resolved = report_path.resolve()
+        report_resolved.relative_to(adapter.cmon_dir.resolve())
+    except (OSError, ValueError) as exc:
+        raise HTTPException(
+            status_code=403,
+            detail="Analytics report path is outside approved workspace directory.",
+        ) from exc
+
+    if not report_resolved.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Analytics report has not been generated yet.",
+        )
+
+    return FileResponse(path=str(report_resolved), media_type="text/html")
 
 
 @router.post("/vendors/{slug}/analytics", dependencies=mutating)

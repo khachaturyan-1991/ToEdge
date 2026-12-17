@@ -203,15 +203,6 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
           <div className="order-first xl:order-none">
             <ExportPanel ws={ws} />
           </div>
-          <div className="order-last xl:order-none">
-            <p className="text-muted-foreground px-1 text-xs leading-relaxed">
-              Need the legacy layout? Open the{" "}
-              <a href={ws.classic_url} className="text-foreground underline underline-offset-4">
-                classic workspace
-              </a>
-              .
-            </p>
-          </div>
         </div>
       </div>
     </div>

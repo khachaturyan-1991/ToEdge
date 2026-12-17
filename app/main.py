@@ -6,23 +6,48 @@ Run with:  python -m app.main
 
 from __future__ import annotations
 
+import asyncio
 import atexit
 import base64
 import binascii
+from contextlib import asynccontextmanager, suppress
 import os
 from pathlib import Path
 import secrets
 
-from fastapi import Request
+from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse
-from nicegui import app, run, ui
+import uvicorn
 
 from app.core.converter import reconcile_all_active_runs, reconcile_orphaned_runs, shutdown_active_jobs
 from app.api.spa import mount_spa
 from app.api.v1 import router as api_v1_router
-# Import pages (side-effect: registers routes via @ui.page decorators)
-from app.ui import pages  # noqa: F401
 
+ORPHAN_RECONCILE_INTERVAL_S = 15.0
+
+
+async def _orphan_reconcile_loop() -> None:
+    """Periodically finalize runs left behind by a previous UI process once their worker exits."""
+    while True:
+        await asyncio.sleep(ORPHAN_RECONCILE_INTERVAL_S)
+        await run_in_threadpool(reconcile_orphaned_runs)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    reconcile_all_active_runs()
+    task = asyncio.create_task(_orphan_reconcile_loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+        shutdown_active_jobs()
+
+
+app = FastAPI(title="ToEdge — Model Converter", lifespan=lifespan)
 app.include_router(api_v1_router)
 mount_spa(app)
 
@@ -144,34 +169,10 @@ async def enforce_optional_auth(request: Request, call_next):
     return await call_next(request)
 
 
-ORPHAN_RECONCILE_INTERVAL_S = 15.0
-
-
-async def _reconcile_orphans_tick() -> None:
-    await run.io_bound(reconcile_orphaned_runs)
-
-
-def _start_orphan_reconciler() -> None:
-    """Periodically finalize runs left behind by a previous UI process once their worker exits."""
-    app.timer(ORPHAN_RECONCILE_INTERVAL_S, _reconcile_orphans_tick, immediate=False)
-
-
 def main():
     listen_host, port, _ = resolve_runtime_bind_config()
     atexit.register(shutdown_active_jobs)
-    if hasattr(app, "on_startup"):
-        app.on_startup(reconcile_all_active_runs)
-        app.on_startup(_start_orphan_reconciler)
-    if hasattr(app, "on_shutdown"):
-        app.on_shutdown(shutdown_active_jobs)
-    ui.run(
-        title="ToEdge — Model Converter",
-        host=listen_host,
-        port=port,
-        reload=False,
-        show=False,
-        favicon="⚡",
-    )
+    uvicorn.run(app, host=listen_host, port=port)
 
 
 if __name__ == "__main__":

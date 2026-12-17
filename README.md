@@ -34,13 +34,13 @@ cd ToEdge
 bash startapp.sh
 ```
 
-Open **[http://127.0.0.1:8080](http://127.0.0.1:8080)** in your browser. It opens the web interface at `/app/`; the previous interface stays available at `/classic` (and is used automatically when the web interface has not been built).
-1. Open **SDKs** (or any vendor marked *Not installed*) to build only the backends you need.
+Open **[http://127.0.0.1:8080](http://127.0.0.1:8080)** in your browser (redirects to `/app/`).
+1. Open **Install SDKs** (or any vendor marked *Not installed*) to build only the backends you need.
 2. Select a vendor, upload an `.onnx` model (single 4D RGB input; dynamic batch axis `0` is automatically pinned to `1`), and pick your target device.
 3. *(Optional)* Upload a calibration image folder (`.png`/`.jpg`) for accurate quantization—or skip it to run a quick convertibility test with synthetic calibration data.
 4. *(Optional)* Use the **Analytics** section (**Run Analysis** → **Open Report**) to inspect per-layer quantization sensitivity (SQNR in dB, MSE loss, and histograms) before compiling.
 5. *(Optional)* Expand **Advanced** for quantization bitwidths, Hailo `.alls` scripts, optimization/compiler levels, or custom output names.
-6. Click **Export**, then download your compiled artifacts from **History** (`/history`).
+6. Click **Export**, then download your compiled artifacts from **History** (`/app/history`).
 
 Stop the app or inspect logs anytime:
 

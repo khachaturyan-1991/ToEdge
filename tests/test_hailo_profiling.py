@@ -156,30 +156,6 @@ class HailoProfilingStep1Tests(unittest.TestCase):
         self.assertEqual(parsed["metric_meta"]["measurement_scope"], "model_device_only")
         self.assertEqual(parsed["metric_meta"]["measurement_scope_note"], "Model/device inference only.")
 
-    def test_step3_ui_provenance_details_and_fallback_warning(self):
-        from app.ui.components import format_metric_provenance_details
-
-        hw = format_metric_provenance_details("hardware_measured", {})
-        self.assertEqual(hw["label"], "Hardware-measured")
-        self.assertIsNone(hw["fallback_warning"])
-        self.assertIn("Scope:", hw["scope_note"])
-
-        est_fb = format_metric_provenance_details(
-            "compiler_estimate",
-            {
-                "fallback_reason": "corrupt runtime_data",
-                "measurement_scope_note": "Model/device inference only.",
-            },
-        )
-        self.assertEqual(est_fb["label"], "Compiler estimate")
-        self.assertIn("corrupt runtime_data", est_fb["fallback_warning"])
-        self.assertIn("NOT used", est_fb["fallback_warning"])
-        self.assertEqual(est_fb["scope_note"], "Model/device inference only.")
-
-        unavail = format_metric_provenance_details("unavailable", {})
-        self.assertEqual(unavail["label"], "Unavailable")
-        self.assertIn("Scope:", unavail["scope_note"])
-
 
 if __name__ == "__main__":
     unittest.main()

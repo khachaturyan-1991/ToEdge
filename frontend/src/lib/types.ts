@@ -90,7 +90,6 @@ export type Workspace = {
   readiness: { ready: boolean; reason: string | null }
   busy: boolean
   export: ExportSnapshot
-  classic_url: string
 }
 
 export type HistoryRow = {

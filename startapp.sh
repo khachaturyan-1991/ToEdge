@@ -32,7 +32,7 @@ for img in "$QAIRT_IMAGE" "$QAIHUB_IMAGE" "$HAILO_IMAGE" "$NXP_IMAGE" "$DEEPX_IM
     if docker image inspect "$img" >/dev/null 2>&1; then
         echo "OK: Found vendor image $img"
     else
-        echo "INFO: Vendor image '$img' is not built yet. Install it via http://${TOEDGE_BIND_ADDRESS}:${TOEDGE_PORT}/install or 'make build-<vendor>'."
+        echo "INFO: Vendor image '$img' is not built yet. Install it via http://${TOEDGE_BIND_ADDRESS}:${TOEDGE_PORT}/app/sdks or 'make build-<vendor>'."
     fi
 done
 

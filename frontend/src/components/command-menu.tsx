@@ -1,4 +1,4 @@
-import { ArrowUpRight, History, LayoutDashboard, Monitor, Moon, Package, Search, Sun } from "lucide-react"
+import { History, LayoutDashboard, Monitor, Moon, Package, Search, Sun } from "lucide-react"
 import { useTheme } from "next-themes"
 import { useEffect } from "react"
 import { useNavigate } from "react-router"
@@ -118,9 +118,6 @@ export function CommandMenu({ open, onOpenChange }: { open: boolean; onOpenChang
             </CommandItem>
             <CommandItem onSelect={() => run(() => setTheme("system"))}>
               <Monitor /> System theme
-            </CommandItem>
-            <CommandItem onSelect={() => run(() => window.location.assign("/classic"))}>
-              <ArrowUpRight /> Classic interface
             </CommandItem>
           </CommandGroup>
         </CommandList>

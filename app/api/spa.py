@@ -9,7 +9,6 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 SPA_BASE = "/app"
-CLASSIC_HOME = "/classic"
 
 
 def spa_dist_dir() -> Path:
@@ -29,7 +28,12 @@ def mount_spa(app: FastAPI) -> None:
 
     @app.get("/", include_in_schema=False)
     def root_redirect():
-        return RedirectResponse(f"{SPA_BASE}/" if spa_available() else CLASSIC_HOME, status_code=307)
+        if not spa_available():
+            raise HTTPException(
+                status_code=503,
+                detail="The web UI is not built. Run `make web` (or `npm --prefix frontend run build`).",
+            )
+        return RedirectResponse(f"{SPA_BASE}/", status_code=307)
 
     if (dist / "assets").is_dir():
         app.mount(f"{SPA_BASE}/assets", StaticFiles(directory=dist / "assets"), name="spa-assets")

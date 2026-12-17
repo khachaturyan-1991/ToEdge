@@ -318,7 +318,7 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(cfg['hardware']['hw_arch'], 'hailo10h')
 
     def test_qaihub_adapter_and_token_persistence(self):
-        from app.ui import pages
+        from app.vendors import get_vendor_adapter
 
         adapter = QaiHubAdapter()
         root = adapter.active_config_path.parent
@@ -332,7 +332,7 @@ class ExportTests(unittest.TestCase):
             adapter.docker_command(Path('/workspace/cmon/config.yaml')),
             ['python3', '-m', 'app.convert', '--config', '/workspace/cmon/config.yaml'],
         )
-        self.assertIn('qaihub', pages.VENDORS)
+        self.assertIsNotNone(get_vendor_adapter('qaihub'))
 
         # Verify QaiHubAdapter fields include curated target device and runtime selectors
         field_keys = {f['key']: f for f in adapter.config_fields}
@@ -350,7 +350,7 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(run_kwargs['environment']['QAI_HUB_API_TOKEN'], 'secret-hub-token')
 
     def test_deepx_adapter_and_dxcom_config_builder(self):
-        from app.ui import pages
+        from app.vendors import get_vendor_adapter
         from vendor_containers.deepx.cmon.app.convert import build_dxcom_config
 
         adapter = DeepxAdapter()
@@ -364,7 +364,7 @@ class ExportTests(unittest.TestCase):
             adapter.docker_command(Path('/workspace/cmon/config.yaml')),
             ['python3', '-m', 'app.convert', '--config', '/workspace/cmon/config.yaml'],
         )
-        self.assertIn('deepx', pages.VENDORS)
+        self.assertIsNotNone(get_vendor_adapter('deepx'))
 
         field_keys = {f['key']: f for f in adapter.config_fields}
         self.assertIn('target.npu', field_keys)
@@ -753,7 +753,7 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(report['min_pip_floor'], MIN_PIP_FLOOR)
         self.assertEqual(len(report['checked_dockerfiles']), len(DOCKERFILES_TO_CHECK))
         self.assertEqual(report['dockerfile_errors'], [])
-        self.assertEqual(len(report['pinned_requirements']), 6)
+        self.assertEqual(len(report['pinned_requirements']), 9)
         self.assertTrue((Path(__file__).resolve().parents[1] / 'SECURITY_AUDIT.md').is_file())
 
     def test_f15_documentation_matrix_and_reference_example_generator(self):
@@ -1032,11 +1032,7 @@ class ExportTests(unittest.TestCase):
             self.assertTrue(_has_cached_calibration_outputs(cal_dir, spec_hash_1, 1, 'individual_nchw_float'))
             self.assertFalse(_has_cached_calibration_outputs(cal_dir, spec_hash_2, 1, 'individual_nchw_float'))
 
-        # 2. Verify apply_inspection in pages.py is async and offloads calibration prep via run.io_bound
-        pages_src = (Path(__file__).resolve().parent.parent / 'app' / 'ui' / 'pages.py').read_text(encoding='utf-8')
-        self.assertIn('async def apply_inspection(', pages_src)
-        self.assertIn('await run.io_bound(_prepare_calibration_locked)', pages_src)
-        # The history download helper moved unchanged from pages.py to app/api/downloads.py.
+        # 2. The history download helper lives in app/api/downloads.py.
         downloads_src = (Path(__file__).resolve().parent.parent / 'app' / 'api' / 'downloads.py').read_text(encoding='utf-8')
         self.assertIn('SpooledTemporaryFile', downloads_src)
         self.assertIn('StreamingResponse', downloads_src)
@@ -1055,11 +1051,9 @@ class ExportTests(unittest.TestCase):
         makefile_text = (Path(__file__).resolve().parent.parent / 'Makefile').read_text(encoding='utf-8')
         self.assertIn('build-onnx:', makefile_text)
 
-        # pages.py renders the ONNX Utilities install card, profiler warnings, and "Use simplified model" selector
-        pages_src = (Path(__file__).resolve().parent.parent / 'app' / 'ui' / 'pages.py').read_text(encoding='utf-8')
-        self.assertIn('_render_onnx_utility_card', pages_src)
-        self.assertIn('Use simplified model', pages_src)
-        self.assertIn("model_profile.get(\"warning\")", pages_src)
+        # uploads.py surfaces simplify_warning when simplification is skipped
+        uploads_src = (Path(__file__).resolve().parent.parent / 'app' / 'services' / 'uploads.py').read_text(encoding='utf-8')
+        self.assertIn('simplify_warning', uploads_src)
 
         with tempfile.TemporaryDirectory() as tmp:
             cmon = Path(tmp)
@@ -1401,109 +1395,6 @@ class ExportTests(unittest.TestCase):
             # Owner read/write bits are ensured (0400 -> 0600) without granting group/other read
             self.assertEqual(readonly_owner_file.stat().st_mode & 0o777, 0o600)
 
-    def test_o01_vendor_cards_keyboard_focus_and_activation(self):
-        from app.ui.components import render_vendor_grid
-
-        class FakeElem:
-            def __init__(self, tag):
-                self.tag = tag
-                self.applied_classes = ''
-                self.applied_props = []
-                self.applied_styles = []
-                self.handlers = {}
-            def __enter__(self):
-                return self
-            def __exit__(self, *args):
-                return False
-            def classes(self, c='', replace=None):
-                self.applied_classes = replace if replace is not None else f'{self.applied_classes} {c}'.strip()
-                return self
-            def props(self, p=''):
-                self.applied_props.append(p)
-                return self
-            def style(self, s=''):
-                self.applied_styles.append(s)
-                return self
-            def on(self, event_name, handler=None, **kwargs):
-                self.handlers[event_name] = handler
-                return self
-
-        class FakeUI:
-            def __init__(self):
-                self.elements = []
-                self.navigated_to = []
-                self.navigate = Mock()
-                self.navigate.to = lambda route: self.navigated_to.append(route)
-            def element(self, tag):
-                el = FakeElem(tag)
-                self.elements.append(el)
-                return el
-            def label(self, text=''):
-                return FakeElem('label')
-            def icon(self, name=''):
-                return FakeElem('icon')
-
-        fake_ui = FakeUI()
-        fake_adapter = Mock()
-        fake_adapter.docker_image.return_value = 'qairt-local:2.45'
-
-        vendors = {
-            'qualcomm': {
-                'name': 'Qualcomm',
-                'desc': 'QAIRT / QNN — INT8, FP16',
-                'icon': 'memory',
-                'adapter': fake_adapter,
-                'enabled': True,
-            },
-            'future_npu': {
-                'name': 'Future NPU',
-                'desc': 'Preview backend',
-                'icon': 'memory',
-                'adapter': None,
-                'enabled': False,
-            },
-        }
-
-        render_vendor_grid(
-            vendors,
-            ui_mod=fake_ui,
-            image_checker=lambda img, allow_any_repo_tag=False: None,
-        )
-
-        cards = [el for el in fake_ui.elements if 'vendor-card' in el.applied_classes]
-        self.assertEqual(len(cards), 2)
-        enabled_card, disabled_card = cards[0], cards[1]
-
-        # Enabled card is keyboard focusable (tabindex="0", role="button") and activates on click, Enter, and Space
-        enabled_props = ' '.join(enabled_card.applied_props)
-        self.assertIn('role="button"', enabled_props)
-        self.assertIn('tabindex="0"', enabled_props)
-        self.assertIn('aria-disabled="false"', enabled_props)
-        for ev in ('click', 'keydown.enter', 'keydown.space.prevent'):
-            self.assertIn(ev, enabled_card.handlers)
-            enabled_card.handlers[ev]()
-        self.assertEqual(
-            fake_ui.navigated_to,
-            ['/vendor/qualcomm', '/vendor/qualcomm', '/vendor/qualcomm'],
-        )
-
-        # Disabled card is non-interactive (tabindex="-1", aria-disabled="true", no click/keydown handlers)
-        disabled_props = ' '.join(disabled_card.applied_props)
-        self.assertIn('aria-disabled="true"', disabled_props)
-        self.assertIn('tabindex="-1"', disabled_props)
-        self.assertEqual(disabled_card.handlers, {})
-
-        # Uninstalled enabled card navigates to /install?vendor=<slug>
-        fake_ui_uninstalled = FakeUI()
-        render_vendor_grid(
-            {'hailo': {**vendors['qualcomm'], 'name': 'Hailo'}},
-            ui_mod=fake_ui_uninstalled,
-            image_checker=lambda img, allow_any_repo_tag=False: 'missing',
-        )
-        uninstalled_cards = [el for el in fake_ui_uninstalled.elements if 'vendor-card' in el.applied_classes]
-        uninstalled_cards[0].handlers['click']()
-        self.assertEqual(fake_ui_uninstalled.navigated_to, ['/install?vendor=hailo'])
-
     def test_f04_f05_f06_scoped_cancellation_restart_finalization_and_primary_artifact_contract(self):
         from app.core.converter import (
             _ACTIVE_JOBS,
@@ -1678,31 +1569,6 @@ class ExportTests(unittest.TestCase):
             self.assertIsNotNone(v_hist)
             self.assertEqual(v_hist['status'], 'failed')
             self.assertEqual(v_hist['artifact_paths'], [])
-
-    def test_log_textarea_autoscroll_on_new_content(self):
-        from app.ui import pages
-
-        widget = Mock()
-        widget.id = 42
-        widget.value = ""
-
-        def _set_val(v):
-            widget.value = v
-
-        widget.set_value.side_effect = _set_val
-
-        with patch.object(pages.ui, "run_javascript") as mock_js:
-            pages._autoscroll_log_textarea(widget, "Step 1/4: Pulling base image...\n")
-            widget.set_value.assert_called_once_with("Step 1/4: Pulling base image...\n")
-            mock_js.assert_called_once()
-            js_code = mock_js.call_args.args[0]
-            self.assertIn("ta.scrollTop = ta.scrollHeight", js_code)
-            self.assertIn("42", js_code)
-
-            # Calling again with identical text does not re-trigger set_value or scroll JS
-            pages._autoscroll_log_textarea(widget, "Step 1/4: Pulling base image...\n")
-            self.assertEqual(widget.set_value.call_count, 1)
-            self.assertEqual(mock_js.call_count, 1)
 
     def test_hailo_onnx2har_disables_internal_onnx_simplifier_by_default(self):
         from vendor_containers.hailo.cmon.app import converter as hailo_conv
@@ -2014,11 +1880,6 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(ujob.calibration_source, "uploaded")
             umanifest = json.loads((ujob._job_dir / "run_manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(umanifest["calibration_source"], "uploaded")
-
-        # 4. Verify UI source wires SYNTHETIC_CALIBRATION_BADGE in both vendor status bar and /history table
-        pages_src = (Path(__file__).resolve().parent.parent / "app" / "ui" / "pages.py").read_text(encoding="utf-8")
-        self.assertIn("SYNTHETIC_CALIBRATION_BADGE", pages_src)
-        self.assertIn("calibration_warning_badge", pages_src)
 
     def test_minimal_top_fields_mandatory_device_and_advanced_defaults(self):
         from app.core.config import load_config

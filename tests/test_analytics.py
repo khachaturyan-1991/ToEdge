@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 from pathlib import Path
@@ -12,12 +11,11 @@ from unittest.mock import MagicMock, Mock, patch
 
 from fastapi import HTTPException
 from fastapi.responses import FileResponse
-from nicegui import Client, app, core, ui
-from nicegui.page import page
 import numpy as np
 import onnx
 from onnx import TensorProto, helper
 
+from app.api import v1 as api_v1
 from app.core.analytics import (
     AnalyticsJob,
     load_analytics_summary,
@@ -27,7 +25,7 @@ from app.core.config import load_config, save_config
 from app.core.converter import get_export_lock
 from app.core.history_db import init_db, list_conversions
 from app.core.onnx_profiler import onnx_docker_image
-from app.ui import pages
+from app.main import app
 from app.vendors.deepx import DeepxAdapter
 from app.vendors.hailo import HailoAdapter
 from app.vendors.nxp import NxpAdapter
@@ -510,7 +508,7 @@ class AnalyticsJobAndRouteTests(unittest.IsolatedAsyncioTestCase):
             (cmon_dir / "output" / "analytics_summary.json").write_text("{corrupt", encoding="utf-8")
             self.assertIsNone(load_analytics_summary(adapter, cfg))
 
-    async def test_analytics_report_route_and_vendor_ui_panel(self):
+    def test_analytics_report_route(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             cmon_dir = root / "hailo_cmon"
@@ -542,20 +540,24 @@ class AnalyticsJobAndRouteTests(unittest.IsolatedAsyncioTestCase):
                 str(adapter.active_config_path),
             )
 
-            h_info = dict(pages.VENDORS["hailo"], adapter=adapter, enabled=True)
-            with patch.dict(pages.VENDORS, hailo=h_info):
+            real_get = api_v1.get_vendor_adapter
+
+            def _mock_get(slug: str):
+                return adapter if slug == "hailo" else real_get(slug)
+
+            with patch.object(api_v1, "get_vendor_adapter", side_effect=_mock_get):
                 # 1. Unsupported vendor (qaihub) and unknown vendor -> 404
                 with self.assertRaises(HTTPException) as ctx_qaihub:
-                    pages.get_vendor_analytics_report("qaihub")
+                    api_v1.get_vendor_analytics_report("qaihub")
                 self.assertEqual(ctx_qaihub.exception.status_code, 404)
 
                 with self.assertRaises(HTTPException) as ctx_unknown:
-                    pages.get_vendor_analytics_report("nonexistent")
+                    api_v1.get_vendor_analytics_report("nonexistent")
                 self.assertEqual(ctx_unknown.exception.status_code, 404)
 
                 # 2. Missing report file -> 404
                 with self.assertRaises(HTTPException) as ctx_missing:
-                    pages.get_vendor_analytics_report("hailo")
+                    api_v1.get_vendor_analytics_report("hailo")
                 self.assertEqual(ctx_missing.exception.status_code, 404)
 
                 # 3. Write report + summary -> route returns 200 text/html FileResponse
@@ -585,15 +587,14 @@ class AnalyticsJobAndRouteTests(unittest.IsolatedAsyncioTestCase):
                     encoding="utf-8",
                 )
 
-                resp = pages.get_vendor_analytics_report("hailo")
+                resp = api_v1.get_vendor_analytics_report("hailo")
                 self.assertIsInstance(resp, FileResponse)
                 self.assertEqual(resp.status_code, 200)
                 self.assertEqual(resp.media_type, "text/html")
                 self.assertEqual(Path(resp.path), report_file.resolve())
 
-                # Verify route is registered on NiceGUI's FastAPI `app`
-                route_paths = {getattr(r, "path", None) for r in app.routes}
-                self.assertIn("/api/vendor/{slug}/analytics-report", route_paths)
+                # Verify route is registered on FastAPI `app`
+                self.assertIn("/api/v1/vendors/{slug}/analytics-report", app.openapi()["paths"])
 
                 # 4. Path traversal in config.yaml -> rejected with 403
                 save_config(
@@ -604,7 +605,7 @@ class AnalyticsJobAndRouteTests(unittest.IsolatedAsyncioTestCase):
                     str(adapter.active_config_path),
                 )
                 with self.assertRaises(HTTPException) as ctx_traversal:
-                    pages.get_vendor_analytics_report("hailo")
+                    api_v1.get_vendor_analytics_report("hailo")
                 self.assertEqual(ctx_traversal.exception.status_code, 403)
 
                 # Symlink inside output/ pointing outside cmon_dir -> rejected with 403
@@ -624,40 +625,8 @@ class AnalyticsJobAndRouteTests(unittest.IsolatedAsyncioTestCase):
                     str(adapter.active_config_path),
                 )
                 with self.assertRaises(HTTPException) as ctx_symlink:
-                    pages.get_vendor_analytics_report("hailo")
+                    api_v1.get_vendor_analytics_report("hailo")
                 self.assertEqual(ctx_symlink.exception.status_code, 403)
-
-                # Restore real report file and verify vendor_config_page UI state & SNR pill rendering
-                report_file.unlink()
-                report_file.write_text("<html><body>Interactive SNR Report</body></html>", encoding="utf-8")
-
-                with (
-                    patch.object(core, "loop", asyncio.get_running_loop()),
-                    patch.object(pages, "check_vendor_image", return_value=None),
-                    patch.object(pages.ui, "timer"),
-                ):
-                    temp_client = Client(page("/_test_hailo_analytics"), request=None)
-                    try:
-                        with temp_client:
-                            with ui.column():
-                                pages.vendor_config_page("hailo")
-                            run_btn = next(
-                                e for e in temp_client.elements.values()
-                                if isinstance(e, ui.button) and e.text == "Run Analysis"
-                            )
-                            open_btn = next(
-                                e for e in temp_client.elements.values()
-                                if isinstance(e, ui.button) and e.text == "Open Report"
-                            )
-                            self.assertTrue(run_btn.enabled)
-                            self.assertTrue(open_btn.enabled)
-                            self.assertEqual(open_btn._props.get("href"), "/api/vendor/hailo/analytics-report")
-                            self.assertEqual(open_btn._props.get("target"), "_blank")
-                            pill_texts = [e.text for e in temp_client.elements.values() if isinstance(e, ui.label)]
-                            self.assertTrue(any("conv23: 6.8 dB" in t for t in pill_texts))
-                        await asyncio.sleep(0.02)
-                    finally:
-                        temp_client.delete()
 
 
 class OnnxQuantSensitivityTests(unittest.IsolatedAsyncioTestCase):
@@ -843,89 +812,6 @@ class OnnxQuantSensitivityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(checked_images, [onnx_docker_image()])
                 self.assertTrue((cmon_dir / "output" / "analytics_report.html").is_file())
                 self.assertEqual(list_conversions(db_path=db_path), [])
-
-    async def test_analytics_panel_ui_disabled_with_install_link_when_onnx_image_missing(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            cmon_dir = Path(tmp)
-
-            class UiQualcomm(QualcommAdapter):
-                @property
-                def active_config_path(self) -> Path:
-                    return cmon_dir / "config.yaml"
-
-            adapter = UiQualcomm()
-            _write_rgb_onnx(cmon_dir / "models" / "m.onnx", [1, 3, 16, 16])
-            save_config(
-                {
-                    "model": {
-                        "path": "models/m.onnx",
-                        "inputs": [{"name": "images", "shape": [1, 3, 16, 16], "dtype": "float32"}],
-                    },
-                    "calibration": {"directory": "calibration/"},
-                    "analytics": {"data_count": 8},
-                    "output": {"directory": "output/", "name": "m"},
-                },
-                str(adapter.active_config_path),
-            )
-
-            def _selective_image_check(img: str, allow_any_repo_tag: bool = False):
-                # Qualcomm conversion image is ready, but onnx-local:1.0 is NOT installed
-                if "onnx-local" in str(img):
-                    return "not installed"
-                return None
-
-            q_info = dict(pages.VENDORS["qualcomm"], adapter=adapter, enabled=True)
-            with (
-                patch.dict(pages.VENDORS, qualcomm=q_info),
-                patch.object(core, "loop", asyncio.get_running_loop()),
-                patch.object(pages, "check_vendor_image", side_effect=_selective_image_check),
-                patch.object(pages.ui, "timer"),
-            ):
-                temp_client = Client(page("/_test_qualcomm_missing_onnx"), request=None)
-                try:
-                    with temp_client:
-                        with ui.column():
-                            pages.vendor_config_page("qualcomm")
-
-                        run_btn = next(
-                            e for e in temp_client.elements.values()
-                            if isinstance(e, ui.button) and e.text == "Run Analysis"
-                        )
-                        self.assertFalse(run_btn.enabled)
-
-                        sample_inputs = [
-                            e for e in temp_client.elements.values()
-                            if isinstance(e, ui.number) and int(e.value or 0) == 8
-                        ]
-                        self.assertTrue(sample_inputs)
-                        self.assertFalse(sample_inputs[0].enabled)
-
-                        banners = [
-                            e for e in temp_client.elements.values()
-                            if "analytics-missing-banner" in getattr(e, "_classes", [])
-                        ]
-                        self.assertEqual(len(banners), 1)
-                        self.assertTrue(banners[0].visible)
-
-                        labels = [e.text for e in banners[0].descendants() if isinstance(e, ui.label)]
-                        self.assertTrue(
-                            any("Requires ONNX Utilities (onnx-local:1.0)" in t for t in labels),
-                            f"Missing expected ONNX Utilities requirement banner in {labels}",
-                        )
-
-                        banner_links = [
-                            e for e in banners[0].descendants()
-                            if isinstance(e, ui.link)
-                            and (
-                                e._props.get("href") == "/install"
-                                or getattr(e, "target", None) == "/install"
-                            )
-                        ]
-                        self.assertEqual(len(banner_links), 1)
-                        self.assertEqual(banner_links[0].text, "Install SDKs")
-                    await asyncio.sleep(0.02)
-                finally:
-                    temp_client.delete()
 
     def test_onnx_sensitivity_worker_sqnr_callbacks_report_and_atomic_summary(self):
         # 1. Direct SQNR math verification
@@ -1332,51 +1218,6 @@ class HailoSmartDefaultsAndSuggestionsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res_unavail["low_snr_layers"], [])
         self.assertIsNotNone(res_unavail["note"])
 
-    def test_ui_analytics_snr_pill_coverage_classification(self):
-        from app.ui.components import _classify_analytics_snr_pills
-
-        unavail_pills = _classify_analytics_snr_pills(
-            {"coverage_status": "unavailable", "low_snr_layers": [], "analyzed_layers": 0, "total_layers": 5}
-        )
-        self.assertEqual(len(unavail_pills), 1)
-        self.assertIn("SNR summary unavailable", unavail_pills[0][0])
-        self.assertNotIn("All analyzed layers", unavail_pills[0][0])
-
-        partial_clean = _classify_analytics_snr_pills(
-            {"coverage_status": "partial", "low_snr_layers": [], "analyzed_layers": 2, "total_layers": 5}
-        )
-        texts_pc = [p[0] for p in partial_clean]
-        self.assertTrue(any("Partial SNR coverage (2/5 layers)" in t for t in texts_pc))
-        self.assertTrue(any("No low-SNR layers in analyzed subset" in t for t in texts_pc))
-        self.assertFalse(any("All analyzed layers" in t for t in texts_pc))
-
-        partial_flagged = _classify_analytics_snr_pills(
-            {
-                "coverage_status": "partial",
-                "analyzed_layers": 2,
-                "total_layers": 5,
-                "low_snr_layers": [
-                    {"name": "conv12", "snr_db": 4.2, "worst_output": "output_layer1"},
-                ],
-            }
-        )
-        texts_pf = [p[0] for p in partial_flagged]
-        self.assertTrue(any("Partial SNR coverage (2/5 layers)" in t for t in texts_pf))
-        self.assertTrue(any("conv12: 4.2 dB (output_layer1)" in t for t in texts_pf))
-
-        complete_clean = _classify_analytics_snr_pills(
-            {
-                "coverage_status": "complete",
-                "low_snr_threshold_db": 10.0,
-                "low_snr_layers": [],
-                "analyzed_layers": 3,
-                "total_layers": 5,
-            }
-        )
-        self.assertEqual(len(complete_clean), 1)
-        self.assertIn("All analyzed layers ≥ 10 dB (3/5 layers)", complete_clean[0][0])
-        self.assertIn("saved", complete_clean[0][1])
-
     def test_analytics_run_identity_and_freshness_validation(self):
         from app.core.analytics import (
             build_analytics_run_identity,
@@ -1455,119 +1296,6 @@ class HailoSmartDefaultsAndSuggestionsTests(unittest.IsolatedAsyncioTestCase):
             res_model = evaluate_analytics_freshness(adapter, base_cfg, summary, image_digest="sha256:abc123")
             self.assertTrue(res_model["is_stale"])
             self.assertIn("Model file changed", res_model["stale_reasons"])
-
-    async def test_apply_suggested_overrides_button_updates_config_yaml(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            cmon_dir = Path(tmp)
-
-            class UiSugHailo(HailoAdapter):
-                @property
-                def active_config_path(self) -> Path:
-                    return cmon_dir / "config.yaml"
-
-            adapter = UiSugHailo()
-            _write_rgb_onnx(cmon_dir / "models" / "m.onnx", [1, 3, 32, 32])
-            (cmon_dir / "calibration").mkdir(parents=True, exist_ok=True)
-            np.save(cmon_dir / "calibration" / "data.npy", np.zeros((4, 32, 32, 3), dtype=np.uint8))
-
-            save_config(
-                {
-                    "hardware": {"hw_arch": "hailo10h"},
-                    "model": {
-                        "path": "models/m.onnx",
-                        "inputs": [{"name": "images", "shape": [1, 3, 32, 32], "dtype": "float32"}],
-                    },
-                    "calibration": {"directory": "calibration/"},
-                    "analytics": {"data_count": 4, "batch_size": 2},
-                    "output": {"directory": "output/", "name": "m"},
-                },
-                str(adapter.active_config_path),
-            )
-            out_dir = cmon_dir / "output"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            (out_dir / "analytics_report.html").write_text("<html>Report</html>", encoding="utf-8")
-            from app.core.analytics import build_analytics_run_identity
-
-            cfg_on_disk = load_config(str(adapter.active_config_path))
-            stale_summary = {
-                "model_name": "m",
-                "generated_at": "2026-12-11T12:00:00+00:00",
-                "data_count": 4,
-                "batch_size": 2,
-                "report_file": "analytics_report.html",
-                "low_snr_threshold_db": 10.0,
-                "low_snr_layers": [{"name": "conv23", "snr_db": 6.8, "layer_type": "conv"}],
-                "total_layers": 12,
-            }
-            (out_dir / "analytics_summary.json").write_text(json.dumps(stale_summary), encoding="utf-8")
-
-            h_info = dict(pages.VENDORS["hailo"], adapter=adapter, enabled=True)
-            with (
-                patch.dict(pages.VENDORS, hailo=h_info),
-                patch.object(core, "loop", asyncio.get_running_loop()),
-                patch.object(pages, "check_vendor_image", return_value=None),
-                patch.object(pages.ui, "timer"),
-            ):
-                stale_client = Client(page("/_test_hailo_stale_overrides"), request=None)
-                try:
-                    with stale_client:
-                        with ui.column():
-                            pages.vendor_config_page("hailo")
-                        stale_apply_btn = next(
-                            e for e in stale_client.elements.values()
-                            if isinstance(e, ui.button) and e.text == "Apply Suggested Overrides"
-                        )
-                        self.assertFalse(stale_apply_btn.enabled)
-                        stale_open_btn = next(
-                            e for e in stale_client.elements.values()
-                            if isinstance(e, ui.button) and e.text == "Open Stale Report"
-                        )
-                        self.assertTrue(stale_open_btn.enabled)
-                    await asyncio.sleep(0.01)
-                finally:
-                    stale_client.delete()
-
-            cfg_on_disk = load_config(str(adapter.active_config_path))
-            fresh_summary = {
-                **stale_summary,
-                "coverage_status": "complete",
-                "analyzed_layers": 10,
-                "run_identity": build_analytics_run_identity(adapter, cfg_on_disk),
-            }
-            (out_dir / "analytics_summary.json").write_text(json.dumps(fresh_summary), encoding="utf-8")
-
-            with (
-                patch.dict(pages.VENDORS, hailo=h_info),
-                patch.object(core, "loop", asyncio.get_running_loop()),
-                patch.object(pages, "check_vendor_image", return_value=None),
-                patch.object(pages.ui, "timer"),
-            ):
-                temp_client = Client(page("/_test_hailo_apply_overrides"), request=None)
-                try:
-                    with temp_client:
-                        with ui.column():
-                            pages.vendor_config_page("hailo")
-                        apply_btn = next(
-                            e for e in temp_client.elements.values()
-                            if isinstance(e, ui.button) and e.text == "Apply Suggested Overrides"
-                        )
-                        self.assertTrue(apply_btn.enabled)
-                        click_handlers = [
-                            ev.handler for ev in apply_btn._event_listeners.values()
-                            if ev.type == "click"
-                        ]
-                        self.assertTrue(click_handlers)
-                        click_handlers[0](None)
-                    await asyncio.sleep(0.02)
-                finally:
-                    temp_client.delete()
-
-            saved_cfg = load_config(str(adapter.active_config_path))
-            self.assertEqual(
-                saved_cfg["optimize"]["layer_overrides"],
-                ["quantization_param(conv23, precision_mode=a16_w16)"],
-            )
-
 
     def test_hailo_analytics_defaults_separate_dataset_and_synthetic_guard(self):
         import yaml
@@ -1710,26 +1438,6 @@ class HailoSmartDefaultsAndSuggestionsTests(unittest.IsolatedAsyncioTestCase):
             summary64 = json.loads((out_dir / "analytics_summary.json").read_text(encoding="utf-8"))
             self.assertEqual(summary64["effective_data_count"], 64)
             self.assertFalse(summary64["is_limited_diagnostic"])
-
-    def test_ui_diagnostic_badges_and_synthetic_apply_guard(self):
-        from app.ui.components import _classify_analytics_snr_pills, _format_analytics_summary_status
-
-        status_clamped = _format_analytics_summary_status(
-            {"data_count": 16, "requested_data_count": 64, "batch_size": 2}
-        )
-        self.assertIn("Effective: 16 / 64 requested (batch 2)", status_clamped)
-
-        pills_sep = [p[0] for p in _classify_analytics_snr_pills({"dataset_source": "separate", "low_snr_layers": []})]
-        self.assertTrue(any("Separate analysis set" in t for t in pills_sep))
-
-        pills_reused = [p[0] for p in _classify_analytics_snr_pills({"dataset_source": "reused_calibration", "is_limited_diagnostic": True, "low_snr_layers": []})]
-        self.assertTrue(any("Reused calibration set" in t for t in pills_reused))
-        self.assertTrue(any("Limited diagnostic (< 64 samples)" in t for t in pills_reused))
-
-        pills_synth = [p[0] for p in _classify_analytics_snr_pills({"dataset_source": "synthetic_random", "is_synthetic": True, "low_snr_layers": []})]
-        self.assertTrue(any("Synthetic data — build smoke test only" in t for t in pills_synth))
-        self.assertTrue(any("Synthetic / Smoke Test Only" in t for t in pills_synth))
-
 
 if __name__ == "__main__":
     unittest.main()
