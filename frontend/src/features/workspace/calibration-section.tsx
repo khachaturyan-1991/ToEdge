@@ -1,12 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ChevronLeft, ChevronRight } from "lucide-react"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { toast } from "sonner"
 
-import { FileDrop } from "@/components/file-drop"
 import { Section } from "@/components/section"
 import { StatusIndicator } from "@/components/status-indicator"
 import { Button } from "@/components/ui/button"
+import { Progress } from "@/components/ui/progress"
+import { Spinner } from "@/components/ui/spinner"
 import { queryKeys } from "@/hooks/queries"
 import { api, errorMessage } from "@/lib/api"
 import type { Workspace } from "@/lib/types"
@@ -103,8 +104,10 @@ export function PreprocessingPreview({ ws }: { ws: Workspace }) {
 export function CalibrationSection({ ws, disabled }: { ws: Workspace; disabled: boolean }) {
   const slug = ws.vendor.slug
   const queryClient = useQueryClient()
+  const inputRef = useRef<HTMLInputElement>(null)
   const [progress, setProgress] = useState<number | null>(null)
   const uploaded = ws.calibration.source === "uploaded"
+  const busy = progress != null
 
   const upload = useMutation({
     mutationFn: (files: File[]) => api.uploadCalibration(slug, files, setProgress),
@@ -130,23 +133,45 @@ export function CalibrationSection({ ws, disabled }: { ws: Workspace; disabled: 
         )
       }
     >
-      <FileDrop
-        directory
-        accept="image/png,image/jpeg"
-        disabled={disabled}
-        progress={progress}
-        title={progress != null ? "Uploading images…" : "Drop a folder of PNG or JPEG images"}
-        hint="100–500 images that resemble real inputs give the most accurate quantization."
-        action={uploaded ? "Replace folder" : "Choose folder"}
-        onFiles={(files) => {
-          const images = files.filter((f) => IMAGE_EXT.test(f.name))
-          if (!images.length) {
-            toast.error("That selection contains no .png, .jpg or .jpeg files.")
-            return
-          }
-          upload.mutate(images)
-        }}
-      />
+      <div className="flex flex-wrap items-center gap-3">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={disabled || busy}
+          onClick={() => inputRef.current?.click()}
+        >
+          {busy && <Spinner />}
+          {busy ? "Uploading…" : uploaded ? "Replace folder" : "Choose folder"}
+        </Button>
+        <input
+          ref={inputRef}
+          type="file"
+          multiple
+          {...{ webkitdirectory: "", directory: "" }}
+          className="hidden"
+          onChange={(e) => {
+            const files = Array.from(e.target.files ?? [])
+            e.currentTarget.value = ""
+            if (!files.length) return
+            const images = files.filter((f) => IMAGE_EXT.test(f.name))
+            if (!images.length) {
+              toast.error("That selection contains no .png, .jpg or .jpeg files.")
+              return
+            }
+            upload.mutate(images)
+          }}
+        />
+        {uploaded ? (
+          <span className="text-xs tabular-nums">
+            {ws.calibration.image_count} {ws.calibration.image_count === 1 ? "image" : "images"}
+          </span>
+        ) : (
+          <span className="text-muted-foreground text-xs">Synthetic fallback (no images uploaded)</span>
+        )}
+      </div>
+
+      {busy && <Progress value={Math.round((progress ?? 0) * 100)} className="h-1" aria-label="Upload progress" />}
     </Section>
   )
 }

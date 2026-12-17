@@ -1149,7 +1149,7 @@ def vendor_config_page(slug: str):
                         simplified_rel = str(model_profile["simplified_rel_path"])
                         with ui.row().classes("items-center gap-3 q-mt-xs"):
                             ui.label(
-                                f"● Simplified model saved: {simplified_rel} (original preserved at {current_path})"
+                                f"● Simplified model saved: {Path(simplified_rel).name} (original preserved at {Path(current_path).name})"
                             ).classes("text-sm text-positive")
                             if simplified_rel != current_path:
                                 async def _use_simplified_model(target_rel=simplified_rel):
@@ -1181,7 +1181,7 @@ def vendor_config_page(slug: str):
         def update_model_picker_ui():
             current_path = str(config.get("model", {}).get("path", "") or "").strip()
             model_pick_btn.set_text("Replace model" if current_path else "Choose ONNX model")
-            model_path_label.set_text(current_path if current_path else "No ONNX model selected")
+            model_path_label.set_text(Path(current_path).name if current_path else "No ONNX model selected")
             model_path_label.classes(
                 replace="model-picker-path" + ("" if current_path else " empty")
             )
@@ -1374,7 +1374,7 @@ def vendor_config_page(slug: str):
                     .on("click", js_handler=f"() => getHtmlElement({onnx_file_input.id}).click()")
                 )
                 model_path_label = ui.label(
-                    initial_model_path if initial_model_path else "No ONNX model selected"
+                    Path(initial_model_path).name if initial_model_path else "No ONNX model selected"
                 ).classes("model-picker-path" + ("" if initial_model_path else " empty"))
                 simplify_cb = ui.checkbox("Save simplified copy (.simplified.onnx)", value=False).classes(
                     "text-sm model-simplify-toggle"

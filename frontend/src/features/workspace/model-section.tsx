@@ -1,10 +1,12 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { toast } from "sonner"
 
-import { FileDrop } from "@/components/file-drop"
 import { Section } from "@/components/section"
+import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
+import { Progress } from "@/components/ui/progress"
+import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { queryKeys } from "@/hooks/queries"
@@ -15,6 +17,7 @@ import type { Workspace } from "@/lib/types"
 export function ModelSection({ ws, disabled }: { ws: Workspace; disabled: boolean }) {
   const slug = ws.vendor.slug
   const queryClient = useQueryClient()
+  const inputRef = useRef<HTMLInputElement>(null)
   const [progress, setProgress] = useState<number | null>(null)
   const [simplify, setSimplify] = useState(false)
 
@@ -33,18 +36,41 @@ export function ModelSection({ ws, disabled }: { ws: Workspace; disabled: boolea
   })
 
   const fileName = ws.model.path?.split("/").pop()
+  const busy = progress != null
 
   return (
-    <Section
-      title="Model"
-      description={
-        fileName ? (
-          <span className="text-foreground font-mono text-xs break-all">{ws.model.path}</span>
+    <Section title="Model" description="A self-contained .onnx file. Inputs are read from the graph.">
+      <div className="flex flex-wrap items-center gap-3">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={disabled || busy}
+          onClick={() => inputRef.current?.click()}
+        >
+          {busy && <Spinner />}
+          {busy ? "Uploading…" : fileName ? "Replace" : "Load"}
+        </Button>
+        <input
+          ref={inputRef}
+          type="file"
+          accept=".onnx"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0]
+            e.currentTarget.value = ""
+            if (file) upload.mutate(file)
+          }}
+        />
+        {fileName ? (
+          <span className="font-mono text-xs break-all">{fileName}</span>
         ) : (
-          "A self-contained .onnx file. Inputs are read from the graph."
-        )
-      }
-    >
+          <span className="text-muted-foreground text-xs">No model loaded</span>
+        )}
+      </div>
+
+      {busy && <Progress value={Math.round((progress ?? 0) * 100)} className="h-1" aria-label="Upload progress" />}
+
       {ws.model.inputs.length > 0 && (
         <div className="overflow-hidden rounded-md border">
           <Table>
@@ -69,16 +95,6 @@ export function ModelSection({ ws, disabled }: { ws: Workspace; disabled: boolea
       )}
 
       {ws.model.error && <p className="text-destructive text-sm">{ws.model.error}</p>}
-
-      <FileDrop
-        accept=".onnx"
-        disabled={disabled}
-        progress={progress}
-        title={progress != null ? "Uploading and inspecting…" : fileName ? "Drop a new .onnx file to replace it" : "Drop an .onnx file here"}
-        hint="External weight files are not supported."
-        action={fileName ? "Replace" : "Choose file"}
-        onFiles={([file]) => upload.mutate(file)}
-      />
 
       <div className="flex items-center gap-2">
         <Switch id="simplify" size="sm" checked={simplify} onCheckedChange={setSimplify} disabled={disabled} />

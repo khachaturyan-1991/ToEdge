@@ -75,6 +75,11 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                 with ui.column() as container:
                     pages.vendor_config_page('qualcomm')
                 client = container.client
+                picker_label = next(
+                    e for e in container.descendants()
+                    if isinstance(e, ui.label) and 'model-picker-path' in e._classes
+                )
+                self.assertEqual(picker_label.text, 'No ONNX model selected')
                 export = next(e for e in client.elements.values() if isinstance(e, ui.button) and e.text == 'Export')
                 self.assertIn('justify-between', export.parent_slot.parent._classes)
                 empty_readonly = [
@@ -95,10 +100,23 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual([i['name'] for i in cfg['model']['inputs']], [name for name, _ in specs])
                     self.assertTrue((root / cfg['model']['path']).is_file())
                     self.assertNotIn('..', cfg['model']['path'])
+                    self.assertRegex(cfg['model']['path'], r'^models/[0-9a-f]+/network\.onnx$')
+                    self.assertEqual(picker_label.text, 'network.onnx')
+                    self.assertNotIn('models/', picker_label.text)
                     self.assertEqual(export.enabled, enabled)
                     inputs = [e for e in client.elements.values() if isinstance(e, ui.input) and e.value == specs[0][0]]
                     self.assertTrue(inputs)
                     self.assertTrue(inputs[-1]._props['readonly'])
+
+                with ui.column() as reload_container:
+                    pages.vendor_config_page('qualcomm')
+                reloaded_picker = next(
+                    e for e in reload_container.descendants()
+                    if isinstance(e, ui.label) and 'model-picker-path' in e._classes
+                )
+                self.assertEqual(reloaded_picker.text, 'network.onnx')
+                self.assertNotIn('models/', reloaded_picker.text)
+                reload_container.delete()
 
                 png_data = make_png_bytes(6, 4)
 
