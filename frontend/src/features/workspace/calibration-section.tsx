@@ -108,6 +108,8 @@ export function CalibrationSection({ ws, disabled }: { ws: Workspace; disabled: 
   const [progress, setProgress] = useState<number | null>(null)
   const uploaded = ws.calibration.source === "uploaded"
   const busy = progress != null
+  const hasValidModel = Boolean(ws.model.path) && !ws.model.error
+  const inactive = disabled || busy || !hasValidModel
 
   const upload = useMutation({
     mutationFn: (files: File[]) => api.uploadCalibration(slug, files, setProgress),
@@ -138,7 +140,7 @@ export function CalibrationSection({ ws, disabled }: { ws: Workspace; disabled: 
           type="button"
           size="sm"
           variant="outline"
-          disabled={disabled || busy}
+          disabled={inactive}
           onClick={() => inputRef.current?.click()}
         >
           {busy && <Spinner />}
@@ -148,6 +150,7 @@ export function CalibrationSection({ ws, disabled }: { ws: Workspace; disabled: 
           ref={inputRef}
           type="file"
           multiple
+          disabled={inactive}
           {...{ webkitdirectory: "", directory: "" }}
           className="hidden"
           onChange={(e) => {
@@ -162,7 +165,9 @@ export function CalibrationSection({ ws, disabled }: { ws: Workspace; disabled: 
             upload.mutate(images)
           }}
         />
-        {uploaded ? (
+        {!hasValidModel ? (
+          <span className="text-muted-foreground text-xs">Load a model first</span>
+        ) : uploaded ? (
           <span className="text-xs tabular-nums">
             {ws.calibration.image_count} {ws.calibration.image_count === 1 ? "image" : "images"}
           </span>

@@ -2,9 +2,8 @@ import { ArrowLeft } from "lucide-react"
 import { Link, useParams } from "react-router"
 
 import { PageHeader } from "@/components/page-header"
-import { Panel, Section } from "@/components/section"
+import { Panel } from "@/components/section"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
@@ -57,6 +56,24 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
           </Link>
         }
         title={ws.vendor.title}
+        titleAddon={
+          <Select
+            value={ws.sdk.version}
+            onValueChange={(v) => update.mutate({ key: "docker_version", value: v })}
+            disabled={locked || ws.sdk.options.length < 2}
+          >
+            <SelectTrigger aria-label="SDK version" title={ws.sdk.image} className="h-8 w-auto min-w-28 font-mono text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {ws.sdk.options.map((v) => (
+                <SelectItem key={v} value={v}>
+                  {v}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        }
         description={ws.vendor.description}
         actions={
           <span className="text-muted-foreground flex items-center gap-2 text-xs" aria-live="polite">
@@ -71,6 +88,16 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
         }
       />
 
+      {ws.sdk.notice && (
+        <Alert>
+          <AlertDescription>
+            {ws.sdk.notice}{" "}
+            <Link to={`/sdks#${ws.vendor.slug}`} className="text-foreground underline underline-offset-4">
+              Open SDKs
+            </Link>
+          </AlertDescription>
+        </Alert>
+      )}
       {ws.load_warning && (
         <Alert>
           <AlertDescription>{ws.load_warning}</AlertDescription>
@@ -85,9 +112,14 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
 
       <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
         <Panel>
-          <ModelSection ws={ws} disabled={locked} />
-          {ws.vendor.uses_local_calibration && <CalibrationSection ws={ws} disabled={locked} />}
-          <SdkSection ws={ws} disabled={locked} onChange={(v) => update.mutate({ key: "docker_version", value: v })} />
+          {ws.vendor.uses_local_calibration ? (
+            <div className="grid grid-cols-1 divide-y lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:divide-x lg:divide-y-0">
+              <ModelSection ws={ws} disabled={locked} />
+              <CalibrationSection ws={ws} disabled={locked} />
+            </div>
+          ) : (
+            <ModelSection ws={ws} disabled={locked} />
+          )}
           <PreflightSection ws={ws} />
           <AnalyticsSection ws={ws} disabled={locked} />
           <ConfigSections
@@ -116,39 +148,6 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
         </div>
       </div>
     </div>
-  )
-}
-
-function SdkSection({ ws, disabled, onChange }: { ws: Workspace; disabled: boolean; onChange: (version: string) => void }) {
-  return (
-    <Section title="SDK">
-      <Field>
-        <FieldLabel htmlFor="sdk-version">Version</FieldLabel>
-        <Select value={ws.sdk.version} onValueChange={onChange} disabled={disabled || ws.sdk.options.length < 2}>
-          <SelectTrigger id="sdk-version" className="w-full sm:w-56">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {ws.sdk.options.map((v) => (
-              <SelectItem key={v} value={v}>
-                {v}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <FieldDescription>
-          Runs in <span className="text-foreground font-mono text-xs">{ws.sdk.image}</span>
-        </FieldDescription>
-        {ws.sdk.notice && (
-          <p className="text-xs text-amber-700 dark:text-amber-400">
-            {ws.sdk.notice}{" "}
-            <Link to={`/sdks#${ws.vendor.slug}`} className="text-foreground underline underline-offset-4">
-              Open SDKs
-            </Link>
-          </p>
-        )}
-      </Field>
-    </Section>
   )
 }
 

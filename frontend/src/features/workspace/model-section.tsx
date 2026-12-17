@@ -72,7 +72,7 @@ export function ModelSection({ ws, disabled }: { ws: Workspace; disabled: boolea
       {busy && <Progress value={Math.round((progress ?? 0) * 100)} className="h-1" aria-label="Upload progress" />}
 
       {ws.model.inputs.length > 0 && (
-        <div className="overflow-hidden rounded-md border">
+        <div className="overflow-x-auto rounded-md border">
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
