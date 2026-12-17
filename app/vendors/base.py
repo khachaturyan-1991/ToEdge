@@ -155,7 +155,7 @@ def validate_preprocessing_config(prep_cfg: object) -> str | None:
 
 def preprocessing_config_fields(
     *,
-    section: str = "Calibration",
+    section: str = "Image Preprocessing",
     icon: str = "tune",
     advanced: bool = False,
 ) -> list[dict]:
@@ -412,7 +412,7 @@ class VendorAdapter(ABC):
     @staticmethod
     def preprocessing_config_fields(
         *,
-        section: str = "Calibration",
+        section: str = "Image Preprocessing",
         icon: str = "tune",
         advanced: bool = False,
     ) -> list[dict]:

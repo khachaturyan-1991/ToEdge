@@ -1,9 +1,10 @@
-import { ArrowLeft } from "lucide-react"
+import { ArrowLeft, ChevronDown } from "lucide-react"
 import { Link, useParams } from "react-router"
 
 import { PageHeader } from "@/components/page-header"
-import { Panel } from "@/components/section"
+import { Panel, Section } from "@/components/section"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
@@ -12,8 +13,8 @@ import { errorMessage } from "@/lib/api"
 import type { Workspace } from "@/lib/types"
 
 import { AnalyticsSection } from "./analytics-section"
-import { CalibrationSection } from "./calibration-section"
-import { ConfigSections } from "./config-sections"
+import { CalibrationSection, PreprocessingPreview } from "./calibration-section"
+import { ConfigSections, FieldGrid, ModifiedCount } from "./config-sections"
 import { ExportPanel } from "./export-panel"
 import { ModelSection } from "./model-section"
 import { PreflightSection } from "./preflight-section"
@@ -47,10 +48,18 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
   const locked = ws.busy
   const targetField = ws.fields.find((f) => f.visible && f.type === "select" && HEADER_TARGET_KEYS.has(f.key))
   const remainingFields = ws.fields.filter((f) => f.key !== targetField?.key)
+  const isPreprocessingField = (f: (typeof remainingFields)[number]) =>
+    f.visible && !f.advanced && f.type !== "folder" && (f.section === "Image Preprocessing" || f.key.startsWith("calibration.preprocessing."))
   const isAnalyticsField = (f: (typeof remainingFields)[number]) =>
     ws.vendor.supports_analytics && (f.section === "Analytics" || f.key.startsWith("analytics."))
-  const analyticsFields = remainingFields.filter(isAnalyticsField)
-  const configFields = remainingFields.filter((f) => !isAnalyticsField(f))
+  const isOutputField = (f: (typeof remainingFields)[number]) =>
+    f.visible && !f.advanced && f.section === "Output"
+
+  const preprocessingFields = remainingFields.filter(isPreprocessingField)
+  const analyticsFields = remainingFields.filter((f) => !isPreprocessingField(f) && isAnalyticsField(f))
+  const outputFields = remainingFields.filter((f) => !isPreprocessingField(f) && !isAnalyticsField(f) && isOutputField(f))
+  const configFields = remainingFields.filter((f) => !isPreprocessingField(f) && !isAnalyticsField(f) && !isOutputField(f))
+  const onFieldChange = (key: string, value: unknown) => update.mutate({ key, value })
 
   return (
     <div className="space-y-8">
@@ -138,20 +147,56 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
             <ModelSection ws={ws} disabled={locked} />
           )}
           <PreflightSection ws={ws} />
+          {preprocessingFields.length > 0 && (
+            <Collapsible defaultOpen={false} className="group/prep">
+              <CollapsibleTrigger className="hover:bg-muted/40 focus-visible:bg-muted/40 flex w-full items-center gap-3 px-5 py-4 text-left transition-colors outline-none">
+                <span className="flex-1 text-sm font-medium">Image Preprocessing</span>
+                {preprocessingFields.some((f) => f.modified) ? (
+                  <ModifiedCount fields={preprocessingFields} />
+                ) : (
+                  <span className="text-muted-foreground text-xs">Defaults</span>
+                )}
+                <ChevronDown
+                  className="text-muted-foreground size-4 transition-transform group-data-[state=open]/prep:rotate-180"
+                  aria-hidden
+                />
+              </CollapsibleTrigger>
+              <CollapsibleContent className="space-y-4 px-5 pb-5">
+                <FieldGrid
+                  slug={ws.vendor.slug}
+                  fields={preprocessingFields}
+                  disabled={locked}
+                  onChange={onFieldChange}
+                  scriptRefreshKey=""
+                />
+                {ws.vendor.uses_local_calibration && <PreprocessingPreview ws={ws} />}
+              </CollapsibleContent>
+            </Collapsible>
+          )}
           <AnalyticsSection
             ws={ws}
             fields={analyticsFields}
             disabled={locked}
-            onChange={(key, value) => update.mutate({ key, value })}
+            onChange={onFieldChange}
           />
           <ConfigSections
-            ws={ws}
             slug={ws.vendor.slug}
             fields={configFields}
             advancedModified={ws.advanced_modified}
             disabled={locked}
-            onChange={(key, value) => update.mutate({ key, value })}
+            onChange={onFieldChange}
           />
+          {outputFields.length > 0 && (
+            <Section title="Output" meta={<ModifiedCount fields={outputFields} />}>
+              <FieldGrid
+                slug={ws.vendor.slug}
+                fields={outputFields}
+                disabled={locked}
+                onChange={onFieldChange}
+                scriptRefreshKey=""
+              />
+            </Section>
+          )}
         </Panel>
 
         <div className="contents xl:sticky xl:top-18 xl:block xl:space-y-4">

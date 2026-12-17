@@ -69,23 +69,33 @@ class HailoAnalyticsAdapterTests(unittest.TestCase):
             sec = field["section"]
             if not basic_sections or basic_sections[-1] != sec:
                 basic_sections.append(sec)
-        self.assertEqual(basic_sections, ["Hardware", "Calibration", "Analytics", "Output"])
+        self.assertEqual(
+            basic_sections,
+            ["Hardware", "Calibration", "Image Preprocessing", "Calibration", "Analytics", "Output"],
+        )
 
-        # Calibration section includes calibration.directory, preprocessing.*, and optimize.normalization.*
+        # Calibration section includes calibration.directory and optimize.normalization.*;
+        # Image Preprocessing section includes calibration.preprocessing.*
         calib_keys = [f["key"] for f in basic_fields if f["section"] == "Calibration"]
         self.assertEqual(
             calib_keys,
             [
                 "calibration.directory",
+                "optimize.normalization.mode",
+                "optimize.normalization.preset",
+                "optimize.normalization.mean",
+                "optimize.normalization.std",
+            ],
+        )
+        prep_keys = [f["key"] for f in basic_fields if f["section"] == "Image Preprocessing"]
+        self.assertEqual(
+            prep_keys,
+            [
                 "calibration.preprocessing.resize_strategy",
                 "calibration.preprocessing.interpolation",
                 "calibration.preprocessing.pad_value",
                 "calibration.preprocessing.pad_position",
                 "calibration.preprocessing.color_format",
-                "optimize.normalization.mode",
-                "optimize.normalization.preset",
-                "optimize.normalization.mean",
-                "optimize.normalization.std",
             ],
         )
 
@@ -665,9 +675,9 @@ class OnnxQuantSensitivityTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(qaihub.analytics_image_requirement_label())
 
         vendor_cases = (
-            ("qualcomm", QualcommAdapter, ["Calibration", "Analytics", "Output"], {}),
-            ("nxp", NxpAdapter, ["Target", "Calibration", "Analytics", "Output"], {"target": {"soc": "imx95"}}),
-            ("deepx", DeepxAdapter, ["Target", "Calibration", "Analytics", "Output"], {"target": {"npu": "DX-M1"}}),
+            ("qualcomm", QualcommAdapter, ["Calibration", "Image Preprocessing", "Analytics", "Output"], {}),
+            ("nxp", NxpAdapter, ["Target", "Calibration", "Image Preprocessing", "Analytics", "Output"], {"target": {"soc": "imx95"}}),
+            ("deepx", DeepxAdapter, ["Target", "Calibration", "Image Preprocessing", "Analytics", "Output"], {"target": {"npu": "DX-M1"}}),
         )
         for slug, adapter_cls, expected_basic_sections, base_cfg in vendor_cases:
             with self.subTest(vendor=slug), tempfile.TemporaryDirectory() as tmp:

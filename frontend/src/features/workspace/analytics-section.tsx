@@ -1,10 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ExternalLink, Sparkles, Square, Terminal } from "lucide-react"
+import { ChevronDown, ExternalLink, Sparkles, Square, Terminal } from "lucide-react"
 import { Link } from "react-router"
 import { toast } from "sonner"
 
 import { LogViewer } from "@/components/log-viewer"
-import { Section } from "@/components/section"
 import { StatusIndicator } from "@/components/status-indicator"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -92,11 +91,10 @@ export function AnalyticsSection({
   const analyticsFields = fields.filter((f) => f.visible && f.type !== "analytics_panel")
 
   return (
-    <Section
-      title="Layer noise & sensitivity analysis"
-      description={formatSampleStatus(summary)}
-      meta={
-        snap.is_running ? (
+    <Collapsible defaultOpen={snap.is_running} className="group/analytics">
+      <CollapsibleTrigger className="hover:bg-muted/40 focus-visible:bg-muted/40 flex w-full items-center gap-3 px-5 py-4 text-left transition-colors outline-none">
+        <span className="flex-1 text-sm font-medium">Layer noise & sensitivity analysis</span>
+        {snap.is_running ? (
           <StatusIndicator tone="info">Analyzing</StatusIndicator>
         ) : snap.is_stale ? (
           <StatusIndicator tone="warning">Stale</StatusIndicator>
@@ -104,19 +102,24 @@ export function AnalyticsSection({
           <StatusIndicator tone="success">Report ready</StatusIndicator>
         ) : (
           <StatusIndicator tone="neutral">Not run</StatusIndicator>
-        )
-      }
-    >
-      {analyticsFields.length > 0 && (
-        <FieldGrid
-          slug={slug}
-          fields={analyticsFields}
-          disabled={disabled || snap.is_running}
-          onChange={onChange}
-          scriptRefreshKey=""
+        )}
+        <ChevronDown
+          className="text-muted-foreground size-4 transition-transform group-data-[state=open]/analytics:rotate-180"
+          aria-hidden
         />
-      )}
-      <div className="space-y-3">
+      </CollapsibleTrigger>
+      <CollapsibleContent className="space-y-4 px-5 pb-5">
+        <p className="text-muted-foreground text-xs">{formatSampleStatus(summary)}</p>
+        {analyticsFields.length > 0 && (
+          <FieldGrid
+            slug={slug}
+            fields={analyticsFields}
+            disabled={disabled || snap.is_running}
+            onChange={onChange}
+            scriptRefreshKey=""
+          />
+        )}
+        <div className="space-y-3">
         {!snap.analytics_image_ready && (
           <Alert>
             <AlertDescription className="text-xs">
@@ -242,7 +245,8 @@ export function AnalyticsSection({
             </CollapsibleContent>
           </Collapsible>
         )}
-      </div>
-    </Section>
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
   )
 }

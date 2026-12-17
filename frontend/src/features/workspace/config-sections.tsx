@@ -8,10 +8,9 @@ import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Slider } from "@/components/ui/slider"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import type { ConfigField, Workspace } from "@/lib/types"
+import type { ConfigField } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-import { PreprocessingPreview } from "./calibration-section"
 import { ScriptFileControl } from "./script-section"
 
 /** Field types rendered by dedicated sections (calibration upload) or the classic UI (analytics, script files). */
@@ -21,14 +20,12 @@ type OnChange = (key: string, value: unknown) => void
 
 /** The vendor's declarative settings as panel sections; advanced ones collapse into a single section. */
 export function ConfigSections({
-  ws,
   slug,
   fields,
   advancedModified,
   disabled,
   onChange,
 }: {
-  ws: Workspace
   slug: string
   fields: ConfigField[]
   advancedModified: number
@@ -49,7 +46,6 @@ export function ConfigSections({
       {basic.map(([section, sectionFields]) => (
         <Section key={section} title={section} meta={<ModifiedCount fields={sectionFields} />}>
           <FieldGrid slug={slug} fields={sectionFields} disabled={disabled} onChange={onChange} scriptRefreshKey={scriptRefreshKey} />
-          {section === "Calibration" && ws.vendor.uses_local_calibration && <PreprocessingPreview ws={ws} />}
         </Section>
       ))}
 
@@ -101,7 +97,7 @@ export function FieldGrid({
   )
 }
 
-function ModifiedCount({ fields }: { fields: ConfigField[] }) {
+export function ModifiedCount({ fields }: { fields: ConfigField[] }) {
   const n = fields.filter((f) => f.modified).length
   return n ? <span className="text-muted-foreground text-xs">{n} changed from default</span> : null
 }
