@@ -49,7 +49,7 @@ export function ModelSection({ ws, disabled }: { ws: Workspace; disabled: boolea
         <Button
           type="button"
           size="sm"
-          variant="outline"
+          variant="secondary"
           disabled={disabled || busy}
           onClick={() => inputRef.current?.click()}
         >

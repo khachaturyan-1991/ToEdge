@@ -139,7 +139,7 @@ export function CalibrationSection({ ws, disabled }: { ws: Workspace; disabled: 
         <Button
           type="button"
           size="sm"
-          variant="outline"
+          variant="secondary"
           disabled={inactive}
           onClick={() => inputRef.current?.click()}
         >
