@@ -101,6 +101,47 @@ class ApiV1Tests(unittest.TestCase):
         self.assertTrue((self.root / body["result"]["model_path"]).is_file())
         self.assertFalse(any(p.name.startswith(".staging_") for p in (self.root / "models").iterdir()))
 
+    def test_model_upload_simplify_selects_simplified_and_falls_back_with_warning(self):
+        payload = _onnx_bytes()
+
+        def fake_profiler_ok(cmon_dir: Path, rel_path: str, simplify: bool) -> dict:
+            self.assertTrue(simplify)
+            orig = cmon_dir / rel_path
+            simp_rel = str(Path(rel_path).with_name("net.simplified.onnx"))
+            (cmon_dir / simp_rel).write_bytes(payload)
+            self.assertTrue(orig.is_file())
+            return {"ok": True, "simplified_rel_path": simp_rel, "warning": None}
+
+        with patch("app.services.uploads.run_onnx_profiler", side_effect=fake_profiler_ok):
+            res = self.client.put(
+                "/api/v1/vendors/nxp/model?filename=net.onnx&simplify=true",
+                content=payload,
+                headers={**HEADERS, "Content-Type": "application/octet-stream"},
+            )
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertTrue(body["result"]["model_path"].endswith("/net.simplified.onnx"))
+        self.assertIsNone(body["result"]["simplify_warning"])
+        self.assertEqual(body["workspace"]["model"]["path"], body["result"]["model_path"])
+        orig_path = Path(body["result"]["model_path"]).with_name("net.onnx")
+        self.assertTrue((self.root / orig_path).is_file())
+
+        def fake_profiler_skip(cmon_dir: Path, rel_path: str, simplify: bool) -> dict:
+            self.assertTrue(simplify)
+            return {"ok": True, "simplified_rel_path": None, "warning": "onnxsim not available"}
+
+        with patch("app.services.uploads.run_onnx_profiler", side_effect=fake_profiler_skip):
+            res2 = self.client.put(
+                "/api/v1/vendors/nxp/model?filename=net.onnx&simplify=true",
+                content=payload,
+                headers={**HEADERS, "Content-Type": "application/octet-stream"},
+            )
+        self.assertEqual(res2.status_code, 200, res2.text)
+        body2 = res2.json()
+        self.assertTrue(body2["result"]["model_path"].endswith("/net.onnx"))
+        self.assertEqual(body2["result"]["simplify_warning"], "onnxsim not available")
+        self.assertEqual(body2["workspace"]["model"]["path"], body2["result"]["model_path"])
+
     def test_model_upload_rejects_wrong_extension_and_oversize(self):
         res = self.client.put("/api/v1/vendors/nxp/model?filename=net.txt", content=b"x", headers=HEADERS)
         self.assertEqual(res.status_code, 400)

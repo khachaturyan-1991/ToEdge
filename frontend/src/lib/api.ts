@@ -85,7 +85,10 @@ export const api = {
   updateField: (slug: string, key: string, value: unknown) =>
     request<Workspace>(`/vendors/${enc(slug)}/config`, { method: "PATCH", body: JSON.stringify({ key, value }) }),
   uploadModel: (slug: string, file: File, simplify: boolean, onProgress?: UploadProgress) =>
-    upload<{ result: { model_path: string; model_error: string | null; applied_defaults: Record<string, unknown> }; workspace: Workspace }>(
+    upload<{
+      result: { model_path: string; model_error: string | null; applied_defaults: Record<string, unknown>; simplify_warning?: string | null }
+      workspace: Workspace
+    }>(
       "PUT",
       `/vendors/${enc(slug)}/model?filename=${enc(file.name)}&simplify=${simplify}`,
       file,

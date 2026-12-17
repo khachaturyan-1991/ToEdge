@@ -102,7 +102,20 @@ def publish_model(ws: Workspace, staged: StagedModel, *, simplify: bool = False)
         profile = {"ok": False, "warning": f"Model profiling failed: {exc}"}
     model_profile = profile if isinstance(profile, dict) and profile.get("ok") else None
 
-    model_error = select_model(ws, relative.as_posix(), inputs)
+    active_path = relative.as_posix()
+    simplify_warning: str | None = None
+    if simplify:
+        simplified_rel = str(profile.get("simplified_rel_path") or "").strip() if isinstance(profile, dict) else ""
+        simplified_file = (adapter.cmon_dir / simplified_rel) if simplified_rel else None
+        if simplified_file is not None and simplified_file.is_file() and simplified_file.stat().st_size > 0:
+            active_path = simplified_rel
+            inputs = inspect_inputs(simplified_file)
+        else:
+            simplify_warning = (
+                str(profile.get("warning") or "").strip() if isinstance(profile, dict) else ""
+            ) or "ONNX simplification was skipped."
+
+    model_error = select_model(ws, active_path, inputs)
     applied: dict[str, object] = {}
     updates = adapter.on_model_uploaded(ws.config, model_profile) or {}
     if isinstance(updates, dict) and updates:
@@ -111,11 +124,12 @@ def publish_model(ws: Workspace, staged: StagedModel, *, simplify: bool = False)
             applied[key] = value
         ws.config_mtime_ns = save_config(ws.config, ws.config_path)
     return {
-        "model_path": relative.as_posix(),
+        "model_path": active_path,
         "inputs": inputs,
         "model_error": model_error,
         "profile": profile if isinstance(profile, dict) else None,
         "applied_defaults": applied,
+        "simplify_warning": simplify_warning,
     }
 
 

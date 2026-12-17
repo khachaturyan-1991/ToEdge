@@ -28,6 +28,11 @@ export function ModelSection({ ws, disabled }: { ws: Workspace; disabled: boolea
     onSuccess: ({ result, workspace }) => {
       queryClient.setQueryData(queryKeys.workspace(slug), workspace)
       const applied = Object.keys(result.applied_defaults)
+      if (result.simplify_warning) {
+        toast.warning("Uploaded original model (simplification skipped)", {
+          description: result.simplify_warning,
+        })
+      }
       toast.success("Model uploaded", {
         description: applied.length ? `Defaults applied from the model: ${applied.join(", ")}` : undefined,
       })
@@ -99,7 +104,7 @@ export function ModelSection({ ws, disabled }: { ws: Workspace; disabled: boolea
       <div className="flex items-center gap-2">
         <Switch id="simplify" size="sm" checked={simplify} onCheckedChange={setSimplify} disabled={disabled} />
         <Label htmlFor="simplify" className="text-muted-foreground text-xs font-normal">
-          Also save an onnxsim-simplified copy on upload
+          Use simplified onnx
         </Label>
       </div>
     </Section>
