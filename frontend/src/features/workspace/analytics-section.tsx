@@ -12,7 +12,9 @@ import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { queryKeys } from "@/hooks/queries"
 import { api, errorMessage } from "@/lib/api"
-import type { AnalyticsSummary, Workspace } from "@/lib/types"
+import type { AnalyticsSummary, ConfigField, Workspace } from "@/lib/types"
+
+import { FieldGrid } from "./config-sections"
 
 function formatSampleStatus(summary: AnalyticsSummary | null): string {
   if (!summary) return "No analysis report generated yet."
@@ -29,7 +31,17 @@ function formatSampleStatus(summary: AnalyticsSummary | null): string {
   return parts.join(" · ") || "Analysis summary available."
 }
 
-export function AnalyticsSection({ ws, disabled }: { ws: Workspace; disabled: boolean }) {
+export function AnalyticsSection({
+  ws,
+  fields,
+  disabled,
+  onChange,
+}: {
+  ws: Workspace
+  fields: ConfigField[]
+  disabled: boolean
+  onChange: (key: string, value: unknown) => void
+}) {
   const slug = ws.vendor.slug
   const queryClient = useQueryClient()
 
@@ -77,6 +89,7 @@ export function AnalyticsSection({ ws, disabled }: { ws: Workspace; disabled: bo
   const sugLines = snap.suggestion?.lines ?? []
   const sugTarget = snap.suggestion?.target_key ?? ""
   const sugNote = snap.suggestion?.note ?? null
+  const analyticsFields = fields.filter((f) => f.visible && f.type !== "analytics_panel")
 
   return (
     <Section
@@ -94,6 +107,15 @@ export function AnalyticsSection({ ws, disabled }: { ws: Workspace; disabled: bo
         )
       }
     >
+      {analyticsFields.length > 0 && (
+        <FieldGrid
+          slug={slug}
+          fields={analyticsFields}
+          disabled={disabled || snap.is_running}
+          onChange={onChange}
+          scriptRefreshKey=""
+        />
+      )}
       <div className="space-y-3">
         {!snap.analytics_image_ready && (
           <Alert>

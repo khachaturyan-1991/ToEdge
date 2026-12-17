@@ -782,10 +782,7 @@ class HailoAdapter(VendorAdapter):
                 "section": "Compile",
                 "icon": "speed",
             },
-            *self.output_fields(
-                "Directory where compiled artifacts (.har, .hef, logs) are written.",
-                advanced=True,
-            ),
+            *self.output_fields(),
         ]
 
     def config_error(self, config: dict) -> str | None:

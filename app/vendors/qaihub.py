@@ -112,10 +112,7 @@ class QaiHubAdapter(VendorAdapter):
                 "section": "Target",
                 "icon": "tune",
             },
-            *self.output_fields(
-                "Directory where downloaded AI Hub compiled artifacts are written.",
-                advanced=True,
-            ),
+            *self.output_fields(),
         ]
 
     def config_error(self, config: dict) -> str | None:

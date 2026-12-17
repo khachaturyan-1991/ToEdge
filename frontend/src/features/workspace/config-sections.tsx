@@ -79,7 +79,7 @@ export function ConfigSections({
   )
 }
 
-function FieldGrid({
+export function FieldGrid({
   slug,
   fields,
   disabled,

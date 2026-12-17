@@ -60,7 +60,7 @@ class QualcommAdapter(VendorAdapter):
                 ),
             ),
             *self.quantization_fields(advanced=True),
-            *self.output_fields(advanced=True),
+            *self.output_fields(),
         ]
 
     @property

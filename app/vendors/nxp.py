@@ -83,10 +83,7 @@ class NxpAdapter(VendorAdapter):
                 "section": "Quantization",
                 "icon": "compress",
             },
-            *self.output_fields(
-                "Directory where compiled .tflite and SavedModel artifacts are written.",
-                advanced=True,
-            ),
+            *self.output_fields(),
         ]
 
     def config_error(self, config: dict) -> str | None:

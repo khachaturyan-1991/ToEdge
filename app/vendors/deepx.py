@@ -103,10 +103,7 @@ class DeepxAdapter(VendorAdapter):
                     "Only use None if your ONNX model handles raw [0, 255] input internally."
                 ),
             ),
-            *self.output_fields(
-                "Directory where compiled .dxnn and dx_config.json artifacts are written.",
-                advanced=True,
-            ),
+            *self.output_fields(),
         ]
 
     def config_error(self, config: dict) -> str | None:

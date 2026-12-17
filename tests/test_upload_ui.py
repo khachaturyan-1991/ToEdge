@@ -579,9 +579,10 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                             *prep_labels,
                             'Calibration Sample Count',
                             'Quantization Sensitivity Analysis',
+                            'Output Name',
                         },
                     ),
-                    ('qaihub', QaiHubAdapter, {'Target Device'}),
+                    ('qaihub', QaiHubAdapter, {'Target Device', 'Output Name'}),
                     (
                         'hailo',
                         HailoAdapter,
@@ -597,6 +598,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                             'Analysis Dataset Folder',
                             'Analysis Batch Size',
                             'Layer Noise & Sensitivity Analysis',
+                            'Output Name',
                         },
                     ),
                     (
@@ -608,6 +610,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                             *prep_labels,
                             'Calibration Sample Count',
                             'Quantization Sensitivity Analysis',
+                            'Output Name',
                         },
                     ),
                     (
@@ -619,6 +622,7 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
                             *prep_labels,
                             'Calibration Sample Count',
                             'Quantization Sensitivity Analysis',
+                            'Output Name',
                         },
                     ),
                 ):

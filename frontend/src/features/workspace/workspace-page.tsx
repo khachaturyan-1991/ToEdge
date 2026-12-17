@@ -46,6 +46,11 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
   const update = useUpdateField(ws.vendor.slug)
   const locked = ws.busy
   const targetField = ws.fields.find((f) => f.visible && f.type === "select" && HEADER_TARGET_KEYS.has(f.key))
+  const remainingFields = ws.fields.filter((f) => f.key !== targetField?.key)
+  const isAnalyticsField = (f: (typeof remainingFields)[number]) =>
+    ws.vendor.supports_analytics && (f.section === "Analytics" || f.key.startsWith("analytics."))
+  const analyticsFields = remainingFields.filter(isAnalyticsField)
+  const configFields = remainingFields.filter((f) => !isAnalyticsField(f))
 
   return (
     <div className="space-y-8">
@@ -133,11 +138,16 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
             <ModelSection ws={ws} disabled={locked} />
           )}
           <PreflightSection ws={ws} />
-          <AnalyticsSection ws={ws} disabled={locked} />
+          <AnalyticsSection
+            ws={ws}
+            fields={analyticsFields}
+            disabled={locked}
+            onChange={(key, value) => update.mutate({ key, value })}
+          />
           <ConfigSections
             ws={ws}
             slug={ws.vendor.slug}
-            fields={ws.fields.filter((f) => f.key !== targetField?.key)}
+            fields={configFields}
             advancedModified={ws.advanced_modified}
             disabled={locked}
             onChange={(key, value) => update.mutate({ key, value })}

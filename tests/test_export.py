@@ -98,7 +98,8 @@ class ExportTests(unittest.TestCase):
         self.assertIn('optimize.model_script', keys)
         self.assertIn('optimize.flavor.optimization_level', keys)
         self.assertNotIn('quantization.weights_bitwidth', keys)
-        self.assertIn('output.directory', keys)
+        self.assertIn('output.name', keys)
+        self.assertNotIn('output.directory', keys)
         self.assertEqual(adapter.docker_volumes(Path('.'))[str(root)]['bind'], '/workspace/cmon')
         self.assertEqual(adapter.docker_command(Path('/workspace/cmon/config.yaml')),
                          ['python3', '-m', 'app.convert', '--config', '/workspace/cmon/config.yaml'])
@@ -115,7 +116,8 @@ class ExportTests(unittest.TestCase):
         self.assertIn('calibration.directory', keys)
         self.assertIn('quantization.weights_bitwidth', keys)
         self.assertNotIn('quantization.float_bitwidth', keys)
-        self.assertIn('output.directory', keys)
+        self.assertIn('output.name', keys)
+        self.assertNotIn('output.directory', keys)
         self.assertEqual(adapter.docker_volumes(Path('.'))[str(root)]['bind'], '/workspace/cmon')
         self.assertEqual(adapter.docker_command(Path('/workspace/cmon/config.yaml')),
                          ['python', '/workspace/cmon/app/convert.py', '--config', '/workspace/cmon/config.yaml'])
@@ -2046,8 +2048,9 @@ class ExportTests(unittest.TestCase):
                 *prep_top,
                 "analytics.data_count",
                 "analytics.action",
+                "output.name",
             ],
-            "qaihub": ["target.device"],
+            "qaihub": ["target.device", "output.name"],
             "hailo": [
                 "hardware.hw_arch",
                 "calibration.directory",
@@ -2060,6 +2063,7 @@ class ExportTests(unittest.TestCase):
                 "analytics.dataset_directory",
                 "analytics.batch_size",
                 "analytics.action",
+                "output.name",
             ],
             "nxp": [
                 "target.soc",
@@ -2067,6 +2071,7 @@ class ExportTests(unittest.TestCase):
                 *prep_top,
                 "analytics.data_count",
                 "analytics.action",
+                "output.name",
             ],
             "deepx": [
                 "target.npu",
@@ -2074,6 +2079,7 @@ class ExportTests(unittest.TestCase):
                 *prep_top,
                 "analytics.data_count",
                 "analytics.action",
+                "output.name",
             ],
         }
         expected_required = {
@@ -2090,8 +2096,9 @@ class ExportTests(unittest.TestCase):
             req_keys = [f["key"] for f in adp.config_fields if f.get("required", False)]
             self.assertEqual(top_keys, expected_top[slug], f"Unexpected top fields for {slug}")
             self.assertEqual(req_keys, expected_required[slug], f"Unexpected required fields for {slug}")
-            self.assertIn("output.directory", adv_keys)
-            self.assertIn("output.name", adv_keys)
+            self.assertNotIn("output.directory", adv_keys)
+            self.assertNotIn("output.directory", top_keys)
+            self.assertIn("output.name", top_keys)
             if "calibration.directory" in top_keys:
                 cal_field = next(f for f in adp.config_fields if f["key"] == "calibration.directory")
                 self.assertIn("synthetic", cal_field["help"].lower())
@@ -2129,7 +2136,7 @@ class ExportTests(unittest.TestCase):
             nxp_adp.count_modified_advanced_fields(
                 {"quantization": {"weights_bitwidth": 16, "act_bitwidth": 16}, "output": {"directory": "output/", "name": "custom"}}
             ),
-            3,
+            2,
         )
         self.assertTrue(nxp_adp.has_advanced_config_error({"quantization": {"weights_bitwidth": 8, "act_bitwidth": 16}}))
 
@@ -2156,7 +2163,7 @@ class ExportTests(unittest.TestCase):
             snap_cfg = load_config(str(djob._job_dir / "config.yaml"))
             self.assertEqual(snap_cfg["calibration"]["method"], "ema")
             self.assertEqual(snap_cfg["calibration"]["num_samples"], 32)
-            self.assertEqual(snap_cfg["output"]["name"], "model")
+            self.assertTrue(snap_cfg["output"]["directory"].startswith("output/runs/"))
 
     def test_dynamic_batch_pinning_across_config_and_all_five_vendor_workers(self):
         from types import SimpleNamespace

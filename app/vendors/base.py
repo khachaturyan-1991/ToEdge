@@ -548,22 +548,8 @@ class VendorAdapter(ABC):
         ]
 
     @staticmethod
-    def output_fields(
-        dir_help: str = "Directory where compiled artifacts are written.",
-        advanced: bool = True,
-    ) -> list[dict]:
+    def output_fields(advanced: bool = False) -> list[dict]:
         return [
-            {
-                "key": "output.directory",
-                "label": "Output Directory",
-                "type": "text",
-                "default": "output/",
-                "advanced": advanced,
-                "required": False,
-                "help": dir_help,
-                "section": "Output",
-                "icon": "folder_open",
-            },
             {
                 "key": "output.name",
                 "label": "Output Name",
