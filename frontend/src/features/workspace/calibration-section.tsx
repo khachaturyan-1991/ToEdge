@@ -126,7 +126,7 @@ export function CalibrationSection({ ws, disabled }: { ws: Workspace; disabled: 
   return (
     <Section
       title="Calibration data"
-      description={ws.calibration.summary}
+      description={uploaded ? "PNG or JPEG images used for quantization." : ws.calibration.summary}
       meta={
         uploaded ? (
           <StatusIndicator tone="success">Uploaded</StatusIndicator>
