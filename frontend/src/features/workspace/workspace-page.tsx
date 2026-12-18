@@ -17,7 +17,6 @@ import { CalibrationSection, PreprocessingPreview } from "./calibration-section"
 import { ConfigSections, FieldGrid, ModifiedCount } from "./config-sections"
 import { ExportPanel } from "./export-panel"
 import { ModelSection } from "./model-section"
-import { PreflightSection } from "./preflight-section"
 
 export function WorkspacePage() {
   const { slug = "" } = useParams()
@@ -146,7 +145,6 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
           ) : (
             <ModelSection ws={ws} disabled={locked} />
           )}
-          <PreflightSection ws={ws} />
           {preprocessingFields.length > 0 && (
             <Collapsible defaultOpen={false} className="group/prep">
               <CollapsibleTrigger className="hover:bg-muted/40 focus-visible:bg-muted/40 flex w-full items-center gap-3 px-5 py-4 text-left transition-colors outline-none">

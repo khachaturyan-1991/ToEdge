@@ -113,10 +113,14 @@ def _matches(actual: object, expected: object) -> bool:
 
 
 def is_field_visible(config: dict, fdef: dict) -> bool:
-    """Evaluate a field's `visible_when=(key, expected)` rule against `config`."""
+    """Evaluate a field's `visible_when=(key, expected)` or list of rules against `config`."""
     rule = fdef.get("visible_when")
-    if isinstance(rule, (tuple, list)) and len(rule) == 2:
+    if isinstance(rule, (tuple, list)) and len(rule) == 2 and isinstance(rule[0], str):
         return _matches(get_nested(config, rule[0]), rule[1])
+    if isinstance(rule, (tuple, list)) and all(
+        isinstance(r, (tuple, list)) and len(r) == 2 and isinstance(r[0], str) for r in rule
+    ):
+        return all(_matches(get_nested(config, r[0]), r[1]) for r in rule)
     return True
 
 
@@ -282,31 +286,33 @@ def serialize_fields(ws: Workspace) -> list[dict]:
         options = list(options_fn(ws.docker_version)) if callable(options_fn) else list(fdef.get("options") or [])
         option_labels = fdef.get("option_labels") or {}
         level_labels = fdef.get("level_labels") or {}
-        out.append(
-            {
-                "key": fdef["key"],
-                "label": fdef["label"],
-                "type": ftype,
-                "help": fdef.get("help") or "",
-                "section": fdef.get("section", "General"),
-                "advanced": bool(fdef.get("advanced", False)),
-                "required": not (fdef.get("optional") and not fdef.get("required", False)),
-                "options": [
-                    {"value": opt, "label": str(option_labels.get(opt, opt))}
-                    for opt in options
-                ],
-                "min": fdef.get("min"),
-                "max": fdef.get("max"),
-                "step": fdef.get("step"),
-                "level_labels": {str(k): str(v) for k, v in level_labels.items()},
-                "accept": fdef.get("accept"),
-                "value": value,
-                "default": default,
-                "modified": ftype not in _NON_RESETTABLE_TYPES and not _same_value(value, default),
-                "visible": is_field_visible(config, fdef),
-                "warning": field_warning(config, fdef),
-            }
-        )
+        entry = {
+            "key": fdef["key"],
+            "label": fdef["label"],
+            "type": ftype,
+            "help": fdef.get("help") or "",
+            "section": fdef.get("section", "General"),
+            "advanced": bool(fdef.get("advanced", False)),
+            "required": not (fdef.get("optional") and not fdef.get("required", False)),
+            "options": [
+                {"value": opt, "label": str(option_labels.get(opt, opt))}
+                for opt in options
+            ],
+            "min": fdef.get("min"),
+            "max": fdef.get("max"),
+            "step": fdef.get("step"),
+            "level_labels": {str(k): str(v) for k, v in level_labels.items()},
+            "accept": fdef.get("accept"),
+            "value": value,
+            "default": default,
+            "modified": ftype not in _NON_RESETTABLE_TYPES and not _same_value(value, default),
+            "visible": is_field_visible(config, fdef),
+            "warning": field_warning(config, fdef),
+        }
+        if ftype == "checkbox":
+            entry["checked_value"] = fdef.get("checked_value", True)
+            entry["unchecked_value"] = fdef.get("unchecked_value", False)
+        out.append(entry)
     return out
 
 

@@ -619,33 +619,32 @@ class HailoAdapter(VendorAdapter):
             *self.preprocessing_config_fields(),
             {
                 "key": "optimize.normalization.mode",
-                "label": "Normalization Ownership",
-                "type": "select",
-                "options": ["ui", "script"],
-                "option_labels": {
-                    "ui": "UI-managed normalization",
-                    "script": "Preserve uploaded .alls script",
-                },
+                "label": "Insert normalization from UI",
+                "type": "checkbox",
                 "default": "ui",
+                "checked_value": "ui",
+                "unchecked_value": "script",
                 "required": False,
-                "advanced": False,
+                "advanced": True,
                 "help": (
-                    "Choose whether ToEdge patches normalization(...) in memory from UI presets "
-                    "or preserves the uploaded .alls normalization commands untouched."
+                    "When checked, ToEdge patches normalization(...) in memory from UI presets; "
+                    "when unchecked, uploaded .alls normalization commands are preserved untouched."
                 ),
-                "section": "Calibration",
+                "section": "Optimization",
                 "icon": "tune",
             },
             *[
                 {**f, "visible_when": ("optimize.normalization.mode", "ui")}
                 if f["key"] == "optimize.normalization.preset"
+                else {**f, "visible_when": [("optimize.normalization.mode", "ui"), f["visible_when"]]}
+                if "visible_when" in f
                 else f
                 for f in normalization_config_fields(
                     "optimize.normalization",
                     none_warning=HAILO_NORMALIZATION_NONE_WARNING,
-                    section="Calibration",
+                    section="Optimization",
                     icon="tune",
-                    advanced=False,
+                    advanced=True,
                 )
             ],
             {

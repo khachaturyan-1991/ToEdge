@@ -222,6 +222,40 @@ class HailoAllsNormalizationTests(unittest.TestCase):
                     api_v1.download_effective_script("qualcomm")
                 self.assertEqual(ctx.exception.status_code, 404)
 
+    def test_hailo_normalization_checkbox_and_advanced_visibility(self):
+        from app.services import workspace as ws_service
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon = Path(tmp)
+
+            class TestHailoAdapter(HailoAdapter):
+                @property
+                def active_config_path(self) -> Path:
+                    return cmon / "config.yaml"
+
+            adapter = TestHailoAdapter()
+            ws = ws_service.open_workspace(adapter, persist=False)
+            fields = {f["key"]: f for f in ws_service.serialize_fields(ws)}
+
+            mode = fields["optimize.normalization.mode"]
+            self.assertEqual(mode["type"], "checkbox")
+            self.assertEqual(mode["label"], "Insert normalization from UI")
+            self.assertEqual(mode["checked_value"], "ui")
+            self.assertEqual(mode["unchecked_value"], "script")
+            self.assertTrue(mode["advanced"])
+            self.assertEqual(mode["section"], "Optimization")
+
+            for key in ("optimize.normalization.preset", "optimize.normalization.mean", "optimize.normalization.std"):
+                self.assertTrue(fields[key]["advanced"])
+                self.assertEqual(fields[key]["section"], "Optimization")
+
+            # When mode == "script" and preset == "custom", preset/mean/std are all hidden
+            ws.config["optimize"] = {"normalization": {"mode": "script", "preset": "custom"}}
+            fields_script = {f["key"]: f for f in ws_service.serialize_fields(ws)}
+            self.assertFalse(fields_script["optimize.normalization.preset"]["visible"])
+            self.assertFalse(fields_script["optimize.normalization.mean"]["visible"])
+            self.assertFalse(fields_script["optimize.normalization.std"]["visible"])
+
 
 if __name__ == "__main__":
     unittest.main()

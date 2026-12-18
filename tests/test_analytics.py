@@ -69,22 +69,13 @@ class HailoAnalyticsAdapterTests(unittest.TestCase):
                 basic_sections.append(sec)
         self.assertEqual(
             basic_sections,
-            ["Hardware", "Calibration", "Image Preprocessing", "Calibration", "Analytics", "Output"],
+            ["Hardware", "Calibration", "Image Preprocessing", "Analytics", "Output"],
         )
 
-        # Calibration section includes calibration.directory and optimize.normalization.*;
+        # Calibration section includes calibration.directory;
         # Image Preprocessing section includes calibration.preprocessing.*
         calib_keys = [f["key"] for f in basic_fields if f["section"] == "Calibration"]
-        self.assertEqual(
-            calib_keys,
-            [
-                "calibration.directory",
-                "optimize.normalization.mode",
-                "optimize.normalization.preset",
-                "optimize.normalization.mean",
-                "optimize.normalization.std",
-            ],
-        )
+        self.assertEqual(calib_keys, ["calibration.directory"])
         prep_keys = [f["key"] for f in basic_fields if f["section"] == "Image Preprocessing"]
         self.assertEqual(
             prep_keys,

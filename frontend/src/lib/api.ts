@@ -4,7 +4,6 @@ import type {
   EffectiveScriptPayload,
   ExportSnapshot,
   HistoryRow,
-  PreflightSnapshot,
   RunDetail,
   SdkOverview,
   SdkStatus,
@@ -111,9 +110,6 @@ export const api = {
       file,
       onProgress,
     ),
-
-  preflight: (slug: string, refresh = false) =>
-    request<PreflightSnapshot>(`/vendors/${enc(slug)}/preflight?refresh=${refresh}`),
 
   analytics: (slug: string) => request<AnalyticsSnapshot>(`/vendors/${enc(slug)}/analytics`),
   startAnalytics: (slug: string) => request<AnalyticsSnapshot>(`/vendors/${enc(slug)}/analytics`, { method: "POST" }),

@@ -2,6 +2,7 @@ import { ChevronDown, RotateCcw } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 
 import { Section } from "@/components/section"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
@@ -199,6 +200,17 @@ function FieldControl({
       return <SelectControl id={id} field={field} disabled={disabled} onChange={onChange} />
     case "slider":
       return <SliderControl id={id} field={field} disabled={disabled} onChange={onChange} />
+    case "checkbox":
+      return (
+        <Checkbox
+          id={id}
+          checked={field.value === (field.checked_value ?? true)}
+          disabled={disabled}
+          onCheckedChange={(c) =>
+            onChange(field.key, c === true ? (field.checked_value ?? true) : (field.unchecked_value ?? false))
+          }
+        />
+      )
     case "number":
       return <TextControl id={id} field={field} disabled={disabled} onChange={onChange} numeric />
     case "file":
