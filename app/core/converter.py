@@ -1209,7 +1209,7 @@ class ConversionJob:
             uses_local_cal = (
                 real_adapter.uses_local_calibration
                 if real_adapter is not None
-                else (self.vendor_slug in ('qualcomm', 'hailo', 'nxp', 'deepx'))
+                else (self.vendor_slug in ('qualcomm', 'hailo', 'nxp', 'deepx', 'axelera'))
             )
 
             cal_source: str = 'none'

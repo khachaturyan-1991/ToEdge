@@ -33,6 +33,7 @@ RUN mkdir -p \
     vendor_containers/hailo/cmon \
     vendor_containers/nxp/cmon \
     vendor_containers/deepx/cmon \
+    vendor_containers/axelera/cmon \
     vendor_containers/onnx/cmon
 
 EXPOSE 8080

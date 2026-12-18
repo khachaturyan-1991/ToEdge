@@ -14,7 +14,7 @@ from app.core.workspace_paths import is_approved_artifact_path
 from app.services.recipes import dump_recipe_yaml, resolve_history_recipe
 
 # Vendors whose primary artifact is a single file even when companions are recorded.
-SINGLE_FILE_DOWNLOAD_VENDORS = ("hailo", "nxp", "deepx")
+SINGLE_FILE_DOWNLOAD_VENDORS = ("hailo", "nxp", "deepx", "axelera")
 
 
 def build_history_recipe_response(run_id: str, db_path: Path | str | None = None) -> PlainTextResponse:

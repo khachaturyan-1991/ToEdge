@@ -22,6 +22,7 @@ PROHIBITED_TRACKED_SUFFIXES: frozenset[str] = frozenset({
     ".hef",
     ".har",
     ".dxnn",
+    ".axm",
     ".dlc",
     ".tflite",
     ".bin",
@@ -42,6 +43,7 @@ DOCKERFILES_TO_CHECK: tuple[Path, ...] = (
     REPO_ROOT / "vendor_containers" / "hailo" / "Dockerfile",
     REPO_ROOT / "vendor_containers" / "nxp" / "Dockerfile",
     REPO_ROOT / "vendor_containers" / "deepx" / "Dockerfile",
+    REPO_ROOT / "vendor_containers" / "axelera" / "Dockerfile",
     REPO_ROOT / "vendor_containers" / "onnx" / "Dockerfile",
 )
 

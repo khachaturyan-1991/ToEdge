@@ -5,7 +5,7 @@ Pre-publication repository & Git history hygiene scanner for ToEdge.
 Checks tracked files (or a specified directory tree) for:
 1. Personal host filesystem paths (e.g. `/Users/<username>/...` or `/home/<username>/...`,
    excluding standard container paths like `/home/ubuntu` or `/Users/<user>` placeholders).
-2. Tracked archive/binary blobs (`.zip`, `.whl`, `.tar.gz`, `.tgz`, `.7z`, `.onnx`, `.hef`, `.dlc`, `.dxnn`).
+2. Tracked archive/binary blobs (`.zip`, `.whl`, `.tar.gz`, `.tgz`, `.7z`, `.onnx`, `.hef`, `.dlc`, `.dxnn`, `.axm`).
 3. Tracked active configuration or runtime files (`vendor_containers/*/cmon/config.yaml`, `.env`, `client.ini`).
 4. Hardcoded token/secret patterns.
 
@@ -33,6 +33,7 @@ FORBIDDEN_EXTENSIONS = {
     ".har",
     ".dlc",
     ".dxnn",
+    ".axm",
     ".tflite",
 }
 

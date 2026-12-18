@@ -14,6 +14,7 @@ from app.core.docker_runner import (
     remove_vendor_images,
 )
 from app.core.image_builder import (
+    DEFAULT_AXELERA_SDK_VERSION,
     DEFAULT_DX_COM_VERSION,
     ImageBuildJob,
     available_disk_gb,
@@ -112,6 +113,9 @@ def build_target_tag(target: SdkTarget) -> tuple[str, dict[str, str]]:
     if target.slug == "deepx":
         version = (os.environ.get("DX_COM_VERSION") or "").strip() or DEFAULT_DX_COM_VERSION
         return target.default_tag, {"DX_COM_VERSION": version}
+    if target.slug == "axelera":
+        version = (os.environ.get("AXELERA_SDK_VERSION") or "").strip() or DEFAULT_AXELERA_SDK_VERSION
+        return target.default_tag, {"AXELERA_SDK_VERSION": version}
     return target.default_tag, {}
 
 

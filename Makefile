@@ -1,4 +1,4 @@
-.PHONY: setup up down build-ui web web-dev build-qualcomm build-qairt build-qaihub build-hailo build-nxp build-deepx build-onnx test audit-deps reference-example
+.PHONY: setup up down build-ui web web-dev build-qualcomm build-qairt build-qaihub build-hailo build-nxp build-deepx build-axelera build-onnx test audit-deps reference-example
 
 setup:
 	./setup.sh
@@ -39,6 +39,9 @@ build-nxp: setup
 
 build-deepx: setup
 	docker compose -f vendor_containers/deepx/compose.yaml build deepx
+
+build-axelera: setup
+	docker compose -f vendor_containers/axelera/compose.yaml build axelera
 
 build-onnx: setup
 	docker compose -f vendor_containers/onnx/compose.yaml build onnx

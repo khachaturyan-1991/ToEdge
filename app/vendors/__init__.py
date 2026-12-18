@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from app.vendors.axelera import AxeleraAdapter
 from app.vendors.base import VendorAdapter
 from app.vendors.deepx import DeepxAdapter
 from app.vendors.hailo import HailoAdapter
@@ -18,6 +19,7 @@ def get_vendor_adapters() -> dict[str, VendorAdapter]:
         HailoAdapter(),
         NxpAdapter(),
         DeepxAdapter(),
+        AxeleraAdapter(),
     ]
     return {adapter.slug: adapter for adapter in adapters}
 
@@ -37,6 +39,7 @@ def build_vendor_registry() -> dict[str, dict]:
 
 
 __all__ = [
+    "AxeleraAdapter",
     "DeepxAdapter",
     "HailoAdapter",
     "NxpAdapter",

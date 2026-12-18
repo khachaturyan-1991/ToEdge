@@ -26,6 +26,9 @@ DIRS=(
     "vendor_containers/deepx/cmon/models"
     "vendor_containers/deepx/cmon/calibration/images"
     "vendor_containers/deepx/cmon/output"
+    "vendor_containers/axelera/cmon/models"
+    "vendor_containers/axelera/cmon/calibration/images"
+    "vendor_containers/axelera/cmon/output"
 )
 
 for dir in "${DIRS[@]}"; do
@@ -33,7 +36,7 @@ for dir in "${DIRS[@]}"; do
     chmod 755 "$dir"
 done
 
-for vendor in qualcomm qaihub hailo nxp deepx; do
+for vendor in qualcomm qaihub hailo nxp deepx axelera; do
     cfg="vendor_containers/${vendor}/cmon/config.yaml"
     tmpl="config_templates/${vendor}.yaml"
     if [ ! -f "$cfg" ] && [ -f "$tmpl" ]; then

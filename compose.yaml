@@ -25,6 +25,8 @@ services:
       - NXP_IMAGE=${NXP_IMAGE:-nxp-local:1.0}
       - DEEPX_IMAGE=${DEEPX_IMAGE:-deepx-local:1.0}
       - DX_COM_VERSION=${DX_COM_VERSION:-2.4.1}
+      - AXELERA_IMAGE=${AXELERA_IMAGE:-axelera-local:1.9.0}
+      - AXELERA_SDK_VERSION=${AXELERA_SDK_VERSION:-1.9.0}
       - TARGET_PLATFORM=${TARGET_PLATFORM:-linux/amd64}
       - WORKER_MEM_LIMIT=${WORKER_MEM_LIMIT:-}
       - HOST_UID=${HOST_UID:-}
@@ -43,5 +45,16 @@ services:
       dockerfile: Dockerfile
     platform: ${TARGET_PLATFORM:-linux/amd64}
     image: ${NXP_IMAGE:-nxp-local:1.0}
+    command: ["true"]
+    restart: "no"
+
+  axelera:
+    build:
+      context: ./vendor_containers/axelera
+      dockerfile: Dockerfile
+      args:
+        AXELERA_SDK_VERSION: ${AXELERA_SDK_VERSION:-1.9.0}
+    platform: ${TARGET_PLATFORM:-linux/amd64}
+    image: ${AXELERA_IMAGE:-axelera-local:1.9.0}
     command: ["true"]
     restart: "no"

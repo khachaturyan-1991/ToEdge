@@ -36,6 +36,7 @@ def redact_secret(text: str, secret: str | None) -> str:
     return cleaned_text.replace(cleaned_secret, "***REDACTED***")
 
 DEFAULT_DX_COM_VERSION = "2.4.1"
+DEFAULT_AXELERA_SDK_VERSION = "1.9.0"
 
 SUPPORTED_SDK_VERSIONS: dict[str, tuple[str, ...]] = {
     "qualcomm": ("2.45", "2.45.0.260326"),
@@ -43,6 +44,7 @@ SUPPORTED_SDK_VERSIONS: dict[str, tuple[str, ...]] = {
     "hailo": ("5.3", "5.3.0", "5.5", "5.5.0"),
     "nxp": ("1.0",),
     "deepx": ("1.0", "2.5.0", "2.4.1", "2.4.0", "2.3.0"),
+    "axelera": ("1.9.0",),
 }
 
 

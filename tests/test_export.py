@@ -960,8 +960,8 @@ class ExportTests(unittest.TestCase):
 
         registry = build_vendor_registry()
         adapters = get_vendor_adapters()
-        self.assertEqual(set(registry.keys()), {'qualcomm', 'qaihub', 'hailo', 'nxp', 'deepx'})
-        self.assertEqual(set(adapters.keys()), {'qualcomm', 'qaihub', 'hailo', 'nxp', 'deepx'})
+        self.assertEqual(set(registry.keys()), {'qualcomm', 'qaihub', 'hailo', 'nxp', 'deepx', 'axelera'})
+        self.assertEqual(set(adapters.keys()), {'qualcomm', 'qaihub', 'hailo', 'nxp', 'deepx', 'axelera'})
 
         for slug, entry in registry.items():
             adapter = adapters[slug]
@@ -978,6 +978,7 @@ class ExportTests(unittest.TestCase):
             'hailo': {'hardware': {'hw_arch': 'hailo10h'}, 'optimize': {'flavor': {'optimization_level': 2, 'compression_level': 1}}},
             'nxp': {'quantization': {'weights_bitwidth': 8, 'act_bitwidth': 8}},
             'deepx': {'target': {'npu': 'DX-M1'}, 'calibration': {'method': 'ema'}},
+            'axelera': {'target': {'aipu_cores_used': 2, 'resources_used': 0.5}},
         }
         for slug, cfg in sample_configs.items():
             adapter = get_vendor_adapter(slug)
@@ -991,6 +992,7 @@ class ExportTests(unittest.TestCase):
                 ('hailo', '.hef'),
                 ('nxp', '.tflite'),
                 ('deepx', '.dxnn'),
+                ('axelera', '.axm'),
             ):
                 adapter = get_vendor_adapter(slug)
                 primary, _ = adapter.artifact_candidates(out_dir, 'net', {})

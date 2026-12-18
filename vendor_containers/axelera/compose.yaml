@@ -1,0 +1,19 @@
+services:
+  axelera:
+    build:
+      context: .
+      args:
+        AXELERA_SDK_VERSION: ${AXELERA_SDK_VERSION:-1.9.0}
+    platform: ${TARGET_PLATFORM:-linux/amd64}
+    image: ${AXELERA_IMAGE:-axelera-local:1.9.0}
+    container_name: axelera-dev
+    working_dir: /workspace/cmon
+    environment:
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./cmon:/workspace/cmon
+    restart: unless-stopped
+    init: true
+    stdin_open: true
+    tty: true
+    command: ["sleep", "infinity"]

@@ -20,6 +20,7 @@ QAIHUB_IMAGE="${QAIHUB_IMAGE:-qaihub-local:1.0}"
 HAILO_IMAGE="${HAILO_IMAGE:-hailo-local:5.3}"
 NXP_IMAGE="${NXP_IMAGE:-nxp-local:1.0}"
 DEEPX_IMAGE="${DEEPX_IMAGE:-deepx-local:1.0}"
+AXELERA_IMAGE="${AXELERA_IMAGE:-axelera-local:1.9.0}"
 export HOST_UID="${HOST_UID:-$(id -u)}"
 export HOST_GID="${HOST_GID:-$(id -g)}"
 
@@ -28,7 +29,7 @@ if ! docker info >/dev/null 2>&1; then
     exit 1
 fi
 
-for img in "$QAIRT_IMAGE" "$QAIHUB_IMAGE" "$HAILO_IMAGE" "$NXP_IMAGE" "$DEEPX_IMAGE"; do
+for img in "$QAIRT_IMAGE" "$QAIHUB_IMAGE" "$HAILO_IMAGE" "$NXP_IMAGE" "$DEEPX_IMAGE" "$AXELERA_IMAGE"; do
     if docker image inspect "$img" >/dev/null 2>&1; then
         echo "OK: Found vendor image $img"
     else

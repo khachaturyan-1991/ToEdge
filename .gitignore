@@ -20,6 +20,9 @@ vendor_containers/qaihub/cmon/output/
 vendor_containers/deepx/cmon/models/
 vendor_containers/deepx/cmon/calibration/
 vendor_containers/deepx/cmon/output/
+vendor_containers/axelera/cmon/models/
+vendor_containers/axelera/cmon/calibration/
+vendor_containers/axelera/cmon/output/
 __pycache__/
 *.pyc
 *.pyo
@@ -29,6 +32,7 @@ __pycache__/
 *.hef
 *.har
 *.dxnn
+*.axm
 *.cpp
 *.bin
 *.pt

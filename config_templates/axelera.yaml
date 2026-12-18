@@ -1,0 +1,27 @@
+model:
+  path: ""
+
+target:
+  aipu_cores_used: 1
+  resources_used: 0.25
+
+calibration:
+  directory: calibration/
+  preprocessing:
+    resize_strategy: letterbox
+    interpolation: bilinear
+    pad_value: 114
+    pad_position: center
+    color_format: rgb
+  num_samples: 32
+  normalization:
+    preset: zero_one
+    mean: [0.0, 0.0, 0.0]
+    std: [255.0, 255.0, 255.0]
+
+analytics:
+  data_count: 8
+
+output:
+  directory: output/
+  name: model
