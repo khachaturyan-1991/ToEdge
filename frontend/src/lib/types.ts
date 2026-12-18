@@ -80,6 +80,7 @@ export type Workspace = {
     description: string
     icon: string
     supports_analytics: boolean
+    supports_preflight: boolean
     uses_local_calibration: boolean
   }
   sdk: { version: string; options: string[]; installed: string[]; image: string; notice: string | null }
@@ -163,6 +164,33 @@ export type EffectiveScriptPayload = {
   changed: boolean
   filename: string
   error?: string
+}
+
+export type PreflightResult = {
+  python_version?: string
+  hailo_sdk_version?: string | null
+  tensorflow_version?: string | null
+  arch?: string
+  ram_total_gb?: number
+  ram_available_gb?: number
+  tf_gpus?: string[]
+  gpu_available?: boolean
+  execution_mode?: string
+  warnings?: string[]
+}
+
+export type EffectiveSettingsResult = {
+  requested_optimization_level: number
+  effective_optimization_level: number
+  execution_mode: string
+  dataset_size: number | null
+  differs: boolean
+  reasons: string[]
+}
+
+export type PreflightSnapshot = {
+  preflight: PreflightResult | null
+  effective_settings: EffectiveSettingsResult | null
 }
 
 export type AnalyticsSummary = {

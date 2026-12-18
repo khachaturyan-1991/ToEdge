@@ -9,9 +9,10 @@ import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Slider } from "@/components/ui/slider"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import type { ConfigField } from "@/lib/types"
+import type { ConfigField, Workspace } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
+import { PreflightControl } from "./preflight-section"
 import { ScriptFileControl } from "./script-section"
 
 /** Field types rendered by dedicated sections (calibration upload) or the classic UI (analytics, script files). */
@@ -21,12 +22,14 @@ type OnChange = (key: string, value: unknown) => void
 
 /** The vendor's declarative settings as panel sections; advanced ones collapse into a single section. */
 export function ConfigSections({
+  ws,
   slug,
   fields,
   advancedModified,
   disabled,
   onChange,
 }: {
+  ws?: Workspace
   slug: string
   fields: ConfigField[]
   advancedModified: number
@@ -50,7 +53,7 @@ export function ConfigSections({
         </Section>
       ))}
 
-      {advanced.length > 0 && (
+      {(advanced.length > 0 || ws?.vendor.supports_preflight) && (
         <Collapsible defaultOpen={false} className="group/adv">
           <CollapsibleTrigger className="hover:bg-muted/40 focus-visible:bg-muted/40 flex w-full items-center gap-3 px-5 py-4 text-left transition-colors outline-none">
             <span className="flex-1 text-sm font-medium">Advanced</span>
@@ -69,6 +72,7 @@ export function ConfigSections({
                 <FieldGrid slug={slug} fields={sectionFields} disabled={disabled} onChange={onChange} scriptRefreshKey={scriptRefreshKey} />
               </div>
             ))}
+            {ws?.vendor.supports_preflight && <PreflightControl ws={ws} />}
           </CollapsibleContent>
         </Collapsible>
       )}
@@ -141,34 +145,38 @@ function ConfigFieldControl({
   const wide = field.type === "slider" || field.type === "file" || field.help.length > 120
   return (
     <Field data-invalid={field.warning ? true : undefined} className={cn(wide && "md:col-span-2")}>
-      <div className="flex min-h-5 items-center gap-2">
-        <FieldLabel htmlFor={id}>
-          {field.label}
-          {!field.required && <span className="text-muted-foreground font-normal">(optional)</span>}
-        </FieldLabel>
-        {field.modified && (
-          <>
-            <span className="bg-foreground size-1.5 shrink-0 rounded-full" aria-hidden />
-            <span className="sr-only">Changed from default</span>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={() => onChange(field.key, field.default)}
-                  className="text-muted-foreground hover:text-foreground ml-auto inline-flex items-center gap-1 text-xs disabled:opacity-50"
-                  aria-label={`Reset ${field.label} to its default, ${describeDefault(field)}`}
-                >
-                  <RotateCcw className="size-3" aria-hidden /> Reset
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>
-                Default: <span className="font-mono">{describeDefault(field)}</span>
-              </TooltipContent>
-            </Tooltip>
-          </>
-        )}
-      </div>
+      {(field.type !== "checkbox" || field.modified) && (
+        <div className="flex min-h-5 items-center gap-2">
+          {field.type !== "checkbox" && (
+            <FieldLabel htmlFor={id}>
+              {field.label}
+              {!field.required && <span className="text-muted-foreground font-normal">(optional)</span>}
+            </FieldLabel>
+          )}
+          {field.modified && (
+            <>
+              <span className="bg-foreground size-1.5 shrink-0 rounded-full" aria-hidden />
+              <span className="sr-only">Changed from default</span>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => onChange(field.key, field.default)}
+                    className="text-muted-foreground hover:text-foreground ml-auto inline-flex items-center gap-1 text-xs disabled:opacity-50"
+                    aria-label={`Reset ${field.label} to its default, ${describeDefault(field)}`}
+                  >
+                    <RotateCcw className="size-3" aria-hidden /> Reset
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  Default: <span className="font-mono">{describeDefault(field)}</span>
+                </TooltipContent>
+              </Tooltip>
+            </>
+          )}
+        </div>
+      )}
       <FieldControl id={id} slug={slug} field={field} disabled={disabled} onChange={onChange} scriptRefreshKey={scriptRefreshKey} />
       {field.help && <FieldDescription>{field.help}</FieldDescription>}
       {field.warning && (
@@ -200,17 +208,24 @@ function FieldControl({
       return <SelectControl id={id} field={field} disabled={disabled} onChange={onChange} />
     case "slider":
       return <SliderControl id={id} field={field} disabled={disabled} onChange={onChange} />
-    case "checkbox":
+    case "checkbox": {
+      const checkedVal = field.checked_value ?? true
+      const uncheckedVal = field.unchecked_value ?? false
+      const isChecked = field.value === checkedVal
       return (
-        <Checkbox
-          id={id}
-          checked={field.value === (field.checked_value ?? true)}
-          disabled={disabled}
-          onCheckedChange={(c) =>
-            onChange(field.key, c === true ? (field.checked_value ?? true) : (field.unchecked_value ?? false))
-          }
-        />
+        <div className="flex items-center gap-2.5 pt-1">
+          <Checkbox
+            id={id}
+            checked={isChecked}
+            disabled={disabled}
+            onCheckedChange={(c) => onChange(field.key, c === true ? checkedVal : uncheckedVal)}
+          />
+          <FieldLabel htmlFor={id} className="cursor-pointer font-normal">
+            {field.label}
+          </FieldLabel>
+        </div>
       )
+    }
     case "number":
       return <TextControl id={id} field={field} disabled={disabled} onChange={onChange} numeric />
     case "file":

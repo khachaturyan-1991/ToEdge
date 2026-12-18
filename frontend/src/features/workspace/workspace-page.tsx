@@ -178,6 +178,7 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
             onChange={onFieldChange}
           />
           <ConfigSections
+            ws={ws}
             slug={ws.vendor.slug}
             fields={configFields}
             advancedModified={ws.advanced_modified}
