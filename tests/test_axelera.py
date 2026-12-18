@@ -14,6 +14,7 @@ from PIL import Image
 
 from app.core.image_builder import is_supported_sdk_version
 from app.services import sdks
+from app.services.workspace import Workspace, apply_field_change
 from app.vendors import AxeleraAdapter, get_vendor_adapter, get_vendor_adapters
 from vendor_containers.axelera.cmon.app import convert as axelera_convert
 
@@ -61,6 +62,40 @@ class AxeleraAdapterTests(unittest.TestCase):
         tag, build_args = sdks.build_target_tag(targets["axelera"])
         self.assertEqual(tag, adapter.docker_image())
         self.assertEqual(build_args, {"AXELERA_SDK_VERSION": "1.9.0"})
+
+    def test_target_fields_advanced_and_cores_on_change_updates(self):
+        adapter = AxeleraAdapter()
+        fields_by_key = {f["key"]: f for f in adapter.config_fields}
+
+        cores_field = fields_by_key["target.aipu_cores_used"]
+        res_field = fields_by_key["target.resources_used"]
+
+        self.assertEqual(cores_field["section"], "Target")
+        self.assertFalse(cores_field["advanced"])
+        self.assertTrue(callable(cores_field.get("on_change_updates")))
+
+        self.assertEqual(res_field["section"], "Target")
+        self.assertTrue(res_field["advanced"])
+        self.assertIn("total Metis device memory/resources", res_field["help"])
+        self.assertNotIn("per-core", res_field["help"])
+
+        expected_map = {1: 0.25, 2: 0.5, 3: 0.75, 4: 1.0}
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.yaml"
+            ws = Workspace(
+                adapter=adapter,
+                config={"target": {"aipu_cores_used": 1, "resources_used": 0.25}},
+                config_path=str(cfg_path),
+                docker_version="1.9.0",
+                version_options=["1.9.0"],
+                installed_versions=["1.9.0"],
+            )
+            for cores, expected_res in expected_map.items():
+                changes = apply_field_change(ws, "target.aipu_cores_used", cores)
+                self.assertEqual(changes["target.aipu_cores_used"], cores)
+                self.assertEqual(changes["target.resources_used"], expected_res)
+                self.assertEqual(ws.config["target"]["aipu_cores_used"], cores)
+                self.assertEqual(ws.config["target"]["resources_used"], expected_res)
 
     def test_validate_config_and_summarize_settings(self):
         adapter = AxeleraAdapter()

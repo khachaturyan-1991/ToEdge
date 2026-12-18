@@ -21,6 +21,20 @@ from app.vendors.base import (
 AXELERA_AIPU_CORES: list[int] = [1, 2, 3, 4]
 
 
+def _on_aipu_cores_change(val: object) -> dict[str, object]:
+    if isinstance(val, bool):
+        return {}
+    try:
+        cores = int(val)
+        if isinstance(val, float) and not val.is_integer():
+            return {}
+    except (TypeError, ValueError):
+        return {}
+    if cores in AXELERA_AIPU_CORES:
+        return {"target.resources_used": round(cores * 0.25, 2)}
+    return {}
+
+
 class AxeleraAdapter(VendorAdapter):
     """Adapter for the Axelera Metis (Voyager SDK) ONNX -> .axm conversion container."""
 
@@ -59,6 +73,7 @@ class AxeleraAdapter(VendorAdapter):
                 "default": 1,
                 "required": True,
                 "advanced": False,
+                "on_change_updates": _on_aipu_cores_change,
                 "help": "Number of Metis AIPU cores allocated to the compiled model (1–4).",
                 "section": "Target",
                 "icon": "memory",
@@ -72,8 +87,11 @@ class AxeleraAdapter(VendorAdapter):
                 "max": 1.0,
                 "step": 0.05,
                 "required": True,
-                "advanced": False,
-                "help": "Fraction of per-core Metis memory/compute resources allocated (0.0 < resources_used <= 1.0).",
+                "advanced": True,
+                "help": (
+                    "Fraction of total Metis device memory/resources allocated "
+                    "(in multiples of 0.25, e.g., 0.25 per core, 0.0 < resources_used <= 1.0)."
+                ),
                 "section": "Target",
                 "icon": "memory",
             },
