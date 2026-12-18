@@ -8,7 +8,7 @@ import {
   getSortedRowModel,
   useReactTable,
 } from "@tanstack/react-table"
-import { ArrowUpDown, Download, Search, X } from "lucide-react"
+import { ArrowUpDown, Download, FileCode2, Search, X } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import { useNavigate, useSearchParams } from "react-router"
 import { toast } from "sonner"
@@ -136,19 +136,39 @@ const columns: ColumnDef<HistoryRow>[] = [
   {
     id: "artifact",
     header: () => <span className="sr-only">Download</span>,
-    cell: ({ row }) =>
-      row.original.status === "completed" && row.original.artifact_paths.length > 0 ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon-sm" asChild>
-              <a href={api.downloadUrl(row.original.id)} download aria-label={`Download ${row.original.artifact_name}`}>
-                <Download />
-              </a>
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent className="font-mono">{row.original.artifact_name}</TooltipContent>
-        </Tooltip>
-      ) : null,
+    cell: ({ row }) => {
+      const canArtifact = row.original.status === "completed" && row.original.artifact_paths.length > 0
+      const canRecipe = Boolean(row.original.has_recipe)
+      if (!canArtifact && !canRecipe) return null
+      return (
+        <div className="flex items-center justify-end gap-1">
+          {canRecipe && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="ghost" size="icon-sm" asChild>
+                  <a href={api.historyRecipeUrl(row.original.id)} download aria-label="Download recipe">
+                    <FileCode2 />
+                  </a>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Download recipe</TooltipContent>
+            </Tooltip>
+          )}
+          {canArtifact && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="ghost" size="icon-sm" asChild>
+                  <a href={api.downloadUrl(row.original.id)} download aria-label={`Download ${row.original.artifact_name}`}>
+                    <Download />
+                  </a>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent className="font-mono">{row.original.artifact_name}</TooltipContent>
+            </Tooltip>
+          )}
+        </div>
+      )
+    },
   },
 ]
 

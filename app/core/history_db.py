@@ -58,7 +58,8 @@ def init_db(db_path: Path | str | None = None) -> Path:
                 latency_ms REAL,
                 metric_source TEXT,
                 metric_meta TEXT,
-                calibration_source TEXT
+                calibration_source TEXT,
+                recipe_json TEXT
             )
             """
         )
@@ -75,6 +76,8 @@ def init_db(db_path: Path | str | None = None) -> Path:
             conn.execute("ALTER TABLE conversions ADD COLUMN metric_meta TEXT")
         if "calibration_source" not in existing_cols:
             conn.execute("ALTER TABLE conversions ADD COLUMN calibration_source TEXT")
+        if "recipe_json" not in existing_cols:
+            conn.execute("ALTER TABLE conversions ADD COLUMN recipe_json TEXT")
         conn.commit()
     return target
 
@@ -183,6 +186,7 @@ def record_conversion(
     metric_source: str | None = None,
     metric_meta: dict | None = None,
     calibration_source: str | None = None,
+    recipe_json: str | None = None,
     run_id: str | None = None,
     created_at: str | None = None,
     db_path: Path | str | None = None,
@@ -201,14 +205,15 @@ def record_conversion(
         meta_dict.setdefault("source", src_val)
         meta_dict.setdefault("units", {"latency": "ms", "throughput": "fps"})
     meta_json = json.dumps(meta_dict) if meta_dict else ""
+    recipe_json_val = recipe_json.strip() if isinstance(recipe_json, str) and recipe_json.strip() else None
     with sqlite3.connect(str(target)) as conn:
         conn.execute(
             """
             INSERT OR REPLACE INTO conversions (
                 id, created_at, vendor_slug, vendor_name, original_model_name,
                 io_details, settings_summary, status, artifact_name, artifact_paths,
-                fps, latency_ms, metric_source, metric_meta, calibration_source
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                fps, latency_ms, metric_source, metric_meta, calibration_source, recipe_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 rec_id,
@@ -226,6 +231,7 @@ def record_conversion(
                 src_val,
                 meta_json,
                 cal_src_val,
+                recipe_json_val,
             ),
         )
         conn.commit()
@@ -245,6 +251,8 @@ def record_conversion(
         "metric_source": src_val,
         "metric_meta": meta_dict,
         "calibration_source": cal_src_val,
+        "recipe_json": recipe_json_val,
+        "has_recipe": bool(recipe_json_val),
     }
 
 
@@ -266,6 +274,9 @@ def _row_to_dict(row: sqlite3.Row) -> dict:
         data["metric_meta"] = raw_meta if isinstance(raw_meta, dict) else {}
     except (json.JSONDecodeError, TypeError):
         data["metric_meta"] = {}
+    raw_recipe = data.get("recipe_json")
+    data["recipe_json"] = str(raw_recipe).strip() if isinstance(raw_recipe, str) and raw_recipe.strip() else None
+    data["has_recipe"] = bool(data["recipe_json"])
     return data
 
 

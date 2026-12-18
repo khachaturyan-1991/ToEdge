@@ -20,7 +20,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from app.api.downloads import build_history_download_response
+from app.api.downloads import build_history_download_response, build_history_recipe_response
 from app.core.analytics import (
     AnalyticsJob,
     cancel_active_analytics,
@@ -39,7 +39,7 @@ from app.core.docker_runner import check_vendor_image, list_installed_vendor_ver
 from app.core.history_db import delete_conversions, list_conversions
 from app.core.model_inputs import local_model_path
 from app.core.workspace_paths import is_approved_artifact_path
-from app.services import exports, sdks, uploads
+from app.services import exports, recipes, sdks, uploads
 from app.services import history as history_service
 from app.services import workspace as ws_service
 from app.vendors import get_vendor_adapter, get_vendor_adapters
@@ -162,6 +162,54 @@ def update_config(slug: str, change: FieldChange) -> dict:
         ws_service.apply_field_change(ws, change.key, change.value)
     except KeyError:
         raise HTTPException(status_code=400, detail=f"Unknown setting '{change.key}'.")
+    except ConfigConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValueError as exc:
+        raise _bad_request(exc)
+    return workspace_payload(ws)
+
+
+@router.get("/vendors/{slug}/recipe")
+def export_recipe(slug: str):
+    """Download the current workspace settings as a sanitized YAML recipe."""
+    adapter = _adapter_or_404(slug)
+    ws = ws_service.open_workspace(adapter, persist=False)
+    yaml_text = recipes.dump_recipe_yaml(recipes.build_recipe(adapter, ws.config))
+    return PlainTextResponse(
+        content=yaml_text,
+        media_type="application/x-yaml",
+        headers={"Content-Disposition": f'attachment; filename="{adapter.slug}-recipe.yaml"'},
+    )
+
+
+@router.post("/vendors/{slug}/recipe", dependencies=mutating)
+async def import_recipe(slug: str, request: Request) -> dict:
+    """Validate and apply an uploaded YAML or JSON recipe to the vendor workspace."""
+    adapter = _adapter_or_404(slug)
+    if exports.is_workspace_busy(adapter):
+        raise HTTPException(status_code=409, detail=f"Settings are locked while a {adapter.name} job runs.")
+
+    ctype = (request.headers.get("content-type") or "").lower()
+    if "multipart/form-data" in ctype:
+        form = await request.form()
+        file_obj = form.get("file")
+        if file_obj is None or not hasattr(file_obj, "read"):
+            raise HTTPException(status_code=400, detail="Missing 'file' upload in multipart form.")
+        fname = str(getattr(file_obj, "filename", "") or "")
+        if fname and Path(fname).suffix.lower() not in (".yaml", ".yml", ".json"):
+            raise HTTPException(status_code=400, detail="Recipe file must have a .yaml, .yml, or .json extension.")
+        raw = await file_obj.read()
+    else:
+        raw = await request.body()
+
+    if len(raw) > 512 * 1024:
+        raise HTTPException(status_code=400, detail="Recipe file exceeds 512 KiB limit.")
+    if not raw.strip():
+        raise HTTPException(status_code=400, detail="Recipe file is empty.")
+
+    ws = ws_service.open_workspace(adapter)
+    try:
+        recipes.apply_recipe(ws, raw)
     except ConfigConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except ValueError as exc:
@@ -585,7 +633,10 @@ def cancel_export(slug: str) -> dict:
 
 @router.get("/history")
 def get_history(vendor: str | None = None, q: str | None = None) -> list[dict]:
-    return list_conversions(vendor_slug=vendor, search=q)
+    rows = list_conversions(vendor_slug=vendor, search=q)
+    for row in rows:
+        row["has_recipe"] = recipes.has_history_recipe(row)
+    return rows
 
 
 @router.get("/history/{run_id}")
@@ -596,9 +647,14 @@ def get_history_run(run_id: str) -> dict:
     return detail
 
 
+@router.get("/history/{run_id}/recipe")
+def download_history_recipe(run_id: str):
+    return build_history_recipe_response(run_id)
+
+
 @router.get("/history/{run_id}/download")
-def download_artifact(run_id: str):
-    return build_history_download_response(run_id)
+def download_artifact(run_id: str, include_recipe: bool = Query(False)):
+    return build_history_download_response(run_id, include_recipe=include_recipe)
 
 
 class HistoryDelete(BaseModel):

@@ -775,6 +775,14 @@ def _finalize_reconciled_run(root: Path, state: dict, exit_code: int | None) -> 
         original_model_name = Path(raw_model_path).name if raw_model_path else "—"
         io_details = format_io_details(model_file, (cfg.get("model") or {}).get("inputs"))
         settings_summary = summarize_settings(vendor_slug, cfg)
+        recipe_json_str: str | None = None
+        try:
+            from app.services.recipes import build_recipe
+            adp = get_vendor_adapter(vendor_slug)
+            if adp is not None:
+                recipe_json_str = json.dumps(build_recipe(adp, cfg))
+        except Exception:
+            recipe_json_str = None
         record_conversion(
             run_id=run_id,
             vendor_slug=vendor_slug,
@@ -786,6 +794,7 @@ def _finalize_reconciled_run(root: Path, state: dict, exit_code: int | None) -> 
             artifact_name=artifact_name,
             artifact_paths=artifact_paths,
             calibration_source=cal_source_rec,
+            recipe_json=recipe_json_str,
             db_path=db_path,
         )
     except Exception:
@@ -1643,6 +1652,14 @@ class ConversionJob:
                     json.dumps(manifest, indent=2),
                     encoding='utf-8',
                 )
+            recipe_json_str: str | None = None
+            try:
+                from app.services.recipes import build_recipe
+                adp = get_vendor_adapter(self.vendor_slug)
+                if adp is not None:
+                    recipe_json_str = json.dumps(build_recipe(adp, self.config))
+            except Exception:
+                recipe_json_str = None
             record_conversion(
                 run_id=job_id,
                 vendor_slug=self.vendor_slug,
@@ -1658,6 +1675,7 @@ class ConversionJob:
                 metric_source=metric_source,
                 metric_meta=metric_meta,
                 calibration_source=self.calibration_source,
+                recipe_json=recipe_json_str,
                 db_path=db_path,
             )
         except Exception as exc:

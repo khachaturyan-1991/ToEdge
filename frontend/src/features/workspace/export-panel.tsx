@@ -13,6 +13,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { useCancelExport, useExportStatus, useStartExport } from "@/hooks/queries"
 import { useNow } from "@/hooks/use-now"
 import { useRunParam } from "@/hooks/use-run-param"
+import { api } from "@/lib/api"
 import { formatDuration, formatFps, formatLatency } from "@/lib/format"
 import { MOD_KEY } from "@/lib/keyboard"
 import { runStatusLabel, runStatusTone } from "@/lib/status"
@@ -162,13 +163,29 @@ export function ExportPanel({ ws }: { ws: Workspace }) {
         {finished && (
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
             {run.run_id && run.status === "completed" && (
-              <button
-                type="button"
-                onClick={() => openRun(run.run_id ?? "")}
-                className="text-foreground font-medium underline-offset-4 hover:underline"
-              >
-                Run details & artifacts
-              </button>
+              <>
+                <a
+                  href={api.downloadUrl(run.run_id)}
+                  download
+                  className="text-foreground font-medium underline-offset-4 hover:underline"
+                >
+                  Download model
+                </a>
+                <a
+                  href={api.historyRecipeUrl(run.run_id)}
+                  download
+                  className="text-foreground font-medium underline-offset-4 hover:underline"
+                >
+                  Download recipe
+                </a>
+                <button
+                  type="button"
+                  onClick={() => openRun(run.run_id ?? "")}
+                  className="text-muted-foreground hover:text-foreground underline-offset-4 hover:underline"
+                >
+                  Run details & artifacts
+                </button>
+              </>
             )}
             <Link to={`/history?vendor=${slug}`} className="text-muted-foreground hover:text-foreground underline-offset-4 hover:underline">
               All runs for this target

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from app.core.history_db import format_metric_provenance_details, get_conversion
 from app.core.workspace_paths import is_approved_artifact_path
+from app.services.recipes import has_history_recipe
 
 
 def _manifest_entries(directory: Path) -> dict[str, dict]:
@@ -57,6 +58,7 @@ def run_detail(run_id: str) -> dict | None:
         return None
     return {
         **record,
+        "has_recipe": has_history_recipe(record),
         "provenance": format_metric_provenance_details(record.get("metric_source"), record.get("metric_meta")),
         "artifacts": artifact_files(record.get("artifact_paths") or []),
     }

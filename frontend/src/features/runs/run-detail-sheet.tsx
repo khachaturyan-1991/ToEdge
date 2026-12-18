@@ -151,6 +151,13 @@ function RunDetailBody({ run }: { run: RunDetail }) {
         <Button variant="outline" size="sm" asChild>
           <Link to={`/vendors/${run.vendor_slug}`}>Open workspace</Link>
         </Button>
+        {run.has_recipe && (
+          <Button variant="outline" size="sm" asChild>
+            <a href={api.historyRecipeUrl(run.id)} download>
+              <Download /> Download recipe
+            </a>
+          </Button>
+        )}
         {downloadable && (
           <Button size="sm" className="ml-auto" asChild>
             <a href={api.downloadUrl(run.id)} download>

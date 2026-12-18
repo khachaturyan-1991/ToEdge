@@ -110,6 +110,7 @@ export type HistoryRow = {
   metric_source: string | null
   metric_meta: Record<string, unknown> | null
   calibration_source: string | null
+  has_recipe?: boolean
 }
 
 export type RunArtifact = { filename: string; size: number | null; sha256: string | null; available: boolean }

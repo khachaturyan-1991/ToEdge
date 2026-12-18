@@ -1,22 +1,47 @@
 """HTTP responses for downloading conversion artifacts recorded in history."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import tempfile
 import zipfile
 
 from fastapi import HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 
 from app.core.history_db import get_conversion, resolve_db_path
 from app.core.workspace_paths import is_approved_artifact_path
+from app.services.recipes import dump_recipe_yaml, resolve_history_recipe
 
 # Vendors whose primary artifact is a single file even when companions are recorded.
 SINGLE_FILE_DOWNLOAD_VENDORS = ("hailo", "nxp", "deepx")
 
 
-def build_history_download_response(run_id: str, db_path: Path | str | None = None):
-    """Build a FileResponse (single primary artifact) or zip Response (multi-file artifact like Qualcomm .cpp+.bin)."""
+def build_history_recipe_response(run_id: str, db_path: Path | str | None = None) -> PlainTextResponse:
+    """Return a downloadable YAML recipe response for a recorded conversion run."""
+    rec = get_conversion(run_id, db_path=db_path)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="Conversion record not found.")
+    recipe_dict = resolve_history_recipe(rec)
+    if recipe_dict is None:
+        raise HTTPException(status_code=404, detail="No recipe is recorded for this conversion run.")
+    yaml_text = dump_recipe_yaml(recipe_dict)
+    vendor_slug = rec.get("vendor_slug") or "vendor"
+    filename = f"{vendor_slug}-{run_id[:8]}-recipe.yaml"
+    return PlainTextResponse(
+        content=yaml_text,
+        media_type="application/x-yaml",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+def build_history_download_response(
+    run_id: str,
+    db_path: Path | str | None = None,
+    *,
+    include_recipe: bool = False,
+):
+    """Build a FileResponse (single primary artifact) or zip Response (multi-file artifact or include_recipe)."""
     rec = get_conversion(run_id, db_path=db_path)
     if rec is None:
         raise HTTPException(status_code=404, detail="Conversion record not found.")
@@ -36,7 +61,7 @@ def build_history_download_response(run_id: str, db_path: Path | str | None = No
         raise HTTPException(status_code=404, detail="Compiled artifact file(s) no longer exist on disk.")
 
     vendor_slug = rec.get("vendor_slug", "")
-    if vendor_slug in SINGLE_FILE_DOWNLOAD_VENDORS or len(existing_files) == 1:
+    if not include_recipe and (vendor_slug in SINGLE_FILE_DOWNLOAD_VENDORS or len(existing_files) == 1):
         primary = existing_files[0]
         return FileResponse(
             path=str(primary),
@@ -48,6 +73,10 @@ def build_history_download_response(run_id: str, db_path: Path | str | None = No
     with zipfile.ZipFile(spooled, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         for fpath in existing_files:
             zf.write(fpath, arcname=fpath.name)
+        if include_recipe:
+            recipe_dict = resolve_history_recipe(rec)
+            if recipe_dict is not None:
+                zf.writestr("recipe.yaml", dump_recipe_yaml(recipe_dict))
     total_size = spooled.tell()
     spooled.seek(0)
     stem = existing_files[0].stem or "model"

@@ -1,15 +1,19 @@
-import { ArrowLeft, ChevronDown } from "lucide-react"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { ArrowLeft, ChevronDown, Download, Upload } from "lucide-react"
+import { useRef } from "react"
 import { Link, useParams } from "react-router"
+import { toast } from "sonner"
 
 import { PageHeader } from "@/components/page-header"
 import { Panel, Section } from "@/components/section"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Button } from "@/components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
-import { useUpdateField, useWorkspace } from "@/hooks/queries"
-import { errorMessage } from "@/lib/api"
+import { queryKeys, useUpdateField, useWorkspace } from "@/hooks/queries"
+import { api, errorMessage } from "@/lib/api"
 import type { Workspace } from "@/lib/types"
 
 import { AnalyticsSection } from "./analytics-section"
@@ -44,7 +48,20 @@ const HEADER_TARGET_KEYS = new Set(["target.soc", "hardware.hw_arch", "target.np
 
 function WorkspaceView({ ws }: { ws: Workspace }) {
   const update = useUpdateField(ws.vendor.slug)
+  const queryClient = useQueryClient()
+  const recipeInputRef = useRef<HTMLInputElement>(null)
   const locked = ws.busy
+
+  const importRecipe = useMutation({
+    mutationFn: (file: File) => api.importRecipe(ws.vendor.slug, file),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(queryKeys.workspace(ws.vendor.slug), updated)
+      queryClient.invalidateQueries({ queryKey: ["calibration-preview", ws.vendor.slug] })
+      queryClient.invalidateQueries({ queryKey: ["analytics", ws.vendor.slug] })
+      toast.success("Recipe imported")
+    },
+    onError: (err) => toast.error("Recipe import failed", { description: errorMessage(err) }),
+  })
   const targetField = ws.fields.find((f) => f.visible && f.type === "select" && HEADER_TARGET_KEYS.has(f.key))
   const remainingFields = ws.fields.filter((f) => f.key !== targetField?.key)
   const isPreprocessingField = (f: (typeof remainingFields)[number]) =>
@@ -101,15 +118,43 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
         }
         description={ws.vendor.description}
         actions={
-          <span className="text-muted-foreground flex items-center gap-2 text-xs" aria-live="polite">
-            {update.isPending ? (
-              <>
-                <Spinner className="size-3" /> Saving
-              </>
-            ) : (
-              "Saved automatically"
-            )}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-muted-foreground mr-1 flex items-center gap-2 text-xs" aria-live="polite">
+              {update.isPending ? (
+                <>
+                  <Spinner className="size-3" /> Saving
+                </>
+              ) : (
+                "Saved automatically"
+              )}
+            </span>
+            <Button asChild size="sm" variant="outline">
+              <a href={api.recipeDownloadUrl(ws.vendor.slug)} download={`${ws.vendor.slug}-recipe.yaml`}>
+                <Download className="size-3.5" aria-hidden /> Export recipe
+              </a>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={locked || importRecipe.isPending}
+              onClick={() => recipeInputRef.current?.click()}
+            >
+              {importRecipe.isPending ? <Spinner /> : <Upload className="size-3.5" aria-hidden />}
+              Import recipe
+            </Button>
+            <input
+              ref={recipeInputRef}
+              type="file"
+              accept=".yaml,.yml,.json"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                e.currentTarget.value = ""
+                if (file) importRecipe.mutate(file)
+              }}
+            />
+          </div>
         }
       />
 

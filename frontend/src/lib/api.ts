@@ -104,6 +104,12 @@ export const api = {
 
   effectiveScript: (slug: string) => request<EffectiveScriptPayload>(`/vendors/${enc(slug)}/effective-script`),
   effectiveScriptDownloadUrl: (slug: string) => `${BASE}/vendors/${enc(slug)}/effective-script/download`,
+  recipeDownloadUrl: (slug: string) => `${BASE}/vendors/${enc(slug)}/recipe`,
+  importRecipe: (slug: string, file: File) => {
+    const form = new FormData()
+    form.append("file", file, file.name)
+    return upload<Workspace>("POST", `/vendors/${enc(slug)}/recipe`, form)
+  },
   uploadScript: (slug: string, file: File, key = "optimize.model_script", onProgress?: UploadProgress) =>
     upload<{ script: EffectiveScriptPayload; workspace: Workspace }>(
       "PUT",
@@ -142,7 +148,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ ids, delete_files: deleteFiles }),
     }),
-  downloadUrl: (runId: string) => `${BASE}/history/${enc(runId)}/download`,
+  historyRecipeUrl: (runId: string) => `${BASE}/history/${enc(runId)}/recipe`,
+  downloadUrl: (runId: string, includeRecipe = false) =>
+    `${BASE}/history/${enc(runId)}/download${includeRecipe ? "?include_recipe=true" : ""}`,
 
   sdks: () => request<SdkOverview>("/sdks"),
   uploadSdkPackage: (slug: string, file: File, onProgress?: UploadProgress) =>
