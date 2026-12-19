@@ -2602,5 +2602,183 @@ class SyntheticCalibrationFlaggingTests(unittest.TestCase):
             self.assertIsNone(rows[0]["calibration_warning"])
 
 
+class NxpDeploymentBundleTests(unittest.TestCase):
+    def test_nxp_deployment_json_companion_and_zip_download(self):
+        import io
+        from types import SimpleNamespace
+        import zipfile
+        import numpy as np
+        from fastapi.responses import FileResponse, StreamingResponse
+        from app.api.downloads import build_history_download_response
+        from app.core.history_db import record_conversion
+        from app.vendors.nxp import NxpAdapter
+
+        adapter = NxpAdapter()
+        primary, companion = adapter.artifact_candidates(Path("/tmp/out"), "detector", {})
+        self.assertEqual(primary, [Path("/tmp/out/detector.tflite")])
+        self.assertEqual(companion, [Path("/tmp/out/detector_deployment.json")])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            saved_dir = root / "saved_model"
+            saved_dir.mkdir()
+            out_dir = root / "output"
+            cal_dir = root / "cal"
+            cal_dir.mkdir()
+            np.save(cal_dir / "00000.npy", np.zeros((1, 8, 8, 3), dtype=np.float32))
+
+            class FakeInterpreter:
+                def __init__(self, model_path: str):
+                    self.model_path = model_path
+
+                def get_input_details(self):
+                    return [
+                        {
+                            "name": "serving_default_images:0",
+                            "shape": np.array([1, 8, 8, 3], dtype=np.int32),
+                            "dtype": np.int8,
+                            "quantization_parameters": {
+                                "scales": np.array([0.00392157], dtype=np.float32),
+                                "zero_points": np.array([-128], dtype=np.int32),
+                            },
+                        }
+                    ]
+
+                def get_output_details(self):
+                    return [
+                        {
+                            "name": "StatefulPartitionedCall:0",
+                            "shape": np.array([1, 10], dtype=np.int32),
+                            "dtype": np.int8,
+                            "quantization_parameters": {
+                                "scales": np.array([0.125], dtype=np.float32),
+                                "zero_points": np.array([0], dtype=np.int32),
+                            },
+                        }
+                    ]
+
+            fake_converter = Mock()
+            fake_converter.convert.return_value = b"GENERIC_TFLITE_BYTES"
+            fake_tf = SimpleNamespace(
+                DType=object,
+                int8="int8",
+                float16="float16",
+                float32="float32",
+                lite=SimpleNamespace(
+                    Optimize=SimpleNamespace(DEFAULT="DEFAULT"),
+                    OpsSet=SimpleNamespace(TFLITE_BUILTINS_INT8="TFLITE_BUILTINS_INT8"),
+                    TFLiteConverter=SimpleNamespace(from_saved_model=Mock(return_value=fake_converter)),
+                    Interpreter=FakeInterpreter,
+                ),
+            )
+
+            import sys
+            nxp_app_dir = str(Path(__file__).resolve().parents[1] / "vendor_containers" / "nxp" / "cmon" / "app")
+            if nxp_app_dir not in sys.path:
+                sys.path.insert(0, nxp_app_dir)
+            import dataloader as nxp_dataloader  # type: ignore
+
+            with patch.dict("sys.modules", {"tensorflow": fake_tf, "dataloader": nxp_dataloader}):
+                from vendor_containers.nxp.cmon.app.converter import Converter as NxpConverter
+
+                # 1. imx8mp deployment JSON
+                conv_8mp = NxpConverter(
+                    {
+                        "model": {"path": str(saved_dir)},
+                        "target": {"soc": "imx8mp"},
+                        "quantization": {"weights_bitwidth": 16, "act_bitwidth": 16},
+                        "calibration": {"normalization": {"preset": "imagenet"}},
+                        "output": {"directory": str(out_dir), "name": "net_8mp"},
+                    }
+                )
+                conv_8mp.convert()
+                dep_8mp_path = out_dir / "net_8mp_deployment.json"
+                self.assertTrue(dep_8mp_path.is_file())
+                dep_8mp = json.loads(dep_8mp_path.read_text(encoding="utf-8"))
+                self.assertEqual(dep_8mp["target_soc"], "imx8mp")
+                self.assertEqual(dep_8mp["model_file"], "net_8mp.tflite")
+                self.assertIsNone(dep_8mp["runtime"]["neutron_sdk_version"])
+                self.assertEqual(dep_8mp["runtime"]["delegate_path"], "/usr/lib/libvx_delegate.so")
+                self.assertIn("--external_delegate_path=/usr/lib/libvx_delegate.so", dep_8mp["board_benchmark_command"])
+                self.assertEqual(dep_8mp["inputs"][0]["name"], "serving_default_images:0")
+                self.assertEqual(dep_8mp["inputs"][0]["shape"], [1, 8, 8, 3])
+                self.assertEqual(dep_8mp["inputs"][0]["dtype"], "int8")
+                self.assertEqual(dep_8mp["inputs"][0]["quantization"]["zero_points"], [-128])
+                self.assertEqual(dep_8mp["outputs"][0]["name"], "StatefulPartitionedCall:0")
+
+                # 2. imx95 deployment JSON (inspected from _generic.tflite before Neutron compile)
+                conv_95 = NxpConverter(
+                    {
+                        "model": {"path": str(saved_dir)},
+                        "target": {"soc": "imx95"},
+                        "quantization": {"weights_bitwidth": 8, "act_bitwidth": 8},
+                        "calibration": {"directory": str(cal_dir)},
+                        "output": {"directory": str(out_dir), "name": "net_95"},
+                    }
+                )
+
+                def fake_neutron_ok(cmd, check=False):
+                    Path(cmd[cmd.index("--output") + 1]).write_bytes(b"NEUTRON_BYTES")
+                    return Mock(returncode=0)
+
+                with (
+                    patch.object(conv_95, "_find_neutron_cli", return_value="/usr/local/bin/neutron_compiler"),
+                    patch.object(conv_95, "_detect_neutron_sdk_version", return_value="3.3.0"),
+                    patch("vendor_containers.nxp.cmon.app.converter.subprocess.run", side_effect=fake_neutron_ok),
+                ):
+                    conv_95.convert()
+
+                dep_95 = json.loads((out_dir / "net_95_deployment.json").read_text(encoding="utf-8"))
+                self.assertEqual(dep_95["target_soc"], "imx95")
+                self.assertEqual(dep_95["model_file"], "net_95.tflite")
+                self.assertEqual(dep_95["runtime"]["neutron_sdk_version"], "3.3.0")
+                self.assertEqual(dep_95["runtime"]["delegate_path"], "/usr/lib/libneutron_delegate.so")
+                self.assertIn("--external_delegate_path=/usr/lib/libneutron_delegate.so", dep_95["board_benchmark_command"])
+
+            # 3. History download: zip when .tflite + _deployment.json both exist; FileResponse for legacy single .tflite
+            db_path = root / "history.db"
+            rec_bundle = record_conversion(
+                run_id="nxp-bundle-1",
+                vendor_slug="nxp",
+                vendor_name="NXP eIQ",
+                original_model_name="net.onnx",
+                io_details="images [1,3,8,8]",
+                settings_summary="INT8 · imx95",
+                status="completed",
+                artifact_name="net_95.tflite",
+                artifact_paths=[str(out_dir / "net_95.tflite"), str(out_dir / "net_95_deployment.json")],
+                db_path=db_path,
+            )
+            resp_zip = build_history_download_response(rec_bundle["id"], db_path=db_path)
+            self.assertIsInstance(resp_zip, StreamingResponse)
+            self.assertEqual(resp_zip.media_type, "application/zip")
+
+            async def _collect(streaming_resp):
+                buf = bytearray()
+                async for chunk in streaming_resp.body_iterator:
+                    buf.extend(chunk)
+                return bytes(buf)
+
+            import asyncio
+            zip_bytes = asyncio.run(_collect(resp_zip))
+            with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                self.assertEqual(sorted(zf.namelist()), ["net_95.tflite", "net_95_deployment.json"])
+
+            rec_legacy = record_conversion(
+                run_id="nxp-legacy-1",
+                vendor_slug="nxp",
+                vendor_name="NXP eIQ",
+                original_model_name="net.onnx",
+                io_details="images [1,3,8,8]",
+                settings_summary="FP16 · imx8mp",
+                status="completed",
+                artifact_name="net_8mp.tflite",
+                artifact_paths=[str(out_dir / "net_8mp.tflite")],
+                db_path=db_path,
+            )
+            resp_single = build_history_download_response(rec_legacy["id"], db_path=db_path)
+            self.assertIsInstance(resp_single, FileResponse)
+
+
 if __name__ == '__main__':
     unittest.main()

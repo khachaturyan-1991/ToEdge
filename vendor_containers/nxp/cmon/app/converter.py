@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -215,6 +216,92 @@ class Converter:
             )
         return compiled_tflite
 
+    def _inspect_tflite_io(self, model_path: Path) -> tuple[list[dict], list[dict]]:
+        interpreter_cls = getattr(getattr(tf, "lite", None), "Interpreter", None)
+        if interpreter_cls is None:
+            return [], []
+        interpreter = interpreter_cls(model_path=str(model_path))
+
+        def _fmt_details(details: list[dict]) -> list[dict]:
+            out: list[dict] = []
+            for item in details or []:
+                qp = item.get("quantization_parameters") or {}
+                raw_scales = qp.get("scales")
+                raw_zps = qp.get("zero_points")
+                scales = [float(s) for s in raw_scales] if raw_scales is not None else []
+                zero_points = [int(z) for z in raw_zps] if raw_zps is not None else []
+                if not scales and isinstance(item.get("quantization"), (tuple, list)) and len(item["quantization"]) == 2:
+                    sc, zp = item["quantization"]
+                    if sc:
+                        scales = [float(sc)]
+                        zero_points = [int(zp)]
+                raw_dtype = item.get("dtype")
+                try:
+                    import numpy as np
+
+                    dtype_str = str(np.dtype(raw_dtype).name) if raw_dtype is not None else "unknown"
+                except Exception:
+                    dtype_str = str(raw_dtype) if raw_dtype is not None else "unknown"
+                out.append(
+                    {
+                        "name": str(item.get("name") or ""),
+                        "shape": [int(x) for x in (item.get("shape") if item.get("shape") is not None else [])],
+                        "dtype": dtype_str,
+                        "quantization": {
+                            "scales": scales,
+                            "zero_points": zero_points,
+                        },
+                    }
+                )
+            return out
+
+        return _fmt_details(interpreter.get_input_details()), _fmt_details(interpreter.get_output_details())
+
+    def _write_deployment_manifest(self, inspect_path: Path, output_path: Path) -> Path:
+        inputs, outputs = self._inspect_tflite_io(inspect_path)
+        cal_cfg = self.cfg.get("calibration") if isinstance(self.cfg.get("calibration"), dict) else {}
+        prep_cfg = cal_cfg.get("preprocessing") if isinstance(cal_cfg.get("preprocessing"), dict) else {}
+        norm_cfg = cal_cfg.get("normalization") if isinstance(cal_cfg.get("normalization"), dict) else {}
+
+        if norm_cfg:
+            norm_entry = {**norm_cfg, "scale": "[0, 255]", "formula": "(x - mean) / std"}
+        else:
+            norm_entry = {
+                "preset": "zero_one",
+                "mean": [0.0, 0.0, 0.0],
+                "std": [255.0, 255.0, 255.0],
+                "scale": "[0, 255]",
+                "formula": "(x - mean) / std",
+            }
+
+        delegate_path = (
+            "/usr/lib/libneutron_delegate.so"
+            if self.target_soc == "imx95"
+            else "/usr/lib/libvx_delegate.so"
+        )
+        neutron_ver = self._detect_neutron_sdk_version() if self.target_soc == "imx95" else None
+        payload = {
+            "target_soc": self.target_soc,
+            "model_file": output_path.name,
+            "inputs": inputs,
+            "outputs": outputs,
+            "preprocessing": {
+                **prep_cfg,
+                "normalization": norm_entry,
+            },
+            "runtime": {
+                "neutron_sdk_version": neutron_ver,
+                "delegate_path": delegate_path,
+            },
+            "board_benchmark_command": (
+                f"benchmark_model --graph={output_path.name} "
+                f"--external_delegate_path={delegate_path} --enable_op_profiling=true"
+            ),
+        }
+        deployment_path = output_path.with_name(f"{output_path.stem}_deployment.json")
+        deployment_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return deployment_path
+
     def convert(self) -> Path:
         output_dir, output_path = self._output_paths()
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -237,10 +324,12 @@ class Converter:
         if self.target_soc == "imx95":
             generic_path = output_path.with_name(f"{output_path.stem}_generic.tflite")
             generic_path.write_bytes(tflite_model)
+            self._write_deployment_manifest(generic_path, output_path)
             self._compile_neutron(generic_path, output_path)
             print(f"Model compiled for {self.target_soc} to {output_path}", flush=True)
         else:
             output_path.write_bytes(tflite_model)
+            self._write_deployment_manifest(output_path, output_path)
             print(f"Model converted to {output_path}", flush=True)
         return output_path
 

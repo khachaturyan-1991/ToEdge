@@ -298,7 +298,7 @@ class NxpAdapter(VendorAdapter):
         out_name: str,
         config: dict,
     ) -> tuple[list[Path], list[Path]]:
-        return [out_dir / f"{out_name}.tflite"], []
+        return [out_dir / f"{out_name}.tflite"], [out_dir / f"{out_name}_deployment.json"]
 
     def format_artifact_name(self, out_name: str, existing_primary: list[Path]) -> str:
         if existing_primary:
