@@ -36,7 +36,12 @@ export function ConfigSections({
   disabled: boolean
   onChange: OnChange
 }) {
-  const shown = fields.filter((f) => f.visible && !HANDLED_ELSEWHERE.has(f.type))
+  const shown = fields.filter(
+    (f) =>
+      f.visible &&
+      !HANDLED_ELSEWHERE.has(f.type) &&
+      (f.key !== "calibration.num_samples" || ws?.calibration.source === "uploaded"),
+  )
   const basic = groupBySection(shown.filter((f) => !f.advanced))
   const advanced = groupBySection(shown.filter((f) => f.advanced))
   const scriptRefreshKey = JSON.stringify(

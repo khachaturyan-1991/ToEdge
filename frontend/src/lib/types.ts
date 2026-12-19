@@ -65,6 +65,8 @@ export type ExportSnapshot = {
   error: string | null
   orphaned: boolean
   calibration_source?: string | null
+  is_synthetic?: boolean
+  calibration_warning?: string | null
   metrics: ExportMetrics | null
   /** Unix seconds; null when unknown. */
   started_at: number | null
@@ -110,6 +112,8 @@ export type HistoryRow = {
   metric_source: string | null
   metric_meta: Record<string, unknown> | null
   calibration_source: string | null
+  is_synthetic?: boolean
+  calibration_warning?: string | null
   has_recipe?: boolean
 }
 
@@ -130,6 +134,8 @@ export type SdkStatus = {
   repo: string
   ready: boolean
   installed_versions: string[]
+  available_versions?: string[]
+  default_version?: string | null
   package: { required: boolean; extension: string | null; detected: string | null }
   next_build_tag: string | null
   build: BuildSnapshot | null
@@ -149,6 +155,11 @@ export type CalibrationPreview = {
     shape: string
     dtype: string
     value_range: string
+    tensor_dtype?: string
+    tensor_min?: number
+    tensor_max?: number
+    tensor_value_range?: string
+    normalization_preset?: string
     resize_strategy: string
     interpolation: string
     pad_value: number

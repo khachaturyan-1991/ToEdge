@@ -3,15 +3,21 @@ model:
 
 target:
   soc: "imx95"
+  runtime_profile: "3.3.0"
 
 calibration:
   directory: calibration/
+  num_samples: 100
   preprocessing:
     resize_strategy: letterbox
     interpolation: bilinear
     pad_value: 114
     pad_position: center
     color_format: rgb
+  normalization:
+    preset: zero_one
+    mean: [0.0, 0.0, 0.0]
+    std: [255.0, 255.0, 255.0]
 
 quantization:
   weights_bitwidth: 8

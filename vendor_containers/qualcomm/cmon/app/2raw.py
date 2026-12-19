@@ -1,10 +1,19 @@
 """Prepare raw calibration tensors using the same configuration as conversion."""
 import argparse
+import importlib.util
 from pathlib import Path
 import numpy as np
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_2npy_module():
+    spec = importlib.util.spec_from_file_location("qcom_2npy", Path(__file__).with_name("2npy.py"))
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def resolve_path(value):
@@ -29,9 +38,8 @@ def main():
     directory = calibration['directory']
     if not directory:
         raise ValueError('Calibration directory is required')
-    files = sorted(resolve_path(directory).glob('*.npy'))
-    if not files:
-        raise ValueError(f'No .npy calibration files found in {directory}')
+    cal_dir = resolve_path(directory)
+    files = sorted(cal_dir.glob('*.npy'))
     shape = list(calibration['input_shape'])
     if shape and (shape[0] is None or isinstance(shape[0], str)):
         shape[0] = 1
@@ -44,13 +52,40 @@ def main():
     raw_dir = output / 'calibration_raw'
     raw_dir.mkdir(parents=True, exist_ok=True)
     lines = []
-    for i, file in enumerate(files):
-        x = np.load(file, allow_pickle=False)
-        if x.shape != tuple(shape) or x.dtype != np.dtype(dtype):
-            raise ValueError(f'{file}: expected {shape} {dtype}, got {x.shape} {x.dtype}')
-        dest = raw_dir / f'{i:05d}.raw'
-        np.ascontiguousarray(x).tofile(dest)
-        lines.append(str(dest.resolve()))
+    if files:
+        for i, file in enumerate(files):
+            x = np.load(file, allow_pickle=False)
+            if x.shape != tuple(shape) or x.dtype != np.dtype(dtype):
+                raise ValueError(f'{file}: expected {shape} {dtype}, got {x.shape} {x.dtype}')
+            dest = raw_dir / f'{i:05d}.raw'
+            np.ascontiguousarray(x).tofile(dest)
+            lines.append(str(dest.resolve()))
+    else:
+        images_dir = cal_dir / 'images'
+        search_dir = images_dir if images_dir.is_dir() else cal_dir
+        img_files = sorted(
+            p for p in search_dir.rglob('*')
+            if p.is_file() and p.suffix.lower() in {'.png', '.jpg', '.jpeg'}
+        ) if search_dir.is_dir() else []
+        if not img_files:
+            raise ValueError(f'No .npy calibration files found in {directory}')
+        if len(shape) != 4 or shape[0] != 1 or (shape[1] != 3 and shape[3] != 3):
+            raise ValueError(f'Expected 4D batch-1 RGB input shape for image calibration, got {shape}')
+        is_nhwc = (shape[3] == 3 and shape[1] != 3)
+        target_h, target_w = (shape[1], shape[2]) if is_nhwc else (shape[2], shape[3])
+        np_dtype = np.float16 if dtype == 'float16' else np.float32
+        prep_cfg = calibration.get('preprocessing') if isinstance(calibration, dict) else None
+        norm_cfg = calibration.get('normalization') if isinstance(calibration, dict) else None
+        mod_2npy = _load_2npy_module()
+        for i, img_path in enumerate(img_files):
+            norm = mod_2npy.preprocess_and_normalize_image(img_path, target_w, target_h, prep_cfg, norm_cfg)
+            if is_nhwc:
+                tensor = np.ascontiguousarray(norm[None]).astype(np_dtype)
+            else:
+                tensor = np.ascontiguousarray(norm.transpose(2, 0, 1)[None]).astype(np_dtype)
+            dest = raw_dir / f'{i:05d}.raw'
+            np.ascontiguousarray(tensor).tofile(dest)
+            lines.append(str(dest.resolve()))
     (output / 'input_list.txt').write_text('\n'.join(lines) + '\n')
     print(f'Converted {len(lines)} calibration samples')
 

@@ -155,7 +155,11 @@ export const api = {
   sdks: () => request<SdkOverview>("/sdks"),
   uploadSdkPackage: (slug: string, file: File, onProgress?: UploadProgress) =>
     upload<{ sdk: SdkStatus }>("PUT", `/sdks/${enc(slug)}/package?filename=${enc(file.name)}`, file, onProgress),
-  buildSdk: (slug: string) => request<SdkStatus>(`/sdks/${enc(slug)}/build`, { method: "POST" }),
+  buildSdk: (slug: string, version?: string) =>
+    request<SdkStatus>(`/sdks/${enc(slug)}/build`, {
+      method: "POST",
+      ...(version ? { body: JSON.stringify({ version }) } : {}),
+    }),
   cancelSdkBuild: (slug: string) => request<SdkStatus>(`/sdks/${enc(slug)}/build/cancel`, { method: "POST" }),
   removeSdkVersion: (slug: string, version: string) =>
     request<{ removed: string[]; sdk: SdkStatus }>(`/sdks/${enc(slug)}/versions/${enc(version)}`, { method: "DELETE" }),

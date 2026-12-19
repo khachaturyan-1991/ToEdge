@@ -194,35 +194,94 @@ def prepare_onnx_model_and_input_spec(
     return model, str(inp.name), tuple(dims), np_dtype
 
 
-def _resolve_normalization_mean_std(norm_cfg: dict | None) -> tuple[list[float], list[float]] | None:
-    """Return `(mean, std)` on `[0, 255]` scale when non-default normalization should be applied to `[0, 1]` `.npy`."""
+def _parse_rgb_float_triplet(value: object) -> list[float] | None:
+    """Parse an RGB `[v0, v1, v2]` triplet (list/tuple, JSON array string, or comma-separated string)."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        s = value.strip()
+        if not s:
+            return None
+        if s.startswith("["):
+            try:
+                loaded = json.loads(s)
+            except (json.JSONDecodeError, ValueError):
+                return None
+            if not isinstance(loaded, list):
+                return None
+            items: list[object] = loaded
+        else:
+            items = [part.strip() for part in s.split(",")]
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        return None
+    if len(items) != 3:
+        return None
+    parsed: list[float] = []
+    for item in items:
+        if isinstance(item, bool) or item is None:
+            return None
+        if isinstance(item, str) and not item.strip():
+            return None
+        try:
+            fval = float(item)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(fval):
+            return None
+        parsed.append(fval)
+    return parsed
+
+
+def _resolve_normalization_params(
+    norm_cfg: dict | None,
+) -> tuple[str, list[float] | None, list[float] | None]:
+    """Resolve `(preset, mean, std)` on `[0, 255]` RGB scale (defaulting to `'zero_one'`)."""
     if not isinstance(norm_cfg, dict):
-        return None
-    preset = str(norm_cfg.get("preset") or "zero_one").strip()
-    if preset in ("none", "zero_one", ""):
-        return None
+        vals = _NORM_PRESETS["zero_one"]
+        assert vals is not None
+        return "zero_one", list(vals[0]), list(vals[1])
+    preset = str(norm_cfg.get("preset") or "zero_one").strip() or "zero_one"
+    if preset == "none":
+        return "none", None, None
     if preset == "custom":
-        raw_mean = norm_cfg.get("mean")
-        raw_std = norm_cfg.get("std")
-        if (
-            isinstance(raw_mean, (list, tuple))
-            and isinstance(raw_std, (list, tuple))
-            and len(raw_mean) == 3
-            and len(raw_std) == 3
-        ):
-            mean = [float(x) for x in raw_mean]
-            std = [float(x) for x in raw_std]
-            if all(math.isfinite(x) for x in (*mean, *std)) and all(s > 0 for s in std):
-                return mean, std
+        mean = _parse_rgb_float_triplet(norm_cfg.get("mean"))
+        std = _parse_rgb_float_triplet(norm_cfg.get("std"))
+        if mean is not None and std is not None and all(s > 0 for s in std):
+            return "custom", mean, std
+        vals = _NORM_PRESETS["zero_one"]
+        assert vals is not None
+        return "zero_one", list(vals[0]), list(vals[1])
+    vals = _NORM_PRESETS.get(preset)
+    if vals is None:
+        vals = _NORM_PRESETS["zero_one"]
+        assert vals is not None
+        return "zero_one", list(vals[0]), list(vals[1])
+    return preset, list(vals[0]), list(vals[1])
+
+
+def _read_calibration_spec(cal_dir: Path) -> dict | None:
+    spec_dir = cal_dir.parent if cal_dir.is_file() else cal_dir
+    spec_file = spec_dir / ".calibration_spec.json"
+    if not spec_file.is_file():
         return None
-    return _NORM_PRESETS.get(preset)
+    try:
+        data = json.loads(spec_file.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
 
 
 def _adapt_sample_to_input(
     raw_sample: np.ndarray,
     target_shape: tuple[int, ...],
     target_dtype: Any,
-    norm_mean_std: tuple[list[float], list[float]] | None = None,
+    norm_cfg: dict | None = None,
+    *,
+    color_format: str = "rgb",
+    spec_norm: dict | None = None,
+    spec_source: str | None = None,
 ) -> np.ndarray:
     """Coerce a single loaded `.npy` tensor to `target_shape` and `target_dtype`."""
     arr = np.asarray(raw_sample)
@@ -256,15 +315,29 @@ def _adapt_sample_to_input(
 
     if is_target_float:
         arr_f = arr.astype(np.float32, copy=False)
-        if norm_mean_std is not None and len(target_shape) == 4 and (target_shape[1] == 3 or target_shape[3] == 3):
-            mean_v, std_v = norm_mean_std
+        preset, mean_v, std_v = _resolve_normalization_params(norm_cfg)
+        is_4d_rgb = len(target_shape) == 4 and (target_shape[1] == 3 or target_shape[3] == 3)
+
+        def _apply_norm_to_255(t255: np.ndarray) -> np.ndarray:
+            if preset == "none" or mean_v is None or std_v is None or not is_4d_rgb:
+                return t255
+            m = list(reversed(mean_v)) if str(color_format).strip().lower() == "bgr" else mean_v
+            s = list(reversed(std_v)) if str(color_format).strip().lower() == "bgr" else std_v
             c_shape = (1, 3, 1, 1) if target_shape[1] == 3 else (1, 1, 1, 3)
-            mean_arr = np.asarray(mean_v, dtype=np.float32).reshape(c_shape)
-            std_arr = np.asarray(std_v, dtype=np.float32).reshape(c_shape)
-            rgb_255 = arr_f if was_uint8 else (arr_f * 255.0 if float(np.max(np.abs(arr_f))) <= 1.5 else arr_f)
-            arr_f = (rgb_255 - mean_arr) / std_arr
-        elif was_uint8:
-            arr_f = arr_f / 255.0
+            mean_arr = np.asarray(m, dtype=np.float32).reshape(c_shape)
+            std_arr = np.asarray(s, dtype=np.float32).reshape(c_shape)
+            return (t255 - mean_arr) / std_arr
+
+        if was_uint8:
+            arr_f = _apply_norm_to_255(arr_f)
+        elif isinstance(spec_norm, dict) and spec_norm.get("preset"):
+            spec_preset = str(spec_norm.get("preset")).strip()
+            if spec_preset == "zero_one" and preset != "zero_one":
+                arr_f = _apply_norm_to_255(arr_f * 255.0)
+        elif spec_source == "synthetic":
+            if preset != "zero_one":
+                arr_f = _apply_norm_to_255(arr_f * 255.0)
+        # Else: float .npy without spec metadata is consumed directly without assuming [0, 1].
         return np.ascontiguousarray(arr_f.astype(target_dtype, copy=False))
 
     return np.ascontiguousarray(arr.astype(target_dtype, copy=False))
@@ -276,6 +349,7 @@ def load_calibration_samples(
     target_dtype: Any,
     data_count: int = DEFAULT_DATA_COUNT,
     norm_cfg: dict | None = None,
+    color_format: str = "rgb",
 ) -> list[np.ndarray]:
     """
     Load up to `data_count` calibration tensors from `cal_dir`, handling both per-sample `*.npy`
@@ -285,7 +359,12 @@ def load_calibration_samples(
         raise FileNotFoundError(f"Calibration directory not found: {cal_dir}")
 
     max_count = max(1, int(data_count))
-    norm_mean_std = _resolve_normalization_mean_std(norm_cfg)
+    spec = _read_calibration_spec(cal_dir)
+    spec_norm = spec.get("normalization") if isinstance(spec, dict) else None
+    spec_source = str(spec.get("source") or "").strip().lower() if isinstance(spec, dict) else None
+    eff_color_fmt = color_format
+    if isinstance(spec, dict) and isinstance(spec.get("preprocessing"), dict):
+        eff_color_fmt = str(spec["preprocessing"].get("color_format") or color_format).strip().lower()
 
     npy_files: list[Path]
     if cal_dir.is_file() and cal_dir.suffix.lower() == ".npy":
@@ -317,7 +396,10 @@ def load_calibration_samples(
                         loaded[idx : idx + 1],
                         target_shape,
                         target_dtype,
-                        norm_mean_std,
+                        norm_cfg,
+                        color_format=eff_color_fmt,
+                        spec_norm=spec_norm if isinstance(spec_norm, dict) else None,
+                        spec_source=spec_source,
                     )
                 )
         else:
@@ -326,7 +408,10 @@ def load_calibration_samples(
                     loaded,
                     target_shape,
                     target_dtype,
-                    norm_mean_std,
+                    norm_cfg,
+                    color_format=eff_color_fmt,
+                    spec_norm=spec_norm if isinstance(spec_norm, dict) else None,
+                    spec_source=spec_source,
                 )
             )
 
@@ -782,6 +867,8 @@ def run_onnx_sensitivity(config: dict | str | Path) -> Path:
     weights_bw = int(raw_w_bw) if raw_w_bw in (4, 8, 16) else 8
     act_bw = int(raw_a_bw) if raw_a_bw in (8, 16) else 8
 
+    prep_cfg = cal_cfg.get("preprocessing") if isinstance(cal_cfg.get("preprocessing"), dict) else {}
+    color_format = str(prep_cfg.get("color_format") or "rgb").strip().lower()
     model_proto, input_name, input_shape, input_dtype = prepare_onnx_model_and_input_spec(model_path)
     samples = load_calibration_samples(
         cal_dir,
@@ -789,6 +876,7 @@ def run_onnx_sensitivity(config: dict | str | Path) -> Path:
         target_dtype=input_dtype,
         data_count=requested_dc,
         norm_cfg=cal_cfg.get("normalization") if isinstance(cal_cfg, dict) else None,
+        color_format=color_format,
     )
     actual_data_count = len(samples)
 
@@ -947,6 +1035,19 @@ def run_onnx_sensitivity(config: dict | str | Path) -> Path:
     ]
     low_snr_layers.sort(key=lambda item: (float(item["snr_db"]), str(item["name"])))
 
+    cal_spec = _read_calibration_spec(cal_dir)
+    spec_source = str(cal_spec.get("source") or "").strip().lower() if isinstance(cal_spec, dict) else ""
+    raw_sep_dir = str(analytics_cfg.get("dataset_directory") or "").strip()
+    if spec_source == "synthetic":
+        dataset_source = "synthetic"
+        is_synthetic = True
+    elif raw_sep_dir and raw_sep_dir != raw_cal_dir:
+        dataset_source = "separate"
+        is_synthetic = False
+    else:
+        dataset_source = "calibration"
+        is_synthetic = False
+
     summary_payload: dict[str, Any] = {
         "model_name": model_name,
         "generated_at": generated_at,
@@ -955,8 +1056,15 @@ def run_onnx_sensitivity(config: dict | str | Path) -> Path:
         "low_snr_threshold_db": LOW_SNR_THRESHOLD_DB,
         "low_snr_layers": low_snr_layers,
         "total_layers": total_layers,
+        "dataset_source": dataset_source,
+        "is_synthetic": is_synthetic,
     }
-    if not enabled_sqnr:
+    if is_synthetic:
+        summary_payload["smoke_test_only"] = True
+        summary_payload["note"] = (
+            "Synthetic data used — build smoke test only, not accuracy evidence."
+        )
+    elif not enabled_sqnr:
         summary_payload["note"] = (
             "Per-layer SQNR scores were not produced for this graph; open analytics_report.html for details."
         )

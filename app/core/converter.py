@@ -432,6 +432,15 @@ def build_run_manifest(
             except Exception:
                 pass
 
+    if resolved_cal_source is None:
+        from app.vendors import get_vendor_adapter
+
+        adp = get_vendor_adapter(vendor_slug)
+        if adp is not None and not adp.uses_local_calibration:
+            resolved_cal_source = "not_required"
+        else:
+            resolved_cal_source = "none"
+
     manifest = {
         "run_id": run_id,
         "vendor_slug": vendor_slug,
@@ -457,6 +466,9 @@ def build_run_manifest(
             "metric_meta": dict(metric_meta) if isinstance(metric_meta, dict) else {},
         },
     }
+    if resolved_cal_source == "synthetic":
+        manifest["accuracy_validated"] = False
+        manifest["synthetic_calibration_warning"] = SYNTHETIC_CALIBRATION_BADGE
     if requested_settings is not None:
         manifest["requested_settings"] = dict(requested_settings)
     if effective_settings is not None:
@@ -1271,7 +1283,8 @@ class ConversionJob:
                         else (self.vendor_slug == 'deepx')
                     )
                     max_samples = real_adapter.max_calibration_samples if real_adapter is not None else 1024
-                    raw_num = (self.config.get('calibration') or {}).get('num_samples')
+                    use_num = getattr(real_adapter, 'synthetic_calibration_uses_num_samples', True) if real_adapter is not None else True
+                    raw_num = (self.config.get('calibration') or {}).get('num_samples') if use_num else None
                     try:
                         num_samples = int(raw_num) if raw_num is not None else DEFAULT_SYNTHETIC_SAMPLES
                     except (TypeError, ValueError):
@@ -1329,7 +1342,10 @@ class ConversionJob:
                 self.logs.append(f'Warning: {warn}\n')
 
             selected_ver = str(self.config.get('docker_version') or '').strip()
-            if selected_ver and hasattr(adapter, 'image_for_version') and callable(adapter.image_for_version):
+            if hasattr(adapter, 'resolve_docker_image') and callable(adapter.resolve_docker_image):
+                resolved_img = adapter.resolve_docker_image(self.config)
+                target_image = resolved_img if isinstance(resolved_img, str) else adapter.docker_image()
+            elif selected_ver and hasattr(adapter, 'image_for_version') and callable(adapter.image_for_version):
                 resolved_img = adapter.image_for_version(selected_ver)
                 target_image = resolved_img if isinstance(resolved_img, str) else adapter.docker_image()
             else:

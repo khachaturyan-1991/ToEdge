@@ -161,9 +161,9 @@ export function ComparePage() {
                 <TableCell className="font-mono text-xs tabular-nums">{r.latency_ms != null ? ms(r.latency_ms) : "—"}</TableCell>
                 <TableCell className="text-xs">{metricSourceLabel(r.metric_source) ?? "—"}</TableCell>
                 <TableCell>
-                  {r.calibration_source === "synthetic" ? (
+                  {r.is_synthetic || r.calibration_source === "synthetic" ? (
                     <StatusIndicator tone="warning" className="font-normal">
-                      Synthetic
+                      Synthetic calibration — accuracy unvalidated
                     </StatusIndicator>
                   ) : (
                     <span className="text-muted-foreground text-xs">{r.calibration_source ? "Uploaded images" : "—"}</span>

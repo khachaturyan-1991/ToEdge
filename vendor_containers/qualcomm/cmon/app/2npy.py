@@ -2,6 +2,8 @@
 """Convert calibration PNG/JPEG images to NCHW .npy input tensors."""
 
 import argparse
+import json
+import math
 import random
 import struct
 import zlib
@@ -184,6 +186,143 @@ def _load_and_letterbox(path: Path, target_w: int, target_h: int) -> np.ndarray:
     return canvas
 
 
+_NORM_PRESETS: dict[str, tuple[list[float], list[float]] | None] = {
+    "zero_one": ([0.0, 0.0, 0.0], [255.0, 255.0, 255.0]),
+    "imagenet": ([123.675, 116.28, 103.53], [58.395, 57.12, 57.375]),
+    "neg_one_one": ([127.5, 127.5, 127.5], [127.5, 127.5, 127.5]),
+    "caffe": ([123.675, 116.28, 103.53], [1.0, 1.0, 1.0]),
+    "clip": ([122.771, 116.746, 104.094], [68.501, 66.632, 70.323]),
+    "none": None,
+    "custom": None,
+}
+
+
+def _parse_rgb_float_triplet(value: object) -> list[float] | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        s = value.strip()
+        if not s:
+            return None
+        if s.startswith("["):
+            try:
+                loaded = json.loads(s)
+            except (json.JSONDecodeError, ValueError):
+                return None
+            if not isinstance(loaded, list):
+                return None
+            items: list[object] = loaded
+        else:
+            items = [part.strip() for part in s.split(",")]
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        return None
+    if len(items) != 3:
+        return None
+    parsed: list[float] = []
+    for item in items:
+        if isinstance(item, bool) or item is None:
+            return None
+        if isinstance(item, str) and not item.strip():
+            return None
+        try:
+            fval = float(item)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(fval):
+            return None
+        parsed.append(fval)
+    return parsed
+
+
+def resolve_normalization_params(
+    norm_cfg: dict | None,
+) -> tuple[str, list[float] | None, list[float] | None]:
+    cfg = norm_cfg if isinstance(norm_cfg, dict) else {}
+    raw_preset = cfg.get("preset")
+    preset = str(raw_preset if raw_preset is not None else "zero_one").strip() or "zero_one"
+    if preset == "none":
+        return "none", None, None
+    if preset == "custom":
+        mean = _parse_rgb_float_triplet(cfg.get("mean"))
+        std = _parse_rgb_float_triplet(cfg.get("std"))
+        if mean is None or std is None or any(v <= 0.0 for v in std):
+            raise ValueError("Invalid custom normalization mean/std in calibration.normalization.")
+        return "custom", mean, std
+    vals = _NORM_PRESETS.get(preset)
+    if vals is None:
+        raise ValueError(f"Unsupported normalization preset: {preset!r}")
+    return preset, list(vals[0]), list(vals[1])
+
+
+def preprocess_and_normalize_image(
+    path: Path,
+    target_w: int,
+    target_h: int,
+    prep_cfg: dict | None = None,
+    norm_cfg: dict | None = None,
+) -> np.ndarray:
+    """Load image, apply `calibration.preprocessing` and `calibration.normalization`, return `(H, W, 3)` float32."""
+    cfg = prep_cfg if isinstance(prep_cfg, dict) else {}
+    strategy = str(cfg.get("resize_strategy") or "letterbox").strip().lower()
+    interp_key = str(cfg.get("interpolation") or "bilinear").strip().lower()
+    raw_pad = cfg.get("pad_value")
+    pad_val = max(0, min(255, int(raw_pad) if raw_pad is not None else 114))
+    pad_pos = str(cfg.get("pad_position") or "center").strip().lower()
+    color_fmt = str(cfg.get("color_format") or "rgb").strip().lower()
+
+    if Image is not None:
+        resampling_map = {
+            "nearest": Image.Resampling.NEAREST,
+            "bilinear": Image.Resampling.BILINEAR,
+            "bicubic": Image.Resampling.BICUBIC,
+        }
+        resample = resampling_map.get(interp_key, Image.Resampling.BILINEAR)
+        with Image.open(path) as im:
+            rgb_im = im.convert("RGB")
+            w, h = rgb_im.size
+            if strategy == "center_crop":
+                scale = max(target_w / w, target_h / h)
+                rw = max(target_w, round(w * scale))
+                rh = max(target_h, round(h * scale))
+                resized = rgb_im.resize((rw, rh), resample)
+                left = max(0, (rw - target_w) // 2)
+                top = max(0, (rh - target_h) // 2)
+                arr = np.asarray(resized.crop((left, top, left + target_w, top + target_h)), dtype=np.uint8)
+            elif strategy == "stretch":
+                arr = np.asarray(rgb_im.resize((target_w, target_h), resample), dtype=np.uint8)
+            else:
+                scale = min(target_w / w, target_h / h)
+                rw = min(max(1, round(w * scale)), target_w)
+                rh = min(max(1, round(h * scale)), target_h)
+                resized = rgb_im.resize((rw, rh), resample)
+                canvas = Image.new("RGB", (target_w, target_h), (pad_val, pad_val, pad_val))
+                if pad_pos == "top_left":
+                    px, py = 0, 0
+                else:
+                    dx, dy = (target_w - rw) / 2, (target_h - rh) / 2
+                    px, py = round(dx - 0.1), round(dy - 0.1)
+                canvas.paste(resized, (px, py))
+                arr = np.asarray(canvas, dtype=np.uint8)
+    else:
+        arr = _load_and_letterbox(path, target_w, target_h)
+
+    if color_fmt == "bgr":
+        arr = np.ascontiguousarray(arr[..., ::-1])
+
+    preset, mean, std = resolve_normalization_params(norm_cfg)
+    arr_f = np.asarray(arr, dtype=np.float32)
+    if preset == "none" or mean is None or std is None:
+        return np.ascontiguousarray(arr_f, dtype=np.float32)
+    if color_fmt == "bgr":
+        mean = list(reversed(mean))
+        std = list(reversed(std))
+    mean_arr = np.asarray(mean, dtype=np.float32)
+    std_arr = np.asarray(std, dtype=np.float32)
+    return np.ascontiguousarray((arr_f - mean_arr) / std_arr, dtype=np.float32)
+
+
 def _inspect_model_shape_dtype(model_path: Path) -> tuple[list[int], str]:
     model = onnx.load(str(model_path), load_external_data=False)
     initializers = {t.name for t in model.graph.initializer}
@@ -278,9 +417,11 @@ def main() -> None:
         for path in existing:
             path.unlink()
 
+    prep_cfg = cal_cfg.get("preprocessing") if isinstance(cal_cfg, dict) else None
+    norm_cfg = cal_cfg.get("normalization") if isinstance(cal_cfg, dict) else None
+
     for index, path in enumerate(selected):
-        rgb = _load_and_letterbox(path, target_w, target_h)
-        norm = rgb.astype(np.float32) / 255.0
+        norm = preprocess_and_normalize_image(path, target_w, target_h, prep_cfg, norm_cfg)
         if is_nhwc:
             tensor = np.ascontiguousarray(norm[None]).astype(np_dtype)
         else:

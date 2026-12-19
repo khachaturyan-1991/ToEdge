@@ -395,7 +395,7 @@ class ExportTests(unittest.TestCase):
         self.assertIsNone(nxp.config_error({'target': {'soc': 'imx95'}, 'quantization': {'weights_bitwidth': 8, 'act_bitwidth': 8}}))
         self.assertIsNone(nxp.config_error({'target': {'soc': 'imx8mp'}, 'quantization': {'weights_bitwidth': 16, 'act_bitwidth': 16}}))
         self.assertIsNone(nxp.config_error({'quantization': {'weights_bitwidth': 8, 'act_bitwidth': 8}}))
-        self.assertIsNone(nxp.config_error({'quantization': {'weights_bitwidth': 16, 'act_bitwidth': 16}}))
+        self.assertIsNotNone(nxp.config_error({'quantization': {'weights_bitwidth': 16, 'act_bitwidth': 16}}))
         self.assertIsNotNone(nxp.config_error({'target': {'soc': 'imx95'}, 'quantization': {'weights_bitwidth': 16, 'act_bitwidth': 16}}))
         self.assertIsNotNone(nxp.config_error({'target': {'soc': 'imx99'}}))
         self.assertIsNotNone(nxp.config_error({'quantization': {'weights_bitwidth': 4, 'act_bitwidth': 8}}))
@@ -1853,7 +1853,7 @@ class ExportTests(unittest.TestCase):
             self.assertIsNone(qjob.calibration_source)
             self.assertFalse((qjob._job_dir / "calibration").exists())
             qmanifest = json.loads((qjob._job_dir / "run_manifest.json").read_text(encoding="utf-8"))
-            self.assertIsNone(qmanifest["calibration_source"])
+            self.assertEqual(qmanifest["calibration_source"], "not_required")
 
         # 3. Uploaded calibration records calibration_source="uploaded"
         with tempfile.TemporaryDirectory() as utmp:
@@ -1926,6 +1926,7 @@ class ExportTests(unittest.TestCase):
             ],
             "nxp": [
                 "target.soc",
+                "target.runtime_profile",
                 "calibration.directory",
                 *prep_top,
                 "analytics.data_count",
@@ -2124,7 +2125,7 @@ class ExportTests(unittest.TestCase):
             }):
                 from vendor_containers.nxp.cmon.app.converter import Converter as NxpConverter
 
-                nxp_conv = NxpConverter({"model": {"path": str(dyn_model)}, "quantization": {"weights_bitwidth": 16, "act_bitwidth": 16}})
+                nxp_conv = NxpConverter({"model": {"path": str(dyn_model)}, "target": {"soc": "imx8mp"}, "quantization": {"weights_bitwidth": 16, "act_bitwidth": 16}})
                 nxp_conv._prepare_saved_model(root / "nxp_out")
             fake_onnx2tf.convert.assert_called_once()
             self.assertEqual(fake_onnx2tf.convert.call_args.kwargs["overwrite_input_shape"], ["images:1,3,32,32"])
@@ -2303,13 +2304,19 @@ class ExportTests(unittest.TestCase):
             with patch.dict("sys.modules", {"tensorflow": fake_tf, "dataloader": nxp_dataloader}):
                 from vendor_containers.nxp.cmon.app.converter import Converter as NxpConverter
 
-                # 1. imx95 + FP16 is rejected immediately
+                # 1. imx95 + FP16 is rejected immediately, and omitted target.soc defaults to imx95
                 with self.assertRaises(ValueError):
                     NxpConverter({
                         "model": {"path": str(saved_dir)},
                         "target": {"soc": "imx95"},
                         "quantization": {"weights_bitwidth": 16, "act_bitwidth": 16},
                     })
+                with patch("vendor_containers.nxp.cmon.app.converter.create_representative_dataset", return_value=lambda: iter([])):
+                    conv_default = NxpConverter({
+                        "model": {"path": str(saved_dir)},
+                        "quantization": {"weights_bitwidth": 8, "act_bitwidth": 8},
+                    })
+                    self.assertEqual(conv_default.target_soc, "imx95")
 
                 # 2. imx8mp exports generic .tflite without invoking Neutron
                 conv_8mp = NxpConverter({
@@ -2372,6 +2379,411 @@ class ExportTests(unittest.TestCase):
                 ):
                     with self.assertRaises(RuntimeError):
                         conv_95.convert()
+
+
+class NxpNeutronVersionTests(unittest.TestCase):
+    def test_sdk_build_tag_and_start_build_for_nxp_versions(self):
+        import os
+        from app.services import sdks
+
+        targets = sdks.sdk_targets()
+        self.assertIn("nxp", targets)
+        nxp_target = targets["nxp"]
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("NXP_IMAGE", None)
+            os.environ.pop("EIQ_NEUTRON_SDK_VERSION", None)
+
+            tag_311, args_311 = sdks.build_target_tag(nxp_target, version="3.1.1")
+            self.assertEqual(tag_311, "nxp-local:3.1.1")
+            self.assertEqual(args_311, {"EIQ_NEUTRON_SDK_VERSION": "3.1.1"})
+
+            tag_330, args_330 = sdks.build_target_tag(nxp_target, version="3.3.0")
+            self.assertEqual(tag_330, "nxp-local:3.3.0")
+            self.assertEqual(args_330, {"EIQ_NEUTRON_SDK_VERSION": "3.3.0"})
+
+            with self.assertRaises(ValueError):
+                sdks.build_target_tag(nxp_target, version="9.9.9")
+
+            with patch.object(sdks, "list_installed_vendor_versions", return_value=["3.1.1"]), \
+                 patch.object(sdks, "check_vendor_image", return_value=None):
+                status = sdks.sdk_status(nxp_target)
+            self.assertEqual(status["available_versions"], ["3.3.0", "3.1.1"])
+            self.assertEqual(status["default_version"], "3.3.0")
+
+            with patch("app.services.sdks.ImageBuildJob") as mock_job_cls, \
+                 patch("app.services.sdks.Thread") as mock_thread_cls:
+                sdks.start_build(nxp_target, version="3.1.1")
+                mock_job_cls.assert_called_once_with(
+                    "nxp",
+                    nxp_target.context_dir,
+                    "nxp-local:3.1.1",
+                    buildargs={"EIQ_NEUTRON_SDK_VERSION": "3.1.1"},
+                )
+                mock_thread_cls.return_value.start.assert_called_once()
+
+    def test_nxp_adapter_resolve_docker_image_and_config_error_for_imx95_profile(self):
+        import os
+        from app.services.workspace import export_block_reason
+        from app.vendors.nxp import NxpAdapter
+
+        adapter = NxpAdapter()
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("NXP_IMAGE", None)
+            self.assertEqual(
+                adapter.resolve_docker_image({"target": {"soc": "imx95", "runtime_profile": "3.1.1"}}),
+                "nxp-local:3.1.1",
+            )
+            self.assertEqual(
+                adapter.resolve_docker_image({"target": {"soc": "imx95", "runtime_profile": "3.3.0"}}),
+                "nxp-local:3.3.0",
+            )
+            # imx8mp ignores imx95-only runtime_profile and uses default/docker_version
+            self.assertEqual(
+                adapter.resolve_docker_image({"target": {"soc": "imx8mp", "runtime_profile": "3.1.1"}}),
+                "nxp-local:3.3.0",
+            )
+
+        # config_error enforces target.runtime_profile only when target.soc == "imx95"
+        self.assertIsNone(
+            adapter.config_error(
+                {
+                    "target": {"soc": "imx95", "runtime_profile": "3.1.1"},
+                    "quantization": {"weights_bitwidth": 8, "act_bitwidth": 8},
+                }
+            )
+        )
+        self.assertIsNotNone(
+            adapter.config_error(
+                {
+                    "target": {"soc": "imx95", "runtime_profile": "2.0.0"},
+                    "quantization": {"weights_bitwidth": 8, "act_bitwidth": 8},
+                }
+            )
+        )
+        self.assertIsNone(
+            adapter.config_error(
+                {
+                    "target": {"soc": "imx8mp", "runtime_profile": "2.0.0"},
+                    "quantization": {"weights_bitwidth": 8, "act_bitwidth": 8},
+                }
+            )
+        )
+
+        # Readiness check queries the resolved nxp-local:3.1.1 image for imx95
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model_file = root / "models" / "m.onnx"
+            model_file.parent.mkdir(parents=True)
+            model_file.write_bytes(b"fake-onnx")
+
+            class LocalNxp(NxpAdapter):
+                @property
+                def cmon_dir(self):
+                    return root
+
+            checked_images: list[str] = []
+
+            def fake_image_check(img: str) -> str | None:
+                checked_images.append(img)
+                return f"Docker image '{img}' is not installed."
+
+            reason = export_block_reason(
+                LocalNxp(),
+                {
+                    "model": {"path": "models/m.onnx"},
+                    "target": {"soc": "imx95", "runtime_profile": "3.1.1"},
+                    "quantization": {"weights_bitwidth": 8, "act_bitwidth": 8},
+                },
+                "3.3.0",
+                None,
+                image_check=fake_image_check,
+            )
+            self.assertEqual(checked_images, ["nxp-local:3.1.1"])
+            self.assertIn("nxp-local:3.1.1", reason or "")
+
+
+class SyntheticCalibrationFlaggingTests(unittest.TestCase):
+    def test_synthetic_vs_uploaded_export_manifest_history_and_snapshot_flags(self):
+        from PIL import Image
+        from app.core.calibration_pipeline import SYNTHETIC_CALIBRATION_BADGE
+        from app.core.history_db import get_conversion, list_conversions
+        from app.services import exports as exports_svc
+        from app.services import history as history_svc
+        from app.vendors.hailo import HailoAdapter
+        from app.vendors.nxp import NxpAdapter
+
+        for slug, adapter_cls, extra_cfg, out_name in (
+            ("nxp", NxpAdapter, {"target": {"soc": "imx95"}}, "model.tflite"),
+            ("hailo", HailoAdapter, {"hardware": {"hw_arch": "hailo10h"}}, "model.hef"),
+        ):
+            with self.subTest(vendor=slug, mode="synthetic"), tempfile.TemporaryDirectory() as tmp:
+                cmon = Path(tmp)
+
+                class LocalAdapter(adapter_cls):
+                    @property
+                    def active_config_path(self):
+                        return cmon / "config.yaml"
+
+                adapter = LocalAdapter()
+                write_model(cmon / "models" / "net.onnx", [tensor_input("images", [1, 3, 16, 16], TensorProto.FLOAT)])
+                out_dir = cmon / "output"
+                out_dir.mkdir(parents=True, exist_ok=True)
+                (out_dir / out_name).write_bytes(b"ARTIFACT")
+
+                runner = Mock()
+                runner.run_container.return_value = f"{slug}-cid"
+                runner.stream_logs.return_value = [b"ok\n"]
+                runner.wait.return_value = 0
+
+                cfg = {"model": {"path": "models/net.onnx"}, "output": {"directory": "output", "name": "model"}, **extra_cfg}
+                job = ConversionJob(slug, cfg)
+                job.start(adapter, lambda r=runner: r)
+                self.assertEqual(job.status, "completed", job.error)
+
+                manifest = json.loads((job._job_dir / "run_manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["calibration_source"], "synthetic")
+                self.assertIs(manifest["accuracy_validated"], False)
+                self.assertEqual(manifest["synthetic_calibration_warning"], SYNTHETIC_CALIBRATION_BADGE)
+
+                with patch.dict(exports_svc._LATEST_JOBS, {slug: job}), \
+                     patch.dict(exports_svc._JOB_TIMES, {slug: (1.0, 2.0)}):
+                    snap = exports_svc.export_snapshot(adapter)
+                self.assertEqual(snap["calibration_source"], "synthetic")
+                self.assertTrue(snap["is_synthetic"])
+                self.assertEqual(snap["calibration_warning"], SYNTHETIC_CALIBRATION_BADGE)
+
+                rows = list_conversions(db_path=cmon / "history.db")
+                self.assertEqual(len(rows), 1)
+                self.assertTrue(rows[0]["is_synthetic"])
+                self.assertEqual(rows[0]["calibration_warning"], SYNTHETIC_CALIBRATION_BADGE)
+
+                with patch("app.services.history.get_conversion", return_value=get_conversion(job.run_id, db_path=cmon / "history.db")):
+                    detail = history_svc.run_detail(job.run_id)
+                self.assertIsNotNone(detail)
+                assert detail is not None
+                self.assertTrue(detail["is_synthetic"])
+                self.assertEqual(detail["calibration_warning"], SYNTHETIC_CALIBRATION_BADGE)
+
+        # Uploaded-image export clears synthetic flags
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon = Path(tmp)
+
+            class LocalNxp(NxpAdapter):
+                @property
+                def active_config_path(self):
+                    return cmon / "config.yaml"
+
+            adapter = LocalNxp()
+            write_model(cmon / "models" / "net.onnx", [tensor_input("images", [1, 3, 16, 16], TensorProto.FLOAT)])
+            imgs_dir = cmon / "calibration" / "images"
+            imgs_dir.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (16, 16), (10, 20, 30)).save(imgs_dir / "img0.png")
+            out_dir = cmon / "output"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "model.tflite").write_bytes(b"ARTIFACT")
+
+            runner = Mock()
+            runner.run_container.return_value = "nxp-up-cid"
+            runner.stream_logs.return_value = [b"ok\n"]
+            runner.wait.return_value = 0
+
+            job = ConversionJob("nxp", {"model": {"path": "models/net.onnx"}, "target": {"soc": "imx95"}, "output": {"directory": "output", "name": "model"}})
+            job.start(adapter, lambda r=runner: r)
+            self.assertEqual(job.status, "completed", job.error)
+
+            manifest = json.loads((job._job_dir / "run_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["calibration_source"], "uploaded")
+            self.assertNotIn("accuracy_validated", manifest)
+
+            with patch.dict(exports_svc._LATEST_JOBS, {"nxp": job}), \
+                 patch.dict(exports_svc._JOB_TIMES, {"nxp": (1.0, 2.0)}):
+                snap = exports_svc.export_snapshot(adapter)
+            self.assertEqual(snap["calibration_source"], "uploaded")
+            self.assertFalse(snap["is_synthetic"])
+            self.assertIsNone(snap["calibration_warning"])
+
+            rows = list_conversions(db_path=cmon / "history.db")
+            self.assertFalse(rows[0]["is_synthetic"])
+            self.assertIsNone(rows[0]["calibration_warning"])
+
+
+class NxpDeploymentBundleTests(unittest.TestCase):
+    def test_nxp_deployment_json_companion_and_zip_download(self):
+        import io
+        from types import SimpleNamespace
+        import zipfile
+        import numpy as np
+        from fastapi.responses import FileResponse, StreamingResponse
+        from app.api.downloads import build_history_download_response
+        from app.core.history_db import record_conversion
+        from app.vendors.nxp import NxpAdapter
+
+        adapter = NxpAdapter()
+        primary, companion = adapter.artifact_candidates(Path("/tmp/out"), "detector", {})
+        self.assertEqual(primary, [Path("/tmp/out/detector.tflite")])
+        self.assertEqual(companion, [Path("/tmp/out/detector_deployment.json")])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            saved_dir = root / "saved_model"
+            saved_dir.mkdir()
+            out_dir = root / "output"
+            cal_dir = root / "cal"
+            cal_dir.mkdir()
+            np.save(cal_dir / "00000.npy", np.zeros((1, 8, 8, 3), dtype=np.float32))
+
+            class FakeInterpreter:
+                def __init__(self, model_path: str):
+                    self.model_path = model_path
+
+                def get_input_details(self):
+                    return [
+                        {
+                            "name": "serving_default_images:0",
+                            "shape": np.array([1, 8, 8, 3], dtype=np.int32),
+                            "dtype": np.int8,
+                            "quantization_parameters": {
+                                "scales": np.array([0.00392157], dtype=np.float32),
+                                "zero_points": np.array([-128], dtype=np.int32),
+                            },
+                        }
+                    ]
+
+                def get_output_details(self):
+                    return [
+                        {
+                            "name": "StatefulPartitionedCall:0",
+                            "shape": np.array([1, 10], dtype=np.int32),
+                            "dtype": np.int8,
+                            "quantization_parameters": {
+                                "scales": np.array([0.125], dtype=np.float32),
+                                "zero_points": np.array([0], dtype=np.int32),
+                            },
+                        }
+                    ]
+
+            fake_converter = Mock()
+            fake_converter.convert.return_value = b"GENERIC_TFLITE_BYTES"
+            fake_tf = SimpleNamespace(
+                DType=object,
+                int8="int8",
+                float16="float16",
+                float32="float32",
+                lite=SimpleNamespace(
+                    Optimize=SimpleNamespace(DEFAULT="DEFAULT"),
+                    OpsSet=SimpleNamespace(TFLITE_BUILTINS_INT8="TFLITE_BUILTINS_INT8"),
+                    TFLiteConverter=SimpleNamespace(from_saved_model=Mock(return_value=fake_converter)),
+                    Interpreter=FakeInterpreter,
+                ),
+            )
+
+            import sys
+            nxp_app_dir = str(Path(__file__).resolve().parents[1] / "vendor_containers" / "nxp" / "cmon" / "app")
+            if nxp_app_dir not in sys.path:
+                sys.path.insert(0, nxp_app_dir)
+            import dataloader as nxp_dataloader  # type: ignore
+
+            with patch.dict("sys.modules", {"tensorflow": fake_tf, "dataloader": nxp_dataloader}):
+                from vendor_containers.nxp.cmon.app.converter import Converter as NxpConverter
+
+                # 1. imx8mp deployment JSON
+                conv_8mp = NxpConverter(
+                    {
+                        "model": {"path": str(saved_dir)},
+                        "target": {"soc": "imx8mp"},
+                        "quantization": {"weights_bitwidth": 16, "act_bitwidth": 16},
+                        "calibration": {"normalization": {"preset": "imagenet"}},
+                        "output": {"directory": str(out_dir), "name": "net_8mp"},
+                    }
+                )
+                conv_8mp.convert()
+                dep_8mp_path = out_dir / "net_8mp_deployment.json"
+                self.assertTrue(dep_8mp_path.is_file())
+                dep_8mp = json.loads(dep_8mp_path.read_text(encoding="utf-8"))
+                self.assertEqual(dep_8mp["target_soc"], "imx8mp")
+                self.assertEqual(dep_8mp["model_file"], "net_8mp.tflite")
+                self.assertIsNone(dep_8mp["runtime"]["neutron_sdk_version"])
+                self.assertEqual(dep_8mp["runtime"]["delegate_path"], "/usr/lib/libvx_delegate.so")
+                self.assertIn("--external_delegate_path=/usr/lib/libvx_delegate.so", dep_8mp["board_benchmark_command"])
+                self.assertEqual(dep_8mp["inputs"][0]["name"], "serving_default_images:0")
+                self.assertEqual(dep_8mp["inputs"][0]["shape"], [1, 8, 8, 3])
+                self.assertEqual(dep_8mp["inputs"][0]["dtype"], "int8")
+                self.assertEqual(dep_8mp["inputs"][0]["quantization"]["zero_points"], [-128])
+                self.assertEqual(dep_8mp["outputs"][0]["name"], "StatefulPartitionedCall:0")
+
+                # 2. imx95 deployment JSON (inspected from _generic.tflite before Neutron compile)
+                conv_95 = NxpConverter(
+                    {
+                        "model": {"path": str(saved_dir)},
+                        "target": {"soc": "imx95"},
+                        "quantization": {"weights_bitwidth": 8, "act_bitwidth": 8},
+                        "calibration": {"directory": str(cal_dir)},
+                        "output": {"directory": str(out_dir), "name": "net_95"},
+                    }
+                )
+
+                def fake_neutron_ok(cmd, check=False):
+                    Path(cmd[cmd.index("--output") + 1]).write_bytes(b"NEUTRON_BYTES")
+                    return Mock(returncode=0)
+
+                with (
+                    patch.object(conv_95, "_find_neutron_cli", return_value="/usr/local/bin/neutron_compiler"),
+                    patch.object(conv_95, "_detect_neutron_sdk_version", return_value="3.3.0"),
+                    patch("vendor_containers.nxp.cmon.app.converter.subprocess.run", side_effect=fake_neutron_ok),
+                ):
+                    conv_95.convert()
+
+                dep_95 = json.loads((out_dir / "net_95_deployment.json").read_text(encoding="utf-8"))
+                self.assertEqual(dep_95["target_soc"], "imx95")
+                self.assertEqual(dep_95["model_file"], "net_95.tflite")
+                self.assertEqual(dep_95["runtime"]["neutron_sdk_version"], "3.3.0")
+                self.assertEqual(dep_95["runtime"]["delegate_path"], "/usr/lib/libneutron_delegate.so")
+                self.assertIn("--external_delegate_path=/usr/lib/libneutron_delegate.so", dep_95["board_benchmark_command"])
+
+            # 3. History download: zip when .tflite + _deployment.json both exist; FileResponse for legacy single .tflite
+            db_path = root / "history.db"
+            rec_bundle = record_conversion(
+                run_id="nxp-bundle-1",
+                vendor_slug="nxp",
+                vendor_name="NXP eIQ",
+                original_model_name="net.onnx",
+                io_details="images [1,3,8,8]",
+                settings_summary="INT8 · imx95",
+                status="completed",
+                artifact_name="net_95.tflite",
+                artifact_paths=[str(out_dir / "net_95.tflite"), str(out_dir / "net_95_deployment.json")],
+                db_path=db_path,
+            )
+            resp_zip = build_history_download_response(rec_bundle["id"], db_path=db_path)
+            self.assertIsInstance(resp_zip, StreamingResponse)
+            self.assertEqual(resp_zip.media_type, "application/zip")
+
+            async def _collect(streaming_resp):
+                buf = bytearray()
+                async for chunk in streaming_resp.body_iterator:
+                    buf.extend(chunk)
+                return bytes(buf)
+
+            import asyncio
+            zip_bytes = asyncio.run(_collect(resp_zip))
+            with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                self.assertEqual(sorted(zf.namelist()), ["net_95.tflite", "net_95_deployment.json"])
+
+            rec_legacy = record_conversion(
+                run_id="nxp-legacy-1",
+                vendor_slug="nxp",
+                vendor_name="NXP eIQ",
+                original_model_name="net.onnx",
+                io_details="images [1,3,8,8]",
+                settings_summary="FP16 · imx8mp",
+                status="completed",
+                artifact_name="net_8mp.tflite",
+                artifact_paths=[str(out_dir / "net_8mp.tflite")],
+                db_path=db_path,
+            )
+            resp_single = build_history_download_response(rec_legacy["id"], db_path=db_path)
+            self.assertIsInstance(resp_single, FileResponse)
 
 
 if __name__ == '__main__':

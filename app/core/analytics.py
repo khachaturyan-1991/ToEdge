@@ -931,6 +931,18 @@ class AnalyticsJob:
                 except (OSError, UnicodeDecodeError, json.JSONDecodeError):
                     existing_summary = {}
                 existing_summary["run_identity"] = run_identity
+                provenance = detect_analytics_dataset_provenance(root, self._original_config)
+                if provenance.get("is_synthetic") or existing_summary.get("is_synthetic"):
+                    existing_summary["is_synthetic"] = True
+                    existing_summary["smoke_test_only"] = True
+                    if not existing_summary.get("dataset_source"):
+                        existing_summary["dataset_source"] = str(
+                            provenance.get("analysis_dataset_source") or "synthetic_random"
+                        )
+                else:
+                    existing_summary.setdefault("is_synthetic", False)
+                    if not existing_summary.get("dataset_source"):
+                        existing_summary["dataset_source"] = provenance.get("analysis_dataset_source")
                 fd, tmp_name = tempfile.mkstemp(
                     dir=str(final_summary_path.parent),
                     prefix=".analytics_summary.",

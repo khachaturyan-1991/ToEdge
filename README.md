@@ -77,7 +77,7 @@ Layer-noise analysis, environment preflight, `.alls` upload and the calibration 
 | **Qualcomm QAIRT** (`qualcomm`) | `weights_bitwidth` (`4, 8, 16`), `act_bitwidth` (`8, 16`), `float_bitwidth` (`16, 32`) | `<name>.cpp` + `<name>.bin` | Outputs QNN graph source & weights (not a compiled SoC context binary). |
 | **Qualcomm AI Hub** (`qaihub`) | `device`, `os`, `chipset`, `runtime` (`qnn_dlc`, `precompiled_qnn_onnx`, `tflite`, `onnx`) | `.dlc` / `.onnx` / `.tflite` + cloud profile | **Cloud-based:** uploads your `.onnx` to Qualcomm AI Hub; does not use local calibration folders. |
 | **Hailo DFC** (`hailo`) | `hw_arch` (`hailo10h`/`15h`/`15l` or `hailo8*`), `.alls`, opt (`0–4`), comp (`0–5`), compiler (`0–max`) | `<name>.hef`, `.parsed.har`, `.optimized.har` | Includes DFC HAR performance profiling. |
-| **NXP eIQ / LiteRT** (`nxp`) | `W8/A8` (INT8) or `W16/A16` (FP16) | `<name>.tflite` | Generic TFLite via `onnx2tf` (does not run board-specific Neutron/Vela compilation). |
+| **NXP eIQ / LiteRT** (`nxp`) | `W8/A8` (INT8) or `W16/A16` (FP16) | `<name>.tflite` | `imx95` compiles INT8 TFLite via `eiq-neutron-sdk` (`neutron_compiler`); `imx8mp` exports generic TFLite via `onnx2tf`. |
 | **DEEPX DX-COM** (`deepx`) | `target.npu` (`DX-M1`), calibration `ema` / `minmax` (`INT8`) | `<name>.dxnn` + `dx_config.json` | Local `dxcom` compilation. |
 
 ## Quantization Sensitivity Analytics

@@ -6,6 +6,7 @@ from threading import Lock, Thread
 import time
 
 from app.core.analytics import is_vendor_analytics_running
+from app.core.calibration_pipeline import SYNTHETIC_CALIBRATION_BADGE
 from app.core.converter import (
     ConversionJob,
     cancel_active_workspace_run,
@@ -112,12 +113,16 @@ def export_snapshot(adapter: VendorAdapter) -> dict:
         state = read_active_run_state(adapter.cmon_dir)
         orphaned = state is not None
         orphan_started = state.get("started_at") if orphaned else None
+        orphan_cal = state.get("calibration_source") if isinstance(state, dict) else None
         return {
             "status": "running" if orphaned else "idle",
             "run_id": state.get("run_id") if orphaned else None,
             "logs": "",
             "error": None,
             "orphaned": orphaned,
+            "calibration_source": orphan_cal,
+            "is_synthetic": orphan_cal == "synthetic",
+            "calibration_warning": SYNTHETIC_CALIBRATION_BADGE if orphan_cal == "synthetic" else None,
             "metrics": None,
             "started_at": orphan_started if isinstance(orphan_started, (int, float)) else None,
             "finished_at": None,
@@ -125,6 +130,7 @@ def export_snapshot(adapter: VendorAdapter) -> dict:
         }
     provenance = format_metric_provenance_details(job.metric_source, job.metric_meta)
     has_metrics = job.fps is not None or job.latency_ms is not None or job.metric_source == "unavailable"
+    cal_source = getattr(job, "calibration_source", None)
     return {
         "status": "running" if job.status == "pending" else job.status,
         "run_id": job.run_id,
@@ -134,7 +140,9 @@ def export_snapshot(adapter: VendorAdapter) -> dict:
         "started_at": started_at,
         "finished_at": finished_at,
         "model_name": _model_name(getattr(job, "config", None)),
-        "calibration_source": getattr(job, "calibration_source", None),
+        "calibration_source": cal_source,
+        "is_synthetic": cal_source == "synthetic",
+        "calibration_warning": SYNTHETIC_CALIBRATION_BADGE if cal_source == "synthetic" else None,
         "metrics": (
             {
                 "fps": job.fps,

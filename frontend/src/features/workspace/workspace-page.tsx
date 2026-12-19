@@ -63,7 +63,12 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
     onError: (err) => toast.error("Recipe import failed", { description: errorMessage(err) }),
   })
   const targetField = ws.fields.find((f) => f.visible && f.type === "select" && HEADER_TARGET_KEYS.has(f.key))
-  const remainingFields = ws.fields.filter((f) => f.key !== targetField?.key)
+  const runtimeProfileField = ws.fields.find(
+    (f) => f.visible && f.type === "select" && f.key === "target.runtime_profile",
+  )
+  const remainingFields = ws.fields.filter(
+    (f) => f.key !== targetField?.key && f.key !== runtimeProfileField?.key,
+  )
   const isTargetField = (f: (typeof remainingFields)[number]) =>
     f.visible && !f.advanced && f.type !== "folder" && f.section === "Target"
   const isPreprocessingField = (f: (typeof remainingFields)[number]) =>
@@ -95,30 +100,59 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
         }
         title={ws.vendor.title}
         titleAddon={
-          targetField ? (
-            <Select
-              value={String(targetField.value ?? targetField.default ?? "")}
-              onValueChange={(v) => update.mutate({ key: targetField.key, value: v })}
-              disabled={locked || (targetField.options?.length ?? 0) < 2}
-            >
-              <SelectTrigger
-                aria-label={targetField.label}
-                title={targetField.help ?? targetField.label}
-                className="h-8 w-auto min-w-28 font-mono text-xs"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {targetField.options.map((opt) => {
-                  const val = String(opt.value)
-                  return (
-                    <SelectItem key={val} value={val}>
-                      {opt.label}
-                    </SelectItem>
-                  )
-                })}
-              </SelectContent>
-            </Select>
+          targetField || runtimeProfileField ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {targetField && (
+                <Select
+                  value={String(targetField.value ?? targetField.default ?? "")}
+                  onValueChange={(v) => update.mutate({ key: targetField.key, value: v })}
+                  disabled={locked || (targetField.options?.length ?? 0) < 2}
+                >
+                  <SelectTrigger
+                    aria-label={targetField.label}
+                    title={targetField.help ?? targetField.label}
+                    className="h-8 w-auto min-w-28 font-mono text-xs"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {targetField.options.map((opt) => {
+                      const val = String(opt.value)
+                      return (
+                        <SelectItem key={val} value={val}>
+                          {opt.label}
+                        </SelectItem>
+                      )
+                    })}
+                  </SelectContent>
+                </Select>
+              )}
+              {runtimeProfileField && (
+                <Select
+                  value={String(runtimeProfileField.value ?? runtimeProfileField.default ?? "")}
+                  onValueChange={(v) => update.mutate({ key: runtimeProfileField.key, value: v })}
+                  disabled={locked || (runtimeProfileField.options?.length ?? 0) < 2}
+                >
+                  <SelectTrigger
+                    aria-label={runtimeProfileField.label}
+                    title={runtimeProfileField.help ?? runtimeProfileField.label}
+                    className="h-8 w-auto min-w-48 text-xs"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {runtimeProfileField.options.map((opt) => {
+                      const val = String(opt.value)
+                      return (
+                        <SelectItem key={val} value={val}>
+                          {opt.label}
+                        </SelectItem>
+                      )
+                    })}
+                  </SelectContent>
+                </Select>
+              )}
+            </div>
           ) : undefined
         }
         description={ws.vendor.description}
