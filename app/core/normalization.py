@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import math
 
+import numpy as np
+
 DEFAULT_NORMALIZATION_PRESET = "zero_one"
 
 NORMALIZATION_PRESETS: dict[str, tuple[list[float], list[float]] | None] = {
@@ -167,6 +169,33 @@ def resolve_normalization_params(
     preset_vals = NORMALIZATION_PRESETS[preset]
     assert preset_vals is not None
     return preset, list(preset_vals[0]), list(preset_vals[1])
+
+
+def apply_normalization(
+    arr: np.ndarray,
+    norm_cfg: dict | None = None,
+    *,
+    color_format: str = "rgb",
+) -> np.ndarray:
+    """
+    Apply `norm_cfg` (`(x - mean) / std` on `[0, 255]` scale) to a channels-last `(..., 3)` array.
+
+    - For `preset == "none"`, returns `arr.astype(np.float32)` in `[0, 255]` without dividing by `255.0`.
+    - When `color_format == "bgr"`, reorders RGB-labeled `mean` and `std` to BGR before normalizing.
+    - When `norm_cfg` is `None` or empty, defaults to `zero_one` (`x / 255.0`).
+    """
+    preset, mean, std = resolve_normalization_params(norm_cfg)
+    arr_f = np.asarray(arr, dtype=np.float32)
+    if preset == "none" or mean is None or std is None:
+        return np.ascontiguousarray(arr_f, dtype=np.float32)
+
+    if str(color_format or "rgb").strip().lower() == "bgr":
+        mean = list(reversed(mean))
+        std = list(reversed(std))
+
+    mean_arr = np.asarray(mean, dtype=np.float32)
+    std_arr = np.asarray(std, dtype=np.float32)
+    return np.ascontiguousarray((arr_f - mean_arr) / std_arr, dtype=np.float32)
 
 
 def normalization_config_fields(

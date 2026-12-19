@@ -149,6 +149,11 @@ export type CalibrationPreview = {
     shape: string
     dtype: string
     value_range: string
+    tensor_dtype?: string
+    tensor_min?: number
+    tensor_max?: number
+    tensor_value_range?: string
+    normalization_preset?: string
     resize_strategy: string
     interpolation: string
     pad_value: number

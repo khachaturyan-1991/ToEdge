@@ -4,6 +4,10 @@ import os
 from pathlib import Path
 
 from app.core.model_inputs import validate_single_input
+from app.core.normalization import (
+    normalization_config_fields,
+    validate_normalization_config,
+)
 from app.core.onnx_profiler import onnx_docker_image
 from app.vendors.base import (
     VendorAdapter,
@@ -58,6 +62,13 @@ class NxpAdapter(VendorAdapter):
                 "Optional folder of .png, .jpg, or .jpeg calibration images (synthetic calibration data is generated automatically if no folder is uploaded)."
             ),
             *self.preprocessing_config_fields(),
+            *normalization_config_fields(
+                "calibration.normalization",
+                none_warning=(
+                    "No normalization will be applied to calibration images. "
+                    "Only use None if your ONNX model handles raw [0, 255] input internally."
+                ),
+            ),
             *onnx_analytics_config_fields(),
             {
                 "key": "quantization.weights_bitwidth",
@@ -93,6 +104,11 @@ class NxpAdapter(VendorAdapter):
         prep_err = self.preprocessing_config_error(config)
         if prep_err:
             return prep_err
+        cal = (config or {}).get("calibration")
+        if isinstance(cal, dict) and "normalization" in cal:
+            norm_err = validate_normalization_config(cal.get("normalization"))
+            if norm_err:
+                return norm_err
         target = (config or {}).get("target") or {}
         soc = str(target.get("soc") or "imx8mp").strip().lower()
         if soc not in ("imx8mp", "imx95"):

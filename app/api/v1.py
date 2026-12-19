@@ -300,6 +300,7 @@ def get_calibration_preview(slug: str, sample_index: int = Query(0)) -> dict:
     except Exception:
         target_h, target_w, dtype = 224, 224, "float32"
     prep_cfg = get_nested(ws.config, "calibration.preprocessing")
+    norm_cfg = get_nested(ws.config, "calibration.normalization")
     preview = build_preprocessing_preview(
         images_dir=images_dir,
         target_h=target_h,
@@ -307,6 +308,7 @@ def get_calibration_preview(slug: str, sample_index: int = Query(0)) -> dict:
         preprocessing_cfg=prep_cfg if isinstance(prep_cfg, dict) else {},
         dtype=dtype,
         sample_index=sample_index,
+        normalization_cfg=norm_cfg if isinstance(norm_cfg, dict) else None,
     )
     return {"preview": preview}
 

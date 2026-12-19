@@ -21,7 +21,7 @@ export function PreprocessingPreview({ ws }: { ws: Workspace }) {
 
   const prepKey = JSON.stringify(
     ws.fields
-      .filter((f) => f.key.startsWith("calibration.preprocessing."))
+      .filter((f) => f.key.startsWith("calibration.preprocessing.") || f.key.startsWith("calibration.normalization."))
       .map((f) => [f.key, f.value]),
   )
 
@@ -92,8 +92,11 @@ export function PreprocessingPreview({ ws }: { ws: Workspace }) {
             className="bg-muted/40 max-h-52 w-full rounded border object-contain"
           />
           <p className="text-muted-foreground font-mono text-[11px]">
-            {preview.preprocessed_meta.shape} · {preview.preprocessed_meta.dtype} · range{" "}
+            {preview.preprocessed_meta.shape} · {preview.preprocessed_meta.dtype} · display{" "}
             {preview.preprocessed_meta.value_range}
+            {preview.preprocessed_meta.tensor_value_range
+              ? ` · tensor ${preview.preprocessed_meta.tensor_value_range}`
+              : ""}
           </p>
         </div>
       </div>

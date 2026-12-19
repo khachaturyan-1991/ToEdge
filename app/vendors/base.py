@@ -427,6 +427,7 @@ class VendorAdapter(ABC):
         cal_cfg = (config or {}).get("calibration") or {}
         prep_cfg = cal_cfg.get("preprocessing") if isinstance(cal_cfg, dict) else None
         prep = prep_cfg if isinstance(prep_cfg, dict) else {}
+        norm_cfg = cal_cfg.get("normalization") if isinstance(cal_cfg, dict) else None
         return generate_calibration_dataset(
             images_dir=images_dir,
             output_dir=cal_dir,
@@ -443,6 +444,7 @@ class VendorAdapter(ABC):
             pad_value=int(prep["pad_value"]) if prep.get("pad_value") is not None else int(DEFAULT_PREPROCESSING_CONFIG["pad_value"]),
             pad_position=str(prep.get("pad_position") or DEFAULT_PREPROCESSING_CONFIG["pad_position"]),
             color_format=str(prep.get("color_format") or DEFAULT_PREPROCESSING_CONFIG["color_format"]),
+            normalization=norm_cfg if isinstance(norm_cfg, dict) else None,
         )
 
     def prepare_synthetic_calibration(

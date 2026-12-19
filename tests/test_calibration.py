@@ -547,6 +547,247 @@ class CalibrationTests(unittest.TestCase):
             self.assertEqual(wrapped["preprocessed_meta"]["shape"], "12 x 12 x 3")
             self.assertEqual(wrapped["preprocessed_meta"]["dtype"], "uint8")
 
+    def test_normalization_parity_across_host_preview_nxp_qualcomm_and_onnx(self):
+        from app.vendors.nxp import NxpAdapter
+        from vendor_containers.nxp.cmon.app.dataloader import create_representative_dataset
+        from vendor_containers.onnx.cmon.app.sensitivity import load_calibration_samples
+
+        # Verify NxpAdapter exposes and validates calibration.normalization
+        nxp_adapter = NxpAdapter()
+        nxp_keys = {f["key"] for f in nxp_adapter.config_fields}
+        self.assertIn("calibration.normalization.preset", nxp_keys)
+        self.assertIn("calibration.normalization.mean", nxp_keys)
+        self.assertIn("calibration.normalization.std", nxp_keys)
+        self.assertIsNotNone(
+            nxp_adapter.config_error({"calibration": {"normalization": {"preset": "bad_preset"}}})
+        )
+        self.assertIsNone(
+            nxp_adapter.config_error(
+                {
+                    "calibration": {
+                        "normalization": {"preset": "custom", "mean": "10, 20, 30", "std": "2, 4, 5"}
+                    }
+                }
+            )
+        )
+
+        # Asymmetric RGB image so channel order (rgb vs bgr) and asymmetric mean/std are strongly tested
+        rgb_pixel = np.array([200, 100, 20], dtype=np.uint8)
+        cases = [
+            ("zero_one", {"preset": "zero_one"}, "rgb"),
+            ("imagenet", {"preset": "imagenet"}, "rgb"),
+            ("neg_one_one", {"preset": "neg_one_one"}, "rgb"),
+            ("none", {"preset": "none"}, "rgb"),
+            ("custom_comma_bgr", {"preset": "custom", "mean": "10, 20, 30", "std": "2, 4, 5"}, "bgr"),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            imgs_dir = root / "images"
+            imgs_dir.mkdir()
+            img_path = imgs_dir / "sample.png"
+            Image.fromarray(np.broadcast_to(rgb_pixel, (8, 8, 3)).copy(), mode="RGB").save(img_path)
+
+            # Verify spec hash changes when normalization changes
+            hashes = {
+                name: compute_calibration_spec_hash(
+                    [img_path],
+                    target_h=8,
+                    target_w=8,
+                    dtype="float32",
+                    fmt="individual_nchw_float",
+                    max_samples=10,
+                    seed=42,
+                    layout="NCHW",
+                    color_format=cfmt,
+                    normalization=norm_cfg,
+                )
+                for name, norm_cfg, cfmt in cases
+            }
+            self.assertEqual(len(set(hashes.values())), len(cases))
+
+            for name, norm_cfg, cfmt in cases:
+                with self.subTest(case=name):
+                    prep_cfg = {
+                        "resize_strategy": "stretch",
+                        "interpolation": "nearest",
+                        "pad_value": 114,
+                        "pad_position": "center",
+                        "color_format": cfmt,
+                    }
+
+                    # Expected (H, W, 3) float32 values
+                    raw_arr = np.broadcast_to(
+                        rgb_pixel[::-1] if cfmt == "bgr" else rgb_pixel,
+                        (8, 8, 3),
+                    ).astype(np.float32)
+                    if norm_cfg["preset"] == "zero_one":
+                        expected_hwc = raw_arr / 255.0
+                    elif norm_cfg["preset"] == "imagenet":
+                        mean = [123.675, 116.28, 103.53]
+                        std = [58.395, 57.12, 57.375]
+                        expected_hwc = (raw_arr - np.array(mean, dtype=np.float32)) / np.array(std, dtype=np.float32)
+                    elif norm_cfg["preset"] == "neg_one_one":
+                        expected_hwc = (raw_arr - 127.5) / 127.5
+                    elif norm_cfg["preset"] == "none":
+                        expected_hwc = raw_arr
+                    else:  # custom_comma_bgr: mean=[10,20,30], std=[2,4,5] in RGB -> [30,20,10], [5,4,2] in BGR
+                        expected_hwc = (raw_arr - np.array([30.0, 20.0, 10.0], dtype=np.float32)) / np.array(
+                            [5.0, 4.0, 2.0], dtype=np.float32
+                        )
+                    expected_nchw = np.transpose(expected_hwc, (2, 0, 1))[None].astype(np.float32)
+                    expected_nhwc = expected_hwc[None].astype(np.float32)
+
+                    # 1. Host .npy generation
+                    host_cal = root / f"host_{name}"
+                    generate_calibration_dataset(
+                        images_dir=imgs_dir,
+                        output_dir=host_cal,
+                        target_h=8,
+                        target_w=8,
+                        dtype="float32",
+                        fmt="individual_nchw_float",
+                        layout="NCHW",
+                        resize_strategy="stretch",
+                        interpolation="nearest",
+                        color_format=cfmt,
+                        normalization=norm_cfg,
+                    )
+                    host_npy = np.load(host_cal / "00000.npy")
+                    np.testing.assert_allclose(host_npy, expected_nchw, rtol=1e-5, atol=1e-5)
+
+                    # 2. Preview metadata reports normalized tensor min/max separately from uint8 display
+                    preview = build_preprocessing_preview(
+                        imgs_dir,
+                        target_h=8,
+                        target_w=8,
+                        preprocessing_cfg=prep_cfg,
+                        dtype="float32",
+                        normalization_cfg=norm_cfg,
+                    )
+                    self.assertIsNotNone(preview)
+                    assert preview is not None
+                    pmeta = preview["preprocessed_meta"]
+                    self.assertEqual(pmeta["value_range"], "20–200")
+                    self.assertEqual(pmeta["tensor_dtype"], "float32")
+                    self.assertEqual(pmeta["normalization_preset"], norm_cfg["preset"])
+                    self.assertAlmostEqual(pmeta["tensor_min"], float(expected_hwc.min()), places=4)
+                    self.assertAlmostEqual(pmeta["tensor_max"], float(expected_hwc.max()), places=4)
+
+                    # 3. NXP dataloader raw-image fallback
+                    nxp_cal = root / f"nxp_{name}"
+                    nxp_imgs = nxp_cal / "images"
+                    nxp_imgs.mkdir(parents=True)
+                    Image.fromarray(np.broadcast_to(rgb_pixel, (8, 8, 3)).copy(), mode="RGB").save(
+                        nxp_imgs / "sample.png"
+                    )
+                    nxp_samples = list(
+                        create_representative_dataset(
+                            {
+                                "calibration": {
+                                    "directory": str(nxp_cal),
+                                    "input_shape": [1, 8, 8, 3],
+                                    "preprocessing": prep_cfg,
+                                    "normalization": norm_cfg,
+                                }
+                            }
+                        )()
+                    )
+                    self.assertEqual(len(nxp_samples), 1)
+                    np.testing.assert_allclose(nxp_samples[0][0], expected_nhwc, rtol=1e-5, atol=1e-5)
+
+                    # 4a. Qualcomm 2raw.py consuming host-normalized .npy
+                    qcom_out_npy = root / f"qcom_npy_{name}"
+                    qcom_cfg_npy = root / f"qcom_npy_{name}.yaml"
+                    qcom_cfg_npy.write_text(
+                        yaml.safe_dump(
+                            {
+                                "calibration": {
+                                    "directory": str(host_cal),
+                                    "input_shape": [1, 3, 8, 8],
+                                    "dtype": "float32",
+                                    "preprocessing": prep_cfg,
+                                    "normalization": norm_cfg,
+                                },
+                                "output": {"directory": str(qcom_out_npy)},
+                            }
+                        )
+                    )
+                    res_npy = subprocess.run(
+                        [sys.executable, str(SCRIPT), "--config", str(qcom_cfg_npy)],
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(res_npy.returncode, 0, res_npy.stderr)
+                    raw_arr_npy = np.fromfile(
+                        qcom_out_npy / "calibration_raw" / "00000.raw", dtype=np.float32
+                    ).reshape(1, 3, 8, 8)
+                    np.testing.assert_allclose(raw_arr_npy, expected_nchw, rtol=1e-5, atol=1e-5)
+
+                    # 4b. Qualcomm 2raw.py standalone from raw images without .npy
+                    qcom_out_raw = root / f"qcom_raw_{name}"
+                    qcom_cfg_raw = root / f"qcom_raw_{name}.yaml"
+                    qcom_cfg_raw.write_text(
+                        yaml.safe_dump(
+                            {
+                                "calibration": {
+                                    "directory": str(nxp_cal),
+                                    "input_shape": [1, 3, 8, 8],
+                                    "dtype": "float32",
+                                    "preprocessing": prep_cfg,
+                                    "normalization": norm_cfg,
+                                },
+                                "output": {"directory": str(qcom_out_raw)},
+                            }
+                        )
+                    )
+                    res_raw = subprocess.run(
+                        [sys.executable, str(SCRIPT), "--config", str(qcom_cfg_raw)],
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(res_raw.returncode, 0, res_raw.stderr)
+                    raw_arr_standalone = np.fromfile(
+                        qcom_out_raw / "calibration_raw" / "00000.raw", dtype=np.float32
+                    ).reshape(1, 3, 8, 8)
+                    np.testing.assert_allclose(raw_arr_standalone, expected_nchw, rtol=1e-5, atol=1e-5)
+
+                    # 5a. ONNX sensitivity.py consuming host-normalized .npy (no double normalization)
+                    onnx_samples = load_calibration_samples(
+                        host_cal,
+                        target_shape=(1, 3, 8, 8),
+                        target_dtype=np.float32,
+                        data_count=1,
+                        norm_cfg=norm_cfg,
+                        color_format=cfmt,
+                    )
+                    np.testing.assert_allclose(onnx_samples[0], expected_nchw, rtol=1e-5, atol=1e-5)
+
+                    # 5b. ONNX sensitivity.py consuming uint8 stacked data.npy (e.g. Hailo)
+                    uint8_cal = root / f"uint8_{name}"
+                    generate_calibration_dataset(
+                        images_dir=imgs_dir,
+                        output_dir=uint8_cal,
+                        target_h=8,
+                        target_w=8,
+                        dtype="uint8",
+                        fmt="stacked_nhwc_uint8",
+                        layout="NHWC",
+                        resize_strategy="stretch",
+                        interpolation="nearest",
+                        color_format=cfmt,
+                        normalization=norm_cfg,
+                    )
+                    onnx_u8_samples = load_calibration_samples(
+                        uint8_cal,
+                        target_shape=(1, 3, 8, 8),
+                        target_dtype=np.float32,
+                        data_count=1,
+                        norm_cfg=norm_cfg,
+                        color_format=cfmt,
+                    )
+                    np.testing.assert_allclose(onnx_u8_samples[0], expected_nchw, rtol=1e-5, atol=1e-5)
+
 
 if __name__ == '__main__':
     unittest.main()
