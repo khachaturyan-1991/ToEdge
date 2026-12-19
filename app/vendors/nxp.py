@@ -3,6 +3,11 @@
 import os
 from pathlib import Path
 
+from app.core.calibration_pipeline import (
+    DEFAULT_PREPROCESSING_CONFIG,
+    generate_calibration_dataset,
+    resolve_target_hw_dtype_and_layout,
+)
 from app.core.image_builder import (
     DEFAULT_NXP_NEUTRON_SDK_VERSION,
     NXP_NEUTRON_SDK_VERSIONS,
@@ -83,6 +88,20 @@ class NxpAdapter(VendorAdapter):
                 "Optional folder of .png, .jpg, or .jpeg calibration images (synthetic calibration data is generated automatically if no folder is uploaded)."
             ),
             *self.preprocessing_config_fields(),
+            {
+                "key": "calibration.num_samples",
+                "label": "Calibration Samples",
+                "type": "number",
+                "default": 100,
+                "min": 1,
+                "max": 1024,
+                "step": 1,
+                "required": False,
+                "advanced": True,
+                "help": "Maximum number of uploaded calibration images used for INT8 quantization (1–1024). Synthetic fallback stays at 32 samples.",
+                "section": "Calibration",
+                "icon": "tune",
+            },
             *normalization_config_fields(
                 "calibration.normalization",
                 none_warning=(
@@ -126,10 +145,23 @@ class NxpAdapter(VendorAdapter):
         if prep_err:
             return prep_err
         cal = (config or {}).get("calibration")
-        if isinstance(cal, dict) and "normalization" in cal:
-            norm_err = validate_normalization_config(cal.get("normalization"))
-            if norm_err:
-                return norm_err
+        if isinstance(cal, dict):
+            if "num_samples" in cal and cal.get("num_samples") is not None:
+                raw_num = cal.get("num_samples")
+                if isinstance(raw_num, bool):
+                    return "NXP 'calibration.num_samples' must be an integer between 1 and 1024."
+                try:
+                    if isinstance(raw_num, float) and not raw_num.is_integer():
+                        raise ValueError("non-integer float")
+                    num_samples = int(raw_num)
+                except (TypeError, ValueError):
+                    return "NXP 'calibration.num_samples' must be an integer between 1 and 1024."
+                if not (1 <= num_samples <= 1024):
+                    return f"NXP 'calibration.num_samples' must be between 1 and 1024; got {num_samples}."
+            if "normalization" in cal:
+                norm_err = validate_normalization_config(cal.get("normalization"))
+                if norm_err:
+                    return norm_err
         target = (config or {}).get("target") or {}
         soc = str(target.get("soc") or "imx8mp").strip().lower()
         if soc not in ("imx8mp", "imx95"):
@@ -181,6 +213,39 @@ class NxpAdapter(VendorAdapter):
 
     def analytics_summary_path(self, config: dict) -> Path:
         return self._resolve_analytics_output_file(config, "analytics_summary.json")
+
+    def prepare_calibration(self, config: dict, dest_dir: Path | None = None) -> int:
+        cal_dir = dest_dir or (self.cmon_dir / "calibration")
+        images_dir = cal_dir / "images"
+        target_h, target_w, dtype, layout = resolve_target_hw_dtype_and_layout(config, self.cmon_dir)
+        cal_cfg = (config or {}).get("calibration") or {}
+        prep_cfg = cal_cfg.get("preprocessing") if isinstance(cal_cfg, dict) else None
+        prep = prep_cfg if isinstance(prep_cfg, dict) else {}
+        norm_cfg = cal_cfg.get("normalization") if isinstance(cal_cfg, dict) else None
+        raw_num = cal_cfg.get("num_samples") if isinstance(cal_cfg, dict) else None
+        max_samples = int(raw_num) if raw_num is not None else self.max_calibration_samples
+        return generate_calibration_dataset(
+            images_dir=images_dir,
+            output_dir=cal_dir,
+            target_h=target_h,
+            target_w=target_w,
+            dtype=dtype,
+            fmt=self.calibration_format,
+            max_samples=max_samples,
+            overwrite=True,
+            layout=layout,
+            use_cache=True,
+            resize_strategy=str(prep.get("resize_strategy") or DEFAULT_PREPROCESSING_CONFIG["resize_strategy"]),
+            interpolation=str(prep.get("interpolation") or DEFAULT_PREPROCESSING_CONFIG["interpolation"]),
+            pad_value=int(prep["pad_value"]) if prep.get("pad_value") is not None else int(DEFAULT_PREPROCESSING_CONFIG["pad_value"]),
+            pad_position=str(prep.get("pad_position") or DEFAULT_PREPROCESSING_CONFIG["pad_position"]),
+            color_format=str(prep.get("color_format") or DEFAULT_PREPROCESSING_CONFIG["color_format"]),
+            normalization=norm_cfg if isinstance(norm_cfg, dict) else None,
+        )
+
+    @property
+    def synthetic_calibration_uses_num_samples(self) -> bool:
+        return False
 
     def docker_image(self) -> str:
         return os.environ.get("NXP_IMAGE") or f"nxp-local:{DEFAULT_NXP_NEUTRON_SDK_VERSION}"

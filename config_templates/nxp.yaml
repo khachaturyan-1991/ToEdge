@@ -7,6 +7,7 @@ target:
 
 calibration:
   directory: calibration/
+  num_samples: 100
   preprocessing:
     resize_strategy: letterbox
     interpolation: bilinear

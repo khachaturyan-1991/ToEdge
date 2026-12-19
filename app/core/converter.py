@@ -1271,7 +1271,8 @@ class ConversionJob:
                         else (self.vendor_slug == 'deepx')
                     )
                     max_samples = real_adapter.max_calibration_samples if real_adapter is not None else 1024
-                    raw_num = (self.config.get('calibration') or {}).get('num_samples')
+                    use_num = getattr(real_adapter, 'synthetic_calibration_uses_num_samples', True) if real_adapter is not None else True
+                    raw_num = (self.config.get('calibration') or {}).get('num_samples') if use_num else None
                     try:
                         num_samples = int(raw_num) if raw_num is not None else DEFAULT_SYNTHETIC_SAMPLES
                     except (TypeError, ValueError):

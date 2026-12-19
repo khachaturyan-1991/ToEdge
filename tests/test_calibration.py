@@ -788,6 +788,85 @@ class CalibrationTests(unittest.TestCase):
                     )
                     np.testing.assert_allclose(onnx_u8_samples[0], expected_nchw, rtol=1e-5, atol=1e-5)
 
+    def test_nxp_calibration_num_samples_validation_and_real_vs_synthetic(self):
+        from app.core.calibration_pipeline import DEFAULT_SYNTHETIC_SAMPLES
+        from app.vendors.nxp import NxpAdapter
+        from vendor_containers.nxp.cmon.app.dataloader import create_representative_dataset
+
+        adapter = NxpAdapter()
+        fields_by_key = {f["key"]: f for f in adapter.config_fields}
+        self.assertIn("calibration.num_samples", fields_by_key)
+        self.assertEqual(fields_by_key["calibration.num_samples"]["default"], 100)
+        self.assertTrue(fields_by_key["calibration.num_samples"]["advanced"])
+
+        # Validation: reject 0, -1, 3.7, True, > 1024; accept 256
+        for bad in (0, -1, 3.7, True, 1025, "3.7"):
+            with self.subTest(bad=bad):
+                self.assertIsNotNone(adapter.config_error({"calibration": {"num_samples": bad}}))
+        self.assertIsNone(adapter.config_error({"calibration": {"num_samples": 256}}))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            class LocalNxp(NxpAdapter):
+                @property
+                def cmon_dir(self):
+                    return root
+
+            local_nxp = LocalNxp()
+            cal_dir = root / "calibration"
+            imgs_dir = cal_dir / "images"
+            imgs_dir.mkdir(parents=True)
+            img = Image.new("RGB", (8, 8), (120, 120, 120))
+            for idx in range(120):
+                img.save(imgs_dir / f"im_{idx:03d}.png")
+
+            cfg = {
+                "calibration": {
+                    "directory": "calibration/",
+                    "input_shape": [1, 3, 8, 8],
+                    "dtype": "float32",
+                    "num_samples": 120,
+                }
+            }
+            # Host prepare_calibration honors num_samples > 100
+            prepared_count = local_nxp.prepare_calibration(cfg, dest_dir=cal_dir)
+            self.assertEqual(prepared_count, 120)
+            self.assertEqual(len(list(cal_dir.glob("*.npy"))), 120)
+
+            # Worker dataloader honors num_samples > 100 for .npy and raw images
+            dl_samples = list(create_representative_dataset({**cfg, "calibration": {**cfg["calibration"], "directory": str(cal_dir)}})())
+            self.assertEqual(len(dl_samples), 120)
+
+            # Raw image fallback in dataloader also honors num_samples > 100
+            raw_only_cal = root / "raw_only_cal"
+            raw_only_imgs = raw_only_cal / "images"
+            raw_only_imgs.mkdir(parents=True)
+            for idx in range(110):
+                img.save(raw_only_imgs / f"r_{idx:03d}.png")
+            dl_raw_samples = list(
+                create_representative_dataset(
+                    {
+                        "calibration": {
+                            "directory": str(raw_only_cal),
+                            "input_shape": [1, 3, 8, 8],
+                            "num_samples": 110,
+                        }
+                    }
+                )()
+            )
+            self.assertEqual(len(dl_raw_samples), 110)
+
+            # Synthetic fallback remains at DEFAULT_SYNTHETIC_SAMPLES regardless of num_samples
+            synth_cal = root / "synth_cal"
+            synth_count = local_nxp.prepare_synthetic_calibration(
+                cfg,
+                dest_dir=synth_cal,
+                inputs=[{"name": "images", "shape": [1, 3, 8, 8], "dtype": "float32"}],
+            )
+            self.assertEqual(synth_count, DEFAULT_SYNTHETIC_SAMPLES)
+            self.assertEqual(len(list(synth_cal.glob("*.npy"))), DEFAULT_SYNTHETIC_SAMPLES)
+
 
 if __name__ == '__main__':
     unittest.main()

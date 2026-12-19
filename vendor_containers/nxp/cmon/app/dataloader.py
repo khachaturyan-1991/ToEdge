@@ -206,23 +206,37 @@ def create_representative_dataset(
 
     input_size = _extract_input_size(config)  # (width, height)
     target_w, target_h = input_size
-    max_samples = int(config.get("max_calibration_samples", 100))
+    raw_num = cal_cfg.get("num_samples") if isinstance(cal_cfg, dict) else None
+    if raw_num is None:
+        raw_num = config.get("max_calibration_samples", 100)
+    max_samples = max(1, int(raw_num))
     prep_cfg = cal_cfg.get("preprocessing") if isinstance(cal_cfg, dict) else None
     norm_cfg = cal_cfg.get("normalization") if isinstance(cal_cfg, dict) else None
 
-    npy_paths: list[Path] = []
+    all_npy_paths: list[Path] = []
     if cal_dir.is_dir():
-        npy_paths = sorted(cal_dir.glob("*.npy"))[:max_samples]
+        all_npy_paths = sorted(cal_dir.glob("*.npy"))
+    npy_paths = all_npy_paths[:max_samples]
 
-    image_paths: list[Path] = []
+    all_image_paths: list[Path] = []
     if images_dir.is_dir():
-        image_paths = sorted(
+        all_image_paths = sorted(
             p for p in images_dir.rglob("*")
             if p.is_file() and p.suffix.lower() in ALLOWED_EXTS
-        )[:max_samples]
+        )
+    image_paths = all_image_paths[:max_samples]
 
     if not npy_paths and not image_paths:
         raise ValueError(f"No calibration images or .npy tensors found in: {cal_dir}")
+
+    available_count = len(all_npy_paths) if npy_paths else len(all_image_paths)
+    selected_count = len(npy_paths) if npy_paths else len(image_paths)
+    if selected_count < max_samples:
+        print(
+            f"NXP calibration: using {selected_count} of {max_samples} requested samples "
+            f"({available_count} available).",
+            flush=True,
+        )
 
     def representative_dataset() -> Iterator[list[np.ndarray]]:
         if npy_paths:

@@ -475,7 +475,11 @@ class VendorAdapter(ABC):
         except ValueError:
             layout = "NCHW"
 
-        raw_num = ((config or {}).get("calibration") or {}).get("num_samples")
+        raw_num = (
+            ((config or {}).get("calibration") or {}).get("num_samples")
+            if getattr(self, "synthetic_calibration_uses_num_samples", True)
+            else None
+        )
         try:
             num_samples = int(raw_num) if raw_num is not None else DEFAULT_SYNTHETIC_SAMPLES
         except (TypeError, ValueError):
