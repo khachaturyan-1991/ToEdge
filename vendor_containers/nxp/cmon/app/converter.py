@@ -172,8 +172,28 @@ class Converter:
             "Rebuild the NXP container image (nxp-local:1.0)."
         )
 
+    def _detect_neutron_sdk_version(self) -> str | None:
+        venv_python = Path("/opt/neutron/venv/bin/python")
+        if venv_python.is_file():
+            res = subprocess.run(
+                [
+                    str(venv_python),
+                    "-c",
+                    "import importlib.metadata as m; print(m.version('eiq-neutron-sdk'))",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                return res.stdout.strip()
+        return None
+
     def _compile_neutron(self, generic_tflite: Path, compiled_tflite: Path) -> Path:
         cli = self._find_neutron_cli()
+        neutron_ver = self._detect_neutron_sdk_version()
+        if neutron_ver:
+            print(f"eIQ Neutron SDK version: {neutron_ver}", flush=True)
         cmd = [
             cli,
             "--input",

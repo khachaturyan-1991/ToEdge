@@ -130,6 +130,8 @@ export type SdkStatus = {
   repo: string
   ready: boolean
   installed_versions: string[]
+  available_versions?: string[]
+  default_version?: string | null
   package: { required: boolean; extension: string | null; detected: string | null }
   next_build_tag: string | null
   build: BuildSnapshot | null

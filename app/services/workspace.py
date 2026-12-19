@@ -86,7 +86,9 @@ def open_workspace(adapter: VendorAdapter, *, persist: bool = True) -> Workspace
 
 def image_notice(ws: Workspace) -> str | None:
     """Return a warning about the selected SDK image (missing or outside the tested baseline)."""
-    image_warning = check_vendor_image(ws.adapter.image_for_version(ws.docker_version))
+    cfg_for_img = ws.config if ws.config.get("docker_version") or not ws.docker_version else {**ws.config, "docker_version": ws.docker_version}
+    target_image = ws.adapter.resolve_docker_image(cfg_for_img)
+    image_warning = check_vendor_image(target_image)
     if image_warning:
         return image_warning
     if not is_supported_sdk_version(ws.adapter.slug, ws.docker_version):
@@ -217,7 +219,9 @@ def export_block_reason(
     if not has_required_model_script(adapter, config):
         return "Upload a Hailo model script (.alls) to enable export."
     selected_ver = str(config.get("docker_version") or "").strip() or docker_version
-    return (image_check or check_vendor_image)(adapter.image_for_version(selected_ver))
+    cfg_for_img = config if config.get("docker_version") or not selected_ver else {**config, "docker_version": selected_ver}
+    target_image = adapter.resolve_docker_image(cfg_for_img)
+    return (image_check or check_vendor_image)(target_image)
 
 
 def coerce_field_value(value: object) -> object:

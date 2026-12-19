@@ -3,6 +3,10 @@
 import os
 from pathlib import Path
 
+from app.core.image_builder import (
+    DEFAULT_NXP_NEUTRON_SDK_VERSION,
+    NXP_NEUTRON_SDK_VERSIONS,
+)
 from app.core.model_inputs import validate_single_input
 from app.core.normalization import (
     normalization_config_fields,
@@ -55,6 +59,23 @@ class NxpAdapter(VendorAdapter):
                 "required": False,
                 "advanced": False,
                 "help": "Target NXP SoC: imx8mp exports generic quantized .tflite; imx95 compiles INT8 .tflite for the eIQ Neutron NPU.",
+                "section": "Target",
+                "icon": "memory",
+            },
+            {
+                "key": "target.runtime_profile",
+                "label": "Neutron SDK / BSP",
+                "type": "select",
+                "options": list(NXP_NEUTRON_SDK_VERSIONS),
+                "option_labels": {
+                    "3.1.1": "Neutron SDK 3.1.1 (Yocto BSP matrix-verified)",
+                    "3.3.0": "Neutron SDK 3.3.0 (Latest — requires 3.3.0 board runtime)",
+                },
+                "default": DEFAULT_NXP_NEUTRON_SDK_VERSION,
+                "required": False,
+                "advanced": False,
+                "visible_when": ("target.soc", "imx95"),
+                "help": "Selects the eiq-neutron-sdk container version matching your i.MX 95 board BSP runtime.",
                 "section": "Target",
                 "icon": "memory",
             },
@@ -121,11 +142,19 @@ class NxpAdapter(VendorAdapter):
                 f"NXP eIQ / LiteRT converter does not support W{w_bw}/A{a_bw}. "
                 "Select W8/A8 (full INT8) or W16/A16 (FP16)."
             )
-        if soc == "imx95" and (w_bw, a_bw) != (8, 8):
-            return (
-                "NXP i.MX 95 (eIQ Neutron NPU) requires full INT8 quantization (W8/A8). "
-                "Select W8/A8 or switch Target SoC to 'imx8mp' for FP16."
-            )
+        if soc == "imx95":
+            raw_profile = target.get("runtime_profile")
+            profile = str(raw_profile if raw_profile is not None else DEFAULT_NXP_NEUTRON_SDK_VERSION).strip()
+            if profile not in NXP_NEUTRON_SDK_VERSIONS:
+                return (
+                    f"Unsupported NXP i.MX 95 Neutron SDK profile '{profile}'. "
+                    f"Select one of: {', '.join(NXP_NEUTRON_SDK_VERSIONS)}."
+                )
+            if (w_bw, a_bw) != (8, 8):
+                return (
+                    "NXP i.MX 95 (eIQ Neutron NPU) requires full INT8 quantization (W8/A8). "
+                    "Select W8/A8 or switch Target SoC to 'imx8mp' for FP16."
+                )
         analytics_cfg = (config or {}).get("analytics")
         if analytics_cfg is not None:
             if not isinstance(analytics_cfg, dict):
@@ -154,7 +183,18 @@ class NxpAdapter(VendorAdapter):
         return self._resolve_analytics_output_file(config, "analytics_summary.json")
 
     def docker_image(self) -> str:
-        return os.environ.get("NXP_IMAGE") or "nxp-local:1.0"
+        return os.environ.get("NXP_IMAGE") or f"nxp-local:{DEFAULT_NXP_NEUTRON_SDK_VERSION}"
+
+    def resolve_docker_image(self, config: dict | None = None) -> str:
+        if isinstance(config, dict):
+            target = config.get("target") or {}
+            soc = str(target.get("soc") or "imx95").strip().lower()
+            if soc == "imx95":
+                raw_profile = target.get("runtime_profile")
+                profile = str(raw_profile if raw_profile is not None else DEFAULT_NXP_NEUTRON_SDK_VERSION).strip()
+                if profile in NXP_NEUTRON_SDK_VERSIONS:
+                    return self.image_for_version(profile)
+        return super().resolve_docker_image(config)
 
     def docker_command(self, config_path: Path) -> list[str]:
         return ["python", "/workspace/cmon/app/convert.py", "--config", str(config_path)]
@@ -177,9 +217,14 @@ class NxpAdapter(VendorAdapter):
                 parts.append("FP16 (W16/A16)")
             elif w_bits is not None and a_bits is not None:
                 parts.append(f"W{w_bits}/A{a_bits}")
-        target = (cfg.get("target", {}) or {}).get("soc") or (cfg.get("hardware", {}) or {}).get("soc")
+        target_cfg = cfg.get("target", {}) or {}
+        target = target_cfg.get("soc") or (cfg.get("hardware", {}) or {}).get("soc")
         if target:
             parts.append(str(target))
+            if str(target).strip().lower() == "imx95":
+                profile = str(target_cfg.get("runtime_profile") or "").strip()
+                if profile:
+                    parts.append(f"Neutron {profile}")
         return " · ".join(parts) if parts else "Default"
 
     def artifact_candidates(

@@ -16,7 +16,10 @@ from app.core.docker_runner import (
 from app.core.image_builder import (
     DEFAULT_AXELERA_SDK_VERSION,
     DEFAULT_DX_COM_VERSION,
+    DEFAULT_NXP_NEUTRON_SDK_VERSION,
     ImageBuildJob,
+    NXP_NEUTRON_SDK_VERSIONS,
+    SUPPORTED_SDK_VERSIONS,
     available_disk_gb,
     cancel_active_build,
     configure_qaihub_token,
@@ -102,7 +105,7 @@ def _package_version(target: SdkTarget, package_name: str) -> str:
     return extract_hailo_wheel_version(package_name)
 
 
-def build_target_tag(target: SdkTarget) -> tuple[str, dict[str, str]]:
+def build_target_tag(target: SdkTarget, version: str | None = None) -> tuple[str, dict[str, str]]:
     """Return the image tag the next build produces and its Docker build args."""
     if target.package_ext:
         package = _detected_package(target)
@@ -110,12 +113,23 @@ def build_target_tag(target: SdkTarget) -> tuple[str, dict[str, str]]:
             raise ValueError(f"Upload the {target.title} SDK package (.{target.package_ext}) first.")
         build_arg = _PACKAGES[target.slug][1]
         return target.image_for_version(_package_version(target, package)), {build_arg: package}
+    if target.slug == "nxp":
+        chosen = (
+            str(version if version is not None else (os.environ.get("EIQ_NEUTRON_SDK_VERSION") or "")).strip()
+            or DEFAULT_NXP_NEUTRON_SDK_VERSION
+        )
+        if chosen not in SUPPORTED_SDK_VERSIONS["nxp"] or chosen == "1.0":
+            raise ValueError(
+                f"Unsupported NXP Neutron SDK version '{chosen}'. "
+                f"Expected one of: {', '.join(NXP_NEUTRON_SDK_VERSIONS)}."
+            )
+        return target.image_for_version(chosen), {"EIQ_NEUTRON_SDK_VERSION": chosen}
     if target.slug == "deepx":
-        version = (os.environ.get("DX_COM_VERSION") or "").strip() or DEFAULT_DX_COM_VERSION
-        return target.default_tag, {"DX_COM_VERSION": version}
+        version_dx = (os.environ.get("DX_COM_VERSION") or "").strip() or DEFAULT_DX_COM_VERSION
+        return target.default_tag, {"DX_COM_VERSION": version_dx}
     if target.slug == "axelera":
-        version = (os.environ.get("AXELERA_SDK_VERSION") or "").strip() or DEFAULT_AXELERA_SDK_VERSION
-        return target.default_tag, {"AXELERA_SDK_VERSION": version}
+        version_ax = (os.environ.get("AXELERA_SDK_VERSION") or "").strip() or DEFAULT_AXELERA_SDK_VERSION
+        return target.default_tag, {"AXELERA_SDK_VERSION": version_ax}
     return target.default_tag, {}
 
 
@@ -150,6 +164,8 @@ def sdk_status(target: SdkTarget) -> dict:
         "repo": target.repo,
         "ready": ready,
         "installed_versions": installed,
+        "available_versions": list(NXP_NEUTRON_SDK_VERSIONS) if target.slug == "nxp" else [],
+        "default_version": DEFAULT_NXP_NEUTRON_SDK_VERSION if target.slug == "nxp" else None,
         "package": {
             "required": target.package_ext is not None,
             "extension": target.package_ext,
@@ -196,9 +212,9 @@ def publish_package(target: SdkTarget, partial: Path, final: Path) -> dict:
     return {"package": final.name, "next_build_tag": build_target_tag(target)[0]}
 
 
-def start_build(target: SdkTarget) -> ImageBuildJob:
+def start_build(target: SdkTarget, version: str | None = None) -> ImageBuildJob:
     """Start an image build on a background thread (a newer build supersedes a running one)."""
-    tag, buildargs = build_target_tag(target)
+    tag, buildargs = build_target_tag(target, version=version)
     job = ImageBuildJob(target.slug, target.context_dir, tag, buildargs=buildargs)
     with _GUARD:
         _LATEST_BUILDS[target.slug] = job

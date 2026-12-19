@@ -1926,6 +1926,7 @@ class ExportTests(unittest.TestCase):
             ],
             "nxp": [
                 "target.soc",
+                "target.runtime_profile",
                 "calibration.directory",
                 *prep_top,
                 "analytics.data_count",
@@ -2372,6 +2373,128 @@ class ExportTests(unittest.TestCase):
                 ):
                     with self.assertRaises(RuntimeError):
                         conv_95.convert()
+
+
+class NxpNeutronVersionTests(unittest.TestCase):
+    def test_sdk_build_tag_and_start_build_for_nxp_versions(self):
+        import os
+        from app.services import sdks
+
+        targets = sdks.sdk_targets()
+        self.assertIn("nxp", targets)
+        nxp_target = targets["nxp"]
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("NXP_IMAGE", None)
+            os.environ.pop("EIQ_NEUTRON_SDK_VERSION", None)
+
+            tag_311, args_311 = sdks.build_target_tag(nxp_target, version="3.1.1")
+            self.assertEqual(tag_311, "nxp-local:3.1.1")
+            self.assertEqual(args_311, {"EIQ_NEUTRON_SDK_VERSION": "3.1.1"})
+
+            tag_330, args_330 = sdks.build_target_tag(nxp_target, version="3.3.0")
+            self.assertEqual(tag_330, "nxp-local:3.3.0")
+            self.assertEqual(args_330, {"EIQ_NEUTRON_SDK_VERSION": "3.3.0"})
+
+            with self.assertRaises(ValueError):
+                sdks.build_target_tag(nxp_target, version="9.9.9")
+
+            with patch.object(sdks, "list_installed_vendor_versions", return_value=["3.1.1"]), \
+                 patch.object(sdks, "check_vendor_image", return_value=None):
+                status = sdks.sdk_status(nxp_target)
+            self.assertEqual(status["available_versions"], ["3.3.0", "3.1.1"])
+            self.assertEqual(status["default_version"], "3.3.0")
+
+            with patch("app.services.sdks.ImageBuildJob") as mock_job_cls, \
+                 patch("app.services.sdks.Thread") as mock_thread_cls:
+                sdks.start_build(nxp_target, version="3.1.1")
+                mock_job_cls.assert_called_once_with(
+                    "nxp",
+                    nxp_target.context_dir,
+                    "nxp-local:3.1.1",
+                    buildargs={"EIQ_NEUTRON_SDK_VERSION": "3.1.1"},
+                )
+                mock_thread_cls.return_value.start.assert_called_once()
+
+    def test_nxp_adapter_resolve_docker_image_and_config_error_for_imx95_profile(self):
+        import os
+        from app.services.workspace import export_block_reason
+        from app.vendors.nxp import NxpAdapter
+
+        adapter = NxpAdapter()
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("NXP_IMAGE", None)
+            self.assertEqual(
+                adapter.resolve_docker_image({"target": {"soc": "imx95", "runtime_profile": "3.1.1"}}),
+                "nxp-local:3.1.1",
+            )
+            self.assertEqual(
+                adapter.resolve_docker_image({"target": {"soc": "imx95", "runtime_profile": "3.3.0"}}),
+                "nxp-local:3.3.0",
+            )
+            # imx8mp ignores imx95-only runtime_profile and uses default/docker_version
+            self.assertEqual(
+                adapter.resolve_docker_image({"target": {"soc": "imx8mp", "runtime_profile": "3.1.1"}}),
+                "nxp-local:3.3.0",
+            )
+
+        # config_error enforces target.runtime_profile only when target.soc == "imx95"
+        self.assertIsNone(
+            adapter.config_error(
+                {
+                    "target": {"soc": "imx95", "runtime_profile": "3.1.1"},
+                    "quantization": {"weights_bitwidth": 8, "act_bitwidth": 8},
+                }
+            )
+        )
+        self.assertIsNotNone(
+            adapter.config_error(
+                {
+                    "target": {"soc": "imx95", "runtime_profile": "2.0.0"},
+                    "quantization": {"weights_bitwidth": 8, "act_bitwidth": 8},
+                }
+            )
+        )
+        self.assertIsNone(
+            adapter.config_error(
+                {
+                    "target": {"soc": "imx8mp", "runtime_profile": "2.0.0"},
+                    "quantization": {"weights_bitwidth": 8, "act_bitwidth": 8},
+                }
+            )
+        )
+
+        # Readiness check queries the resolved nxp-local:3.1.1 image for imx95
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model_file = root / "models" / "m.onnx"
+            model_file.parent.mkdir(parents=True)
+            model_file.write_bytes(b"fake-onnx")
+
+            class LocalNxp(NxpAdapter):
+                @property
+                def cmon_dir(self):
+                    return root
+
+            checked_images: list[str] = []
+
+            def fake_image_check(img: str) -> str | None:
+                checked_images.append(img)
+                return f"Docker image '{img}' is not installed."
+
+            reason = export_block_reason(
+                LocalNxp(),
+                {
+                    "model": {"path": "models/m.onnx"},
+                    "target": {"soc": "imx95", "runtime_profile": "3.1.1"},
+                    "quantization": {"weights_bitwidth": 8, "act_bitwidth": 8},
+                },
+                "3.3.0",
+                None,
+                image_check=fake_image_check,
+            )
+            self.assertEqual(checked_images, ["nxp-local:3.1.1"])
+            self.assertIn("nxp-local:3.1.1", reason or "")
 
 
 if __name__ == '__main__':

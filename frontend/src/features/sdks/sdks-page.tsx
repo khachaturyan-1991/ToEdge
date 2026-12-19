@@ -27,6 +27,7 @@ import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader,
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { queryKeys, useSdks } from "@/hooks/queries"
@@ -94,15 +95,18 @@ function useSdkMutation<T>(fn: (arg: T) => Promise<unknown>, success?: (arg: T) 
 
 function SdkCard({ sdk, highlighted }: { sdk: SdkStatus; highlighted: boolean }) {
   const [progress, setProgress] = useState<number | null>(null)
+  const versions = sdk.available_versions ?? []
+  const [selectedVersion, setSelectedVersion] = useState<string>(sdk.default_version ?? versions[0] ?? "")
   const building = sdk.build?.status === "running" || sdk.build?.status === "pending"
 
   const uploadPackage = useSdkMutation(
     (file: File) => api.uploadSdkPackage(sdk.slug, file, setProgress).finally(() => setProgress(null)),
     (file) => `${file.name} uploaded and validated`,
   )
-  const build = useSdkMutation(() => api.buildSdk(sdk.slug))
+  const build = useSdkMutation((version?: string) => api.buildSdk(sdk.slug, version))
   const cancel = useSdkMutation(() => api.cancelSdkBuild(sdk.slug), () => "Build cancelled")
   const remove = useSdkMutation((version: string) => api.removeSdkVersion(sdk.slug, version), (v) => `Removed ${v === "all" ? "all versions" : v}`)
+  const targetBuildTag = versions.length > 0 && selectedVersion ? `${sdk.repo}:${selectedVersion}` : sdk.next_build_tag
 
   return (
     <Card id={`sdk-${sdk.slug}`} className={cn("scroll-mt-24 gap-5", highlighted && "ring-foreground/40")}>
@@ -131,6 +135,24 @@ function SdkCard({ sdk, highlighted }: { sdk: SdkStatus; highlighted: boolean })
             <span className="text-muted-foreground text-xs">none</span>
           )}
         </div>
+
+        {versions.length > 0 && (
+          <Field>
+            <FieldLabel htmlFor={`sdk-ver-${sdk.slug}`}>SDK version</FieldLabel>
+            <Select value={selectedVersion} onValueChange={setSelectedVersion} disabled={building}>
+              <SelectTrigger id={`sdk-ver-${sdk.slug}`} className="w-full font-mono text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {versions.map((v) => (
+                  <SelectItem key={v} value={v} className="font-mono text-xs">
+                    {v}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+        )}
 
         {sdk.package.required && (
           <Field>
@@ -175,9 +197,13 @@ function SdkCard({ sdk, highlighted }: { sdk: SdkStatus; highlighted: boolean })
             <Square /> Cancel build
           </Button>
         ) : (
-          <Button size="sm" onClick={() => build.mutate(undefined)} disabled={!sdk.next_build_tag || build.isPending}>
+          <Button
+            size="sm"
+            onClick={() => build.mutate(versions.length > 0 ? selectedVersion : undefined)}
+            disabled={!targetBuildTag || build.isPending}
+          >
             {build.isPending ? <Spinner /> : <Hammer />}
-            {sdk.next_build_tag ? `Build ${sdk.next_build_tag}` : "Build"}
+            {targetBuildTag ? `Build ${targetBuildTag}` : "Build"}
           </Button>
         )}
         {sdk.installed_versions.length > 1 && !building && (

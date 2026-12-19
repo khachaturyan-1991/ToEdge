@@ -1329,7 +1329,10 @@ class ConversionJob:
                 self.logs.append(f'Warning: {warn}\n')
 
             selected_ver = str(self.config.get('docker_version') or '').strip()
-            if selected_ver and hasattr(adapter, 'image_for_version') and callable(adapter.image_for_version):
+            if hasattr(adapter, 'resolve_docker_image') and callable(adapter.resolve_docker_image):
+                resolved_img = adapter.resolve_docker_image(self.config)
+                target_image = resolved_img if isinstance(resolved_img, str) else adapter.docker_image()
+            elif selected_ver and hasattr(adapter, 'image_for_version') and callable(adapter.image_for_version):
                 resolved_img = adapter.image_for_version(selected_ver)
                 target_image = resolved_img if isinstance(resolved_img, str) else adapter.docker_image()
             else:

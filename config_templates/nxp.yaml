@@ -3,6 +3,7 @@ model:
 
 target:
   soc: "imx95"
+  runtime_profile: "3.3.0"
 
 calibration:
   directory: calibration/
