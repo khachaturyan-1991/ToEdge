@@ -148,13 +148,17 @@ class AxeleraAdapter(VendorAdapter):
 
         raw_res = target_cfg.get("resources_used", 0.25)
         if isinstance(raw_res, bool):
-            return "Axelera 'target.resources_used' must be a number in (0.0, 1.0]."
+            return "Axelera 'target.resources_used' must be one of 0.25, 0.5, 0.75, or 1.0."
         try:
             res = float(raw_res)
         except (TypeError, ValueError):
-            return "Axelera 'target.resources_used' must be a number in (0.0, 1.0]."
-        if not math.isfinite(res) or not (0.0 < res <= 1.0):
-            return f"Axelera 'target.resources_used' must be in (0.0, 1.0]; got {raw_res!r}."
+            return "Axelera 'target.resources_used' must be one of 0.25, 0.5, 0.75, or 1.0."
+        valid_res_steps = (0.25, 0.5, 0.75, 1.0)
+        if not math.isfinite(res) or not any(math.isclose(res, step, abs_tol=1e-9) for step in valid_res_steps):
+            return (
+                f"Axelera 'target.resources_used' must be a multiple of 0.25 "
+                f"(0.25, 0.5, 0.75, or 1.0); got {raw_res!r}."
+            )
 
         cal = (config or {}).get("calibration")
         if cal is not None and not isinstance(cal, dict):
@@ -166,6 +170,8 @@ class AxeleraAdapter(VendorAdapter):
             if isinstance(raw_num, bool):
                 return "Axelera 'calibration.num_samples' must be an integer >= 1."
             try:
+                if isinstance(raw_num, float) and not raw_num.is_integer():
+                    raise ValueError("non-integer float")
                 num_samples = int(raw_num)
             except (TypeError, ValueError):
                 return "Axelera 'calibration.num_samples' must be an integer >= 1."

@@ -69,6 +69,7 @@ Layer-noise analysis, environment preflight, `.alls` upload and the calibration 
 | **Hailo DFC** | `hailo_dataflow_compiler-*.whl` | [Hailo Developer Zone](https://hailo.ai/developer-zone/software-downloads/) (5.x for Hailo-10/15, 3.x for Hailo-8) → upload on `/install`. |
 | **NXP eIQ / LiteRT** | None | One-click build on `/install`. |
 | **DEEPX DX-COM** | None | One-click build on `/install` (pulls `dx-com` from PyPI). |
+| **Axelera Metis (Voyager SDK)** | None | One-click build on `/app/sdks` (pulls `axelera-devkit==1.9.0`). |
 
 ## Supported Backends
 
@@ -79,12 +80,13 @@ Layer-noise analysis, environment preflight, `.alls` upload and the calibration 
 | **Hailo DFC** (`hailo`) | `hw_arch` (`hailo10h`/`15h`/`15l` or `hailo8*`), `.alls`, opt (`0–4`), comp (`0–5`), compiler (`0–max`) | `<name>.hef`, `.parsed.har`, `.optimized.har` | Includes DFC HAR performance profiling. |
 | **NXP eIQ / LiteRT** (`nxp`) | `W8/A8` (INT8) or `W16/A16` (FP16) | `<name>.tflite` | `imx95` compiles INT8 TFLite via `eiq-neutron-sdk` (`neutron_compiler`); `imx8mp` exports generic TFLite via `onnx2tf`. |
 | **DEEPX DX-COM** (`deepx`) | `target.npu` (`DX-M1`), calibration `ema` / `minmax` (`INT8`) | `<name>.dxnn` + `dx_config.json` | Local `dxcom` compilation. |
+| **Axelera Metis** (`axelera`) | `aipu_cores_used` (`1–4`), `resources_used` (`0.25–1.0`), `INT8` | `<name>.axm` + `compiler_config_final.toml` | Local Voyager SDK (`axelera-devkit==1.9.0`) quantization & compilation. |
 
 ## Quantization Sensitivity Analytics
 
 Before running a full target compile, ToEdge can profile layer-by-layer quantization sensitivity using your uploaded calibration dataset:
 
-- **Qualcomm (`qualcomm`), NXP (`nxp`), and DEEPX (`deepx`):** Run label-free **AIMET-ONNX `QuantAnalyzer`** inside the **ONNX Utilities (`onnx-local:1.0`)** container (installable from `/install`). Computes per-layer SQNR (dB) against FP32 baseline outputs, per-layer MSE loss, and weight/activation histograms.
+- **Qualcomm (`qualcomm`), NXP (`nxp`), DEEPX (`deepx`), and Axelera (`axelera`):** Run label-free **AIMET-ONNX `QuantAnalyzer`** inside the **ONNX Utilities (`onnx-local:1.0`)** container (installable from `/app/sdks`). Computes per-layer SQNR (dB) against FP32 baseline outputs, per-layer MSE loss, and weight/activation histograms.
 - **Hailo (`hailo`):** Uses Hailo's native `hailo-local` `analyze-noise` and Hailo Profiler HTML report workflow.
 - **Qualcomm AI Hub (`qaihub`):** Cloud-based without local calibration folders; local sensitivity analysis is not applicable.
 

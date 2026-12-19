@@ -123,23 +123,50 @@ def _extract_input_spec(cfg: dict, model_path: Path) -> tuple[str, list[int], in
 def _pin_dynamic_batch_if_needed(model_path: Path, out_dir: Path, input_name: str, input_shape: list[int]) -> Path:
     """If the ONNX input has a symbolic/dynamic batch dimension, write a batch-1 pinned copy in `out_dir`."""
     model = onnx.load(str(model_path), load_external_data=False)
+    initializers = {t.name for t in model.graph.initializer}
+    initializers.update(t.values.name for t in model.graph.sparse_initializer)
     needs_pin = False
-    for inp in model.graph.input:
+    input_batch_params: set[str] = set()
+    unnamed_dynamic = False
+    runtime_inputs = [inp for inp in model.graph.input if inp.name not in initializers]
+
+    for inp in runtime_inputs:
         if inp.name == input_name and len(inp.type.tensor_type.shape.dim) == 4:
             d0 = inp.type.tensor_type.shape.dim[0]
-            if d0.WhichOneof("value") != "dim_value" or d0.dim_value != input_shape[0]:
+            kind = d0.WhichOneof("value")
+            if kind == "dim_param":
+                if d0.dim_param:
+                    input_batch_params.add(d0.dim_param)
                 d0.ClearField("dim_param")
                 d0.dim_value = int(input_shape[0])
                 needs_pin = True
+            elif kind != "dim_value" or d0.dim_value != input_shape[0]:
+                if kind is None:
+                    unnamed_dynamic = True
+                d0.ClearField("dim_param")
+                d0.dim_value = int(input_shape[0])
+                needs_pin = True
+
+    if not needs_pin:
+        return model_path
+
+    single_runtime_input = len(runtime_inputs) == 1
     for out in model.graph.output:
         if len(out.type.tensor_type.shape.dim) >= 1:
             od0 = out.type.tensor_type.shape.dim[0]
-            if od0.WhichOneof("value") == "dim_param":
+            okind = od0.WhichOneof("value")
+            if okind == "dim_param" and od0.dim_param in input_batch_params:
                 od0.ClearField("dim_param")
                 od0.dim_value = int(input_shape[0])
-                needs_pin = True
-    if not needs_pin:
-        return model_path
+            elif okind is None and (unnamed_dynamic or single_runtime_input):
+                od0.ClearField("dim_param")
+                od0.dim_value = int(input_shape[0])
+
+    try:
+        model = onnx.shape_inference.infer_shapes(model)
+    except Exception:
+        pass
+
     pinned_path = out_dir / f"{model_path.stem}.batch1.onnx"
     onnx.save(model, str(pinned_path))
     return pinned_path
@@ -242,10 +269,14 @@ def _apply_normalization_and_layout(
     preset: str,
     mean: list[float] | None,
     std: list[float] | None,
+    color_format: str = "rgb",
 ) -> np.ndarray:
     """Convert `(H, W, 3)` `[0, 255]` array into normalized `(1, 3, H, W)` or `(1, H, W, 3)` float32."""
     x = hwc_uint8_or_float.astype(np.float32)
     if preset != "none" and mean is not None and std is not None:
+        if str(color_format or "rgb").strip().lower() == "bgr":
+            mean = list(reversed(mean))
+            std = list(reversed(std))
         m = np.asarray(mean, dtype=np.float32).reshape(1, 1, 3)
         s = np.asarray(std, dtype=np.float32).reshape(1, 1, 3)
         x = (x - m) / s
@@ -273,6 +304,7 @@ def load_calibration_batches(
     Returns `(batches, source_label)`.
     """
     preset, mean, std = resolve_normalization(norm_cfg)
+    color_fmt = str((prep_cfg or {}).get("color_format") or "rgb").strip().lower()
     max_count = max(1, int(num_samples))
 
     images_dir = cal_dir / "images"
@@ -290,11 +322,26 @@ def load_calibration_batches(
         for img_path in source_imgs[:max_count]:
             with Image.open(img_path) as im:
                 hwc = _preprocess_pil_image(im, height, width, prep_cfg)
-            batches.append(_apply_normalization_and_layout(hwc, layout, preset, mean, std))
+            batches.append(_apply_normalization_and_layout(hwc, layout, preset, mean, std, color_format=color_fmt))
         return batches, "images"
 
     npy_files = sorted(cal_dir.glob("*.npy")) if cal_dir.is_dir() else []
     if npy_files:
+        spec_data: dict = {}
+        spec_file = cal_dir / ".calibration_spec.json"
+        if spec_file.is_file():
+            try:
+                loaded_spec = json.loads(spec_file.read_text(encoding="utf-8"))
+                if isinstance(loaded_spec, dict):
+                    spec_data = loaded_spec
+            except (OSError, json.JSONDecodeError):
+                spec_data = {}
+
+        spec_layout_raw = str(spec_data.get("layout") or "").strip().upper()
+        spec_layout = spec_layout_raw if spec_layout_raw in ("NCHW", "NHWC") else None
+        spec_norm = spec_data.get("normalization") if isinstance(spec_data.get("normalization"), dict) else None
+        spec_source = str(spec_data.get("source") or "").strip().lower()
+
         batches = []
         for npy_path in npy_files:
             if len(batches) >= max_count:
@@ -304,18 +351,38 @@ def load_calibration_batches(
             for sample in samples:
                 if len(batches) >= max_count:
                     break
-                if sample.ndim == 3 and sample.shape[0] == 3 and sample.shape[2] != 3:
-                    hwc_f = np.transpose(sample, (1, 2, 0)).astype(np.float32)
+                eff_npy_layout = spec_layout or layout
+                if eff_npy_layout not in ("NCHW", "NHWC"):
+                    eff_npy_layout = "NCHW" if sample.shape[0] == 3 else "NHWC"
+
+                if sample.ndim == 3 and eff_npy_layout == "NCHW":
+                    hwc = np.transpose(sample, (1, 2, 0))
                 else:
-                    hwc_f = sample.astype(np.float32)
-                if sample.dtype != np.uint8:
-                    max_val = float(np.max(hwc_f)) if hwc_f.size else 1.0
-                    if max_val <= 1.5 and float(np.min(hwc_f)) >= -0.05:
+                    hwc = sample
+
+                if sample.dtype == np.uint8:
+                    hwc_f = hwc.astype(np.float32)
+                    if hwc_f.shape[0] != height or hwc_f.shape[1] != width:
+                        pil_im = Image.fromarray(np.clip(np.round(hwc_f), 0, 255).astype(np.uint8))
+                        hwc_f = _preprocess_pil_image(pil_im, height, width, prep_cfg).astype(np.float32)
+                    batches.append(_apply_normalization_and_layout(hwc_f, layout, preset, mean, std, color_format=color_fmt))
+                else:
+                    hwc_f = hwc.astype(np.float32)
+                    needs_norm = False
+                    if isinstance(spec_norm, dict) and spec_norm.get("preset"):
+                        spec_preset = str(spec_norm.get("preset")).strip()
+                        if spec_preset == "zero_one" and preset != "zero_one":
+                            hwc_f = hwc_f * 255.0
+                            needs_norm = True
+                    elif spec_source == "synthetic" and preset != "zero_one":
                         hwc_f = hwc_f * 255.0
-                if hwc_f.shape[0] != height or hwc_f.shape[1] != width:
-                    pil_im = Image.fromarray(np.clip(np.round(hwc_f), 0, 255).astype(np.uint8))
-                    hwc_f = _preprocess_pil_image(pil_im, height, width, prep_cfg).astype(np.float32)
-                batches.append(_apply_normalization_and_layout(hwc_f, layout, preset, mean, std))
+                        needs_norm = True
+
+                    if needs_norm:
+                        batches.append(_apply_normalization_and_layout(hwc_f, layout, preset, mean, std, color_format=color_fmt))
+                    else:
+                        out_t = np.transpose(hwc_f, (2, 0, 1)) if layout == "NCHW" else hwc_f
+                        batches.append(np.expand_dims(out_t, axis=0).astype(np.float32))
         if batches:
             return batches, "npy"
 
@@ -323,7 +390,7 @@ def load_calibration_batches(
     batches = []
     for _ in range(min(max_count, 8)):
         synth_hwc = rng.integers(0, 256, size=(height, width, 3), dtype=np.uint8)
-        batches.append(_apply_normalization_and_layout(synth_hwc, layout, preset, mean, std))
+        batches.append(_apply_normalization_and_layout(synth_hwc, layout, preset, mean, std, color_format=color_fmt))
     return batches, "synthetic"
 
 
@@ -340,20 +407,44 @@ def _build_compiler_config(compiler_cls, *, out_name: str, target_cfg: dict):
 
     # Pydantic v2 BaseModel exposes `model_fields` with `populate_by_name=True` even when
     # `inspect.signature` lists field aliases (`aipu_cores`, `resources`).
+    required_target_keys = ("aipu_cores_used", "resources_used")
     model_fields = getattr(compiler_cls, "model_fields", None)
     if isinstance(model_fields, dict):
+        missing = [k for k in required_target_keys if k not in model_fields]
+        if missing:
+            raise ValueError(
+                f"Axelera CompilerConfig does not recognize required field(s): {', '.join(missing)}."
+            )
         filtered = {k: v for k, v in desired_kwargs.items() if k in model_fields}
-        return compiler_cls(**filtered)
+        cfg_obj = compiler_cls(**filtered)
+    else:
+        try:
+            sig = inspect.signature(compiler_cls)
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            if not has_var_kw:
+                missing = [k for k in required_target_keys if k not in sig.parameters]
+                if missing:
+                    raise ValueError(
+                        f"Axelera CompilerConfig does not recognize required field(s): {', '.join(missing)}."
+                    )
+                filtered = {k: v for k, v in desired_kwargs.items() if k in sig.parameters}
+                cfg_obj = compiler_cls(**filtered)
+            else:
+                cfg_obj = compiler_cls(**desired_kwargs)
+        except (TypeError, ValueError) as exc:
+            if "does not recognize required field" in str(exc):
+                raise
+            cfg_obj = compiler_cls(**desired_kwargs)
 
-    try:
-        sig = inspect.signature(compiler_cls)
-        has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
-        if not has_var_kw:
-            filtered = {k: v for k, v in desired_kwargs.items() if k in sig.parameters}
-            return compiler_cls(**filtered)
-    except (TypeError, ValueError):
-        pass
-    return compiler_cls(**desired_kwargs)
+    if isinstance(cfg_obj, dict):
+        for req_k, req_v in (("aipu_cores_used", aipu_cores), ("resources_used", resources_used)):
+            if cfg_obj.get(req_k) != req_v:
+                raise ValueError(f"Axelera CompilerConfig failed to apply '{req_k}'={req_v!r}.")
+    else:
+        for req_k, req_v in (("aipu_cores_used", aipu_cores), ("resources_used", resources_used)):
+            if not hasattr(cfg_obj, req_k) or getattr(cfg_obj, req_k) != req_v:
+                raise ValueError(f"Axelera CompilerConfig failed to apply '{req_k}'={req_v!r}.")
+    return cfg_obj
 
 
 def _import_axelera_compiler():
@@ -418,6 +509,8 @@ def run_axelera_compile(cfg: dict, *, compiler_mod=None) -> Path:
     )
 
     target_axm = out_dir / f"{out_name}.axm"
+    if target_axm.is_file():
+        target_axm.unlink()
     pre_existing_axms: dict[Path, int] = {
         p.resolve(): p.stat().st_mtime_ns for p in out_dir.glob("*.axm") if p.is_file()
     }
@@ -457,9 +550,9 @@ def run_axelera_compile(cfg: dict, *, compiler_mod=None) -> Path:
                 preferred_names = [f"{out_name}.axm", f"{compile_model_path.stem}.axm", f"{model_path.stem}.axm"]
                 for pname in preferred_names:
                     cand = out_dir / pname
-                    if cand.is_file():
+                    if cand.is_file() and cand.stat().st_size > 0:
                         old_ns = pre_existing_axms.get(cand.resolve())
-                        if old_ns is None or cand.stat().st_mtime_ns >= old_ns:
+                        if old_ns is None or cand.stat().st_mtime_ns > old_ns:
                             chosen_axm = cand
                             break
                 if chosen_axm is None:
