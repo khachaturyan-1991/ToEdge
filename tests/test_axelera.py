@@ -120,6 +120,12 @@ class AxeleraAdapterTests(unittest.TestCase):
         self.assertIsNotNone(adapter.validate_config({**valid_cfg, "target": {"aipu_cores_used": 8, "resources_used": 0.25}}))
         self.assertIsNotNone(adapter.validate_config({**valid_cfg, "target": {"aipu_cores_used": 1, "resources_used": 0.0}}))
         self.assertIsNotNone(adapter.validate_config({**valid_cfg, "target": {"aipu_cores_used": 1, "resources_used": 1.5}}))
+        self.assertIsNotNone(adapter.validate_config({**valid_cfg, "target": {"aipu_cores_used": 1, "resources_used": 0.30}}))
+        for valid_res in (0.25, 0.5, 0.75, 1.0):
+            self.assertIsNone(adapter.config_error({**valid_cfg, "target": {"aipu_cores_used": 1, "resources_used": valid_res}}))
+        for bad_num in (3.7, "3.7", True, 0, -2):
+            self.assertIsNotNone(adapter.config_error({**valid_cfg, "calibration": {"num_samples": bad_num}}))
+        self.assertIsNone(adapter.config_error({**valid_cfg, "calibration": {"num_samples": 64}}))
         self.assertIsNotNone(
             adapter.validate_config(
                 {**valid_cfg, "calibration": {"normalization": {"preset": "custom", "mean": [0, 0, 0], "std": [0, 1, 1]}}}
@@ -249,6 +255,246 @@ class AxeleraWorkerConvertTests(unittest.TestCase):
                 axm_b = axelera_convert.run_axelera_compile(cfg_b, compiler_mod=fake_compiler_b)
                 self.assertEqual(axm_b, cmon / "output" / "run_b" / "custom_axm.axm")
                 self.assertEqual(axm_b.read_bytes(), b"AXM-INSIDE-BINARY")
+
+    def test_pin_dynamic_batch_preserves_non_batch_output_symbols(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_dir = root / "out"
+            out_dir.mkdir()
+
+            def _make_model(path: Path, in_shape: list, out_shape: list) -> None:
+                inp = helper.make_tensor_value_info("images", TensorProto.FLOAT, in_shape)
+                out = helper.make_tensor_value_info("detections", TensorProto.FLOAT, out_shape)
+                node = helper.make_node("Identity", ["images"], ["detections"])
+                onnx.save(helper.make_model(helper.make_graph([node], "g", [inp], [out])), str(path))
+
+            # 1. Static input [1, 3, 224, 224] with dynamic output [num_detections, 6] -> unchanged
+            m1 = root / "static_in.onnx"
+            _make_model(m1, [1, 3, 224, 224], ["num_detections", 6])
+            pinned1 = axelera_convert._pin_dynamic_batch_if_needed(m1, out_dir, "images", [1, 3, 224, 224])
+            self.assertEqual(pinned1, m1)
+            loaded1 = onnx.load(str(pinned1), load_external_data=False)
+            self.assertEqual(loaded1.graph.output[0].type.tensor_type.shape.dim[0].dim_param, "num_detections")
+
+            # 2. Dynamic batch input [batch, 3, 224, 224] with output [batch, 1000] -> both pinned to 1
+            m2 = root / "dyn_batch.onnx"
+            _make_model(m2, ["batch", 3, 224, 224], ["batch", 1000])
+            pinned2 = axelera_convert._pin_dynamic_batch_if_needed(m2, out_dir, "images", [1, 3, 224, 224])
+            self.assertNotEqual(pinned2, m2)
+            loaded2 = onnx.load(str(pinned2), load_external_data=False)
+            self.assertEqual(loaded2.graph.input[0].type.tensor_type.shape.dim[0].dim_value, 1)
+            self.assertEqual(loaded2.graph.output[0].type.tensor_type.shape.dim[0].dim_value, 1)
+
+            # 3. Dynamic batch input [batch, 3, 224, 224] with [num_detections, 6] -> input pinned, num_detections preserved
+            m3 = root / "dyn_in_det_out.onnx"
+            _make_model(m3, ["batch", 3, 224, 224], ["num_detections", 6])
+            pinned3 = axelera_convert._pin_dynamic_batch_if_needed(m3, out_dir, "images", [1, 3, 224, 224])
+            self.assertNotEqual(pinned3, m3)
+            loaded3 = onnx.load(str(pinned3), load_external_data=False)
+            self.assertEqual(loaded3.graph.input[0].type.tensor_type.shape.dim[0].dim_value, 1)
+            self.assertEqual(loaded3.graph.output[0].type.tensor_type.shape.dim[0].dim_param, "num_detections")
+
+    def test_bgr_mean_std_reordering_and_none_normalization_parity_with_onnx(self):
+        from app.core.calibration_pipeline import generate_calibration_dataset
+        from app.core.normalization import apply_normalization
+        from vendor_containers.onnx.cmon.app.sensitivity import load_calibration_samples
+
+        # 1. Asymmetric mean=[10, 20, 30], std=[1, 2, 3] with color_format="bgr"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cal_dir = root / "cal"
+            imgs_dir = cal_dir / "images"
+            imgs_dir.mkdir(parents=True)
+            # Pixel RGB=(100, 120, 150) -> BGR=(150, 120, 100)
+            rgb = np.full((8, 8, 3), [100, 120, 150], dtype=np.uint8)
+            Image.fromarray(rgb, mode="RGB").save(imgs_dir / "p.png")
+
+            norm_cfg = {"preset": "custom", "mean": "10, 20, 30", "std": "1, 2, 3"}
+            prep_cfg = {"resize_strategy": "stretch", "interpolation": "nearest", "color_format": "bgr"}
+            batches, src = axelera_convert.load_calibration_batches(
+                cal_dir,
+                height=8,
+                width=8,
+                layout="NCHW",
+                num_samples=1,
+                prep_cfg=prep_cfg,
+                norm_cfg=norm_cfg,
+            )
+            self.assertEqual(src, "images")
+            # BGR channels: B=(150-30)/3=40, G=(120-20)/2=50, R=(100-10)/1=90
+            np.testing.assert_allclose(batches[0][0, 0], 40.0)
+            np.testing.assert_allclose(batches[0][0, 1], 50.0)
+            np.testing.assert_allclose(batches[0][0, 2], 90.0)
+
+            host_norm = apply_normalization(rgb[..., ::-1], norm_cfg, color_format="bgr")
+            np.testing.assert_allclose(np.transpose(batches[0][0], (1, 2, 0)), host_norm)
+
+            # 2. ONNX sensitivity analytics with preset="none" receives [0, 255] matching Axelera
+            host_none_dir = root / "host_none"
+            generate_calibration_dataset(
+                images_dir=imgs_dir,
+                output_dir=host_none_dir,
+                target_h=8,
+                target_w=8,
+                dtype="float32",
+                fmt="individual_nchw_float",
+                layout="NCHW",
+                resize_strategy="stretch",
+                interpolation="nearest",
+                color_format="rgb",
+                normalization={"preset": "none"},
+            )
+            ax_none, _ = axelera_convert.load_calibration_batches(
+                cal_dir,
+                height=8,
+                width=8,
+                layout="NCHW",
+                num_samples=1,
+                prep_cfg={"resize_strategy": "stretch", "interpolation": "nearest", "color_format": "rgb"},
+                norm_cfg={"preset": "none"},
+            )
+            onnx_none = load_calibration_samples(
+                host_none_dir,
+                target_shape=(1, 3, 8, 8),
+                target_dtype=np.float32,
+                data_count=1,
+                norm_cfg={"preset": "none"},
+            )
+            np.testing.assert_allclose(onnx_none[0], ax_none[0])
+            self.assertAlmostEqual(float(onnx_none[0].max()), 150.0)
+
+    def test_npy_fallback_uses_calibration_spec_layout_and_avoids_double_scaling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1. [1, 3, 8, 3] NCHW .npy with pre-scaled [0, 1] values -> not double-divided by 255.0
+            cal_narrow = root / "cal_narrow"
+            cal_narrow.mkdir()
+            t_narrow = np.full((1, 3, 8, 3), 0.5, dtype=np.float32)
+            t_narrow[:, 1, :, :] = 0.25
+            t_narrow[:, 2, :, :] = 0.75
+            np.save(cal_narrow / "00000.npy", t_narrow)
+            (cal_narrow / ".calibration_spec.json").write_text(
+                '{"source": "uploaded", "layout": "NCHW", "normalization": {"preset": "zero_one"}}',
+                encoding="utf-8",
+            )
+            batches_n, src_n = axelera_convert.load_calibration_batches(
+                cal_narrow,
+                height=8,
+                width=3,
+                layout="NCHW",
+                num_samples=1,
+                prep_cfg=None,
+                norm_cfg={"preset": "zero_one"},
+            )
+            self.assertEqual(src_n, "npy")
+            self.assertEqual(batches_n[0].shape, (1, 3, 8, 3))
+            np.testing.assert_allclose(batches_n[0], t_narrow)
+
+            # 2. [1, 3, 3, 3] NCHW .npy transposed accurately to NHWC when target layout is NHWC
+            cal_ambig = root / "cal_ambig"
+            cal_ambig.mkdir()
+            t_ambig = np.zeros((1, 3, 3, 3), dtype=np.float32)
+            t_ambig[:, 0, :, :] = 0.1
+            t_ambig[:, 1, :, :] = 0.2
+            t_ambig[:, 2, :, :] = 0.3
+            np.save(cal_ambig / "00000.npy", t_ambig)
+            (cal_ambig / ".calibration_spec.json").write_text(
+                '{"source": "uploaded", "layout": "NCHW", "normalization": {"preset": "zero_one"}}',
+                encoding="utf-8",
+            )
+            batches_a, _ = axelera_convert.load_calibration_batches(
+                cal_ambig,
+                height=3,
+                width=3,
+                layout="NHWC",
+                num_samples=1,
+                prep_cfg=None,
+                norm_cfg={"preset": "zero_one"},
+            )
+            self.assertEqual(batches_a[0].shape, (1, 3, 3, 3))
+            np.testing.assert_allclose(batches_a[0][..., 0], 0.1)
+            np.testing.assert_allclose(batches_a[0][..., 1], 0.2)
+            np.testing.assert_allclose(batches_a[0][..., 2], 0.3)
+
+    def test_stale_axm_not_returned_and_unsupported_compiler_config_fails_loudly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon = Path(tmp)
+            model_file = cmon / "models" / "m.onnx"
+            _write_onnx(model_file, [1, 3, 16, 16])
+
+            # 1. CompilerConfig missing aipu_cores_used / resources_used fails loudly
+            class BadCompilerConfig:
+                def __init__(self, model_name: str, output_axm_format: bool = True):
+                    self.model_name = model_name
+                    self.output_axm_format = output_axm_format
+
+            with self.assertRaises(ValueError) as ctx:
+                axelera_convert._build_compiler_config(
+                    BadCompilerConfig,
+                    out_name="net",
+                    target_cfg={"aipu_cores_used": 2, "resources_used": 0.5},
+                )
+            self.assertIn("aipu_cores_used", str(ctx.exception))
+
+            # 2. Preexisting stale .axm is removed and compile() writing nothing raises RuntimeError
+            out_dir = cmon / "output" / "run_stale"
+            out_dir.mkdir(parents=True)
+            stale_axm = out_dir / "metis_det.axm"
+            stale_axm.write_bytes(b"STALE_AXM")
+
+            fake_compiler = MagicMock()
+            fake_compiler.CompilerConfig.side_effect = lambda **kw: kw
+            fake_compiler.quantize.return_value = "qmodel"
+            fake_compiler.compile.return_value = None  # writes nothing
+
+            with patch.object(axelera_convert, "CMON_ROOT", cmon):
+                with self.assertRaises((RuntimeError, FileNotFoundError)):
+                    axelera_convert.run_axelera_compile(
+                        {
+                            "model": {"path": "models/m.onnx"},
+                            "target": {"aipu_cores_used": 1, "resources_used": 0.25},
+                            "output": {"directory": "output/run_stale", "name": "metis_det"},
+                        },
+                        compiler_mod=fake_compiler,
+                    )
+                self.assertFalse(stale_axm.exists())
+
+    def test_preview_normalization_parity_imagenet_neg_one_one_and_none(self):
+        from app.core.calibration_pipeline import build_preprocessing_preview
+
+        with tempfile.TemporaryDirectory() as tmp:
+            imgs_dir = Path(tmp) / "images"
+            imgs_dir.mkdir()
+            # Pixel [0, 255, 127]
+            arr = np.zeros((8, 8, 3), dtype=np.uint8)
+            arr[:, :, 0] = 0
+            arr[:, :, 1] = 255
+            arr[:, :, 2] = 127
+            Image.fromarray(arr, mode="RGB").save(imgs_dir / "sample.png")
+
+            prep = {"resize_strategy": "stretch", "interpolation": "nearest", "color_format": "rgb"}
+
+            p_imgnet = build_preprocessing_preview(
+                imgs_dir, 8, 8, preprocessing_cfg=prep, dtype="float32", normalization_cfg={"preset": "imagenet"}
+            )
+            assert p_imgnet is not None
+            self.assertAlmostEqual(p_imgnet["preprocessed_meta"]["tensor_min"], -123.675 / 58.395, places=3)
+            self.assertAlmostEqual(p_imgnet["preprocessed_meta"]["tensor_max"], (255.0 - 116.28) / 57.12, places=3)
+
+            p_neg = build_preprocessing_preview(
+                imgs_dir, 8, 8, preprocessing_cfg=prep, dtype="float32", normalization_cfg={"preset": "neg_one_one"}
+            )
+            assert p_neg is not None
+            self.assertAlmostEqual(p_neg["preprocessed_meta"]["tensor_min"], -1.0, places=4)
+            self.assertAlmostEqual(p_neg["preprocessed_meta"]["tensor_max"], 1.0, places=4)
+
+            p_none = build_preprocessing_preview(
+                imgs_dir, 8, 8, preprocessing_cfg=prep, dtype="float32", normalization_cfg={"preset": "none"}
+            )
+            assert p_none is not None
+            self.assertAlmostEqual(p_none["preprocessed_meta"]["tensor_min"], 0.0, places=4)
+            self.assertAlmostEqual(p_none["preprocessed_meta"]["tensor_max"], 255.0, places=4)
 
 
 if __name__ == "__main__":
