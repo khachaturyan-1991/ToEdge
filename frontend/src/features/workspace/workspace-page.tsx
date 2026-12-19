@@ -64,6 +64,8 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
   })
   const targetField = ws.fields.find((f) => f.visible && f.type === "select" && HEADER_TARGET_KEYS.has(f.key))
   const remainingFields = ws.fields.filter((f) => f.key !== targetField?.key)
+  const isTargetField = (f: (typeof remainingFields)[number]) =>
+    f.visible && !f.advanced && f.type !== "folder" && f.section === "Target"
   const isPreprocessingField = (f: (typeof remainingFields)[number]) =>
     f.visible && !f.advanced && f.type !== "folder" && (f.section === "Image Preprocessing" || f.key.startsWith("calibration.preprocessing."))
   const isAnalyticsField = (f: (typeof remainingFields)[number]) =>
@@ -71,10 +73,13 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
   const isOutputField = (f: (typeof remainingFields)[number]) =>
     f.visible && !f.advanced && f.section === "Output"
 
-  const preprocessingFields = remainingFields.filter(isPreprocessingField)
-  const analyticsFields = remainingFields.filter((f) => !isPreprocessingField(f) && isAnalyticsField(f))
-  const outputFields = remainingFields.filter((f) => !isPreprocessingField(f) && !isAnalyticsField(f) && isOutputField(f))
-  const configFields = remainingFields.filter((f) => !isPreprocessingField(f) && !isAnalyticsField(f) && !isOutputField(f))
+  const targetFields = remainingFields.filter(isTargetField)
+  const preprocessingFields = remainingFields.filter((f) => !isTargetField(f) && isPreprocessingField(f))
+  const analyticsFields = remainingFields.filter((f) => !isTargetField(f) && !isPreprocessingField(f) && isAnalyticsField(f))
+  const outputFields = remainingFields.filter((f) => !isTargetField(f) && !isPreprocessingField(f) && !isAnalyticsField(f) && isOutputField(f))
+  const configFields = remainingFields.filter(
+    (f) => !isTargetField(f) && !isPreprocessingField(f) && !isAnalyticsField(f) && !isOutputField(f),
+  )
   const onFieldChange = (key: string, value: unknown) => update.mutate({ key, value })
 
   return (
@@ -189,6 +194,17 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
             </div>
           ) : (
             <ModelSection ws={ws} disabled={locked} />
+          )}
+          {targetFields.length > 0 && (
+            <Section title="Target" meta={<ModifiedCount fields={targetFields} />}>
+              <FieldGrid
+                slug={ws.vendor.slug}
+                fields={targetFields}
+                disabled={locked}
+                onChange={onFieldChange}
+                scriptRefreshKey=""
+              />
+            </Section>
           )}
           {preprocessingFields.length > 0 && (
             <Collapsible defaultOpen={false} className="group/prep">
