@@ -395,7 +395,7 @@ class ExportTests(unittest.TestCase):
         self.assertIsNone(nxp.config_error({'target': {'soc': 'imx95'}, 'quantization': {'weights_bitwidth': 8, 'act_bitwidth': 8}}))
         self.assertIsNone(nxp.config_error({'target': {'soc': 'imx8mp'}, 'quantization': {'weights_bitwidth': 16, 'act_bitwidth': 16}}))
         self.assertIsNone(nxp.config_error({'quantization': {'weights_bitwidth': 8, 'act_bitwidth': 8}}))
-        self.assertIsNone(nxp.config_error({'quantization': {'weights_bitwidth': 16, 'act_bitwidth': 16}}))
+        self.assertIsNotNone(nxp.config_error({'quantization': {'weights_bitwidth': 16, 'act_bitwidth': 16}}))
         self.assertIsNotNone(nxp.config_error({'target': {'soc': 'imx95'}, 'quantization': {'weights_bitwidth': 16, 'act_bitwidth': 16}}))
         self.assertIsNotNone(nxp.config_error({'target': {'soc': 'imx99'}}))
         self.assertIsNotNone(nxp.config_error({'quantization': {'weights_bitwidth': 4, 'act_bitwidth': 8}}))
@@ -2125,7 +2125,7 @@ class ExportTests(unittest.TestCase):
             }):
                 from vendor_containers.nxp.cmon.app.converter import Converter as NxpConverter
 
-                nxp_conv = NxpConverter({"model": {"path": str(dyn_model)}, "quantization": {"weights_bitwidth": 16, "act_bitwidth": 16}})
+                nxp_conv = NxpConverter({"model": {"path": str(dyn_model)}, "target": {"soc": "imx8mp"}, "quantization": {"weights_bitwidth": 16, "act_bitwidth": 16}})
                 nxp_conv._prepare_saved_model(root / "nxp_out")
             fake_onnx2tf.convert.assert_called_once()
             self.assertEqual(fake_onnx2tf.convert.call_args.kwargs["overwrite_input_shape"], ["images:1,3,32,32"])
@@ -2304,13 +2304,19 @@ class ExportTests(unittest.TestCase):
             with patch.dict("sys.modules", {"tensorflow": fake_tf, "dataloader": nxp_dataloader}):
                 from vendor_containers.nxp.cmon.app.converter import Converter as NxpConverter
 
-                # 1. imx95 + FP16 is rejected immediately
+                # 1. imx95 + FP16 is rejected immediately, and omitted target.soc defaults to imx95
                 with self.assertRaises(ValueError):
                     NxpConverter({
                         "model": {"path": str(saved_dir)},
                         "target": {"soc": "imx95"},
                         "quantization": {"weights_bitwidth": 16, "act_bitwidth": 16},
                     })
+                with patch("vendor_containers.nxp.cmon.app.converter.create_representative_dataset", return_value=lambda: iter([])):
+                    conv_default = NxpConverter({
+                        "model": {"path": str(saved_dir)},
+                        "quantization": {"weights_bitwidth": 8, "act_bitwidth": 8},
+                    })
+                    self.assertEqual(conv_default.target_soc, "imx95")
 
                 # 2. imx8mp exports generic .tflite without invoking Neutron
                 conv_8mp = NxpConverter({

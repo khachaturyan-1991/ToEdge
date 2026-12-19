@@ -72,7 +72,7 @@ class Converter:
             )
         self.dtype = PRECISION_MAP[self.precision_key]
         target_cfg = self.cfg.get("target", {}) or {}
-        self.target_soc = str(target_cfg.get("soc") or "imx8mp").strip().lower()
+        self.target_soc = str(target_cfg.get("soc") or "imx95").strip().lower()
         if self.target_soc not in ("imx8mp", "imx95"):
             raise ValueError(
                 f"Unsupported NXP target SoC '{self.target_soc}'. Supported targets: imx8mp, imx95."

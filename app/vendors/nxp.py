@@ -12,7 +12,7 @@ from app.core.image_builder import (
     DEFAULT_NXP_NEUTRON_SDK_VERSION,
     NXP_NEUTRON_SDK_VERSIONS,
 )
-from app.core.model_inputs import validate_single_input
+from app.core.model_inputs import extract_shape_hw_and_layout, validate_single_input
 from app.core.normalization import (
     normalization_config_fields,
     validate_normalization_config,
@@ -163,7 +163,7 @@ class NxpAdapter(VendorAdapter):
                 if norm_err:
                     return norm_err
         target = (config or {}).get("target") or {}
-        soc = str(target.get("soc") or "imx8mp").strip().lower()
+        soc = str(target.get("soc") or "imx95").strip().lower()
         if soc not in ("imx8mp", "imx95"):
             return f"Unsupported NXP Target SoC '{soc}'. Select 'imx8mp' or 'imx95'."
         quant = (config or {}).get("quantization") or {}
@@ -266,6 +266,16 @@ class NxpAdapter(VendorAdapter):
 
     def input_error(self, inputs: list[dict]) -> str | None:
         return validate_single_input(inputs, vendor_label="NXP", require_4d_rgb=True)
+
+    def sync_config_with_inputs(self, config: dict, model_path: str, inputs: list[dict]) -> dict:
+        updated = super().sync_config_with_inputs(config, model_path, inputs)
+        if inputs:
+            try:
+                _, _, layout = extract_shape_hw_and_layout(inputs[0].get("shape"))
+                updated.setdefault("calibration", {})["layout"] = layout
+            except ValueError:
+                pass
+        return updated
 
     def summarize_settings(self, config: dict) -> str:
         cfg = config or {}

@@ -15,6 +15,7 @@ _RESAMPLING = {
     "nearest": Image.Resampling.NEAREST,
     "bilinear": Image.Resampling.BILINEAR,
     "bicubic": Image.Resampling.BICUBIC,
+    "lanczos": Image.Resampling.LANCZOS,
 }
 
 _NORM_PRESETS: dict[str, tuple[list[float], list[float]] | None] = {
@@ -40,7 +41,43 @@ def resolve_path(value: str | Path) -> Path:
     return ROOT / path
 
 
-def _extract_input_size(config: dict) -> tuple[int, int]:
+def _read_calibration_spec_layout(cal_dir: Path | None) -> str | None:
+    if cal_dir is None:
+        return None
+    spec_file = cal_dir / ".calibration_spec.json"
+    if not spec_file.is_file():
+        return None
+    try:
+        data = json.loads(spec_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if isinstance(data, dict):
+        raw = str(data.get("layout") or "").strip().upper()
+        if raw in ("NCHW", "NHWC"):
+            return raw
+    return None
+
+
+def _resolve_layout(config: dict, cal_dir: Path | None = None) -> str | None:
+    spec_layout = _read_calibration_spec_layout(cal_dir)
+    if spec_layout is not None:
+        return spec_layout
+    cal_cfg = config.get("calibration", {}) or {}
+    cfg_layout = str(cal_cfg.get("layout") or "").strip().upper()
+    if cfg_layout in ("NCHW", "NHWC"):
+        return cfg_layout
+    shape = cal_cfg.get("input_shape")
+    if not shape and (config.get("model", {}) or {}).get("inputs"):
+        shape = config["model"]["inputs"][0].get("shape")
+    if isinstance(shape, (list, tuple)) and len(shape) == 4:
+        if shape[1] == 3:
+            return "NCHW"
+        if shape[3] == 3:
+            return "NHWC"
+    return None
+
+
+def _extract_input_size(config: dict, layout_override: str | None = None) -> tuple[int, int]:
     """Return (width, height) from config['input_size'] or ONNX input shape in config.yaml."""
     if config.get("input_size"):
         size = tuple(config["input_size"])
@@ -51,6 +88,10 @@ def _extract_input_size(config: dict) -> tuple[int, int]:
         shape = config["model"]["inputs"][0].get("shape")
 
     if isinstance(shape, (list, tuple)) and len(shape) == 4:
+        if layout_override == "NHWC":
+            return int(shape[2]), int(shape[1])
+        if layout_override == "NCHW":
+            return int(shape[3]), int(shape[2])
         if shape[1] == 3:
             # NCHW [1, 3, H, W] -> PIL (W, H)
             return int(shape[3]), int(shape[2])
@@ -204,7 +245,8 @@ def create_representative_dataset(
     images_subdir = cal_dir / "images"
     images_dir = images_subdir if images_subdir.is_dir() else cal_dir
 
-    input_size = _extract_input_size(config)  # (width, height)
+    source_layout = _resolve_layout(config, cal_dir)
+    input_size = _extract_input_size(config, layout_override=source_layout)  # (width, height)
     target_w, target_h = input_size
     raw_num = cal_cfg.get("num_samples") if isinstance(cal_cfg, dict) else None
     if raw_num is None:
@@ -242,7 +284,13 @@ def create_representative_dataset(
         if npy_paths:
             for npy_path in npy_paths:
                 arr = np.load(npy_path).astype(np.float32)
-                if arr.ndim == 4 and arr.shape[1] == 3 and arr.shape[3] != 3:
+                eff_layout = source_layout
+                if eff_layout is None and arr.ndim == 4:
+                    if arr.shape[1] == 3:
+                        eff_layout = "NCHW"
+                    elif arr.shape[3] == 3:
+                        eff_layout = "NHWC"
+                if arr.ndim == 4 and eff_layout == "NCHW":
                     arr = np.transpose(arr, (0, 2, 3, 1))
                 if arr.shape != (1, target_h, target_w, 3):
                     raise ValueError(

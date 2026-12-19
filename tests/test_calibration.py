@@ -530,6 +530,10 @@ class CalibrationTests(unittest.TestCase):
             self.assertEqual(preview["preprocessed_meta"]["dtype"], "float32")
             self.assertEqual(preview["preprocessed_meta"]["color_format"], "bgr")
             self.assertEqual(preview["preprocessed_meta"]["value_range"], "10–220")
+            self.assertEqual(preview["preprocessed_meta"]["tensor_dtype"], "float32")
+            self.assertGreaterEqual(preview["preprocessed_meta"]["tensor_min"], 0.0)
+            self.assertLessEqual(preview["preprocessed_meta"]["tensor_max"], 1.0)
+            self.assertAlmostEqual(preview["preprocessed_meta"]["tensor_max"], 220.0 / 255.0, places=4)
 
             # Sample index wraps across multiple images
             wrapped = build_preprocessing_preview(
@@ -546,6 +550,9 @@ class CalibrationTests(unittest.TestCase):
             self.assertEqual(wrapped["original_meta"]["filename"], "b_second.png")
             self.assertEqual(wrapped["preprocessed_meta"]["shape"], "12 x 12 x 3")
             self.assertEqual(wrapped["preprocessed_meta"]["dtype"], "uint8")
+            self.assertEqual(wrapped["preprocessed_meta"]["tensor_dtype"], "uint8")
+            self.assertEqual(wrapped["preprocessed_meta"]["tensor_min"], 10.0)
+            self.assertEqual(wrapped["preprocessed_meta"]["tensor_max"], 180.0)
 
     def test_normalization_parity_across_host_preview_nxp_qualcomm_and_onnx(self):
         from app.vendors.nxp import NxpAdapter
@@ -866,6 +873,129 @@ class CalibrationTests(unittest.TestCase):
             )
             self.assertEqual(synth_count, DEFAULT_SYNTHETIC_SAMPLES)
             self.assertEqual(len(list(synth_cal.glob("*.npy"))), DEFAULT_SYNTHETIC_SAMPLES)
+
+    def test_nxp_dataloader_narrow_and_ambiguous_nchw_layouts(self):
+        from app.vendors.nxp import NxpAdapter
+        from vendor_containers.nxp.cmon.app.dataloader import create_representative_dataset
+
+        adapter = NxpAdapter()
+        synced = adapter.sync_config_with_inputs(
+            {"calibration": {}},
+            "models/narrow.onnx",
+            [{"name": "images", "shape": [1, 3, 8, 3], "dtype": "float32"}],
+        )
+        self.assertEqual(synced["calibration"]["layout"], "NCHW")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1. [1, 3, 8, 3] NCHW .npy -> yields (1, 8, 3, 3) NHWC with exact element parity
+            cal_narrow = root / "cal_narrow"
+            cal_narrow.mkdir()
+            nchw_narrow = np.arange(1 * 3 * 8 * 3, dtype=np.float32).reshape(1, 3, 8, 3)
+            np.save(cal_narrow / "00000.npy", nchw_narrow)
+            (cal_narrow / CALIBRATION_SPEC_FILENAME).write_text(
+                json.dumps({"source": "uploaded", "layout": "NCHW"}), encoding="utf-8"
+            )
+            samples_narrow = list(
+                create_representative_dataset(
+                    {"calibration": {"directory": str(cal_narrow), "input_shape": [1, 3, 8, 3]}}
+                )()
+            )
+            self.assertEqual(len(samples_narrow), 1)
+            self.assertEqual(samples_narrow[0][0].shape, (1, 8, 3, 3))
+            np.testing.assert_allclose(samples_narrow[0][0], np.transpose(nchw_narrow, (0, 2, 3, 1)))
+
+            # 2. [1, 3, 3, 3] NCHW .npy with distinct per-channel values (1.0, 2.0, 3.0)
+            cal_ambig = root / "cal_ambig"
+            cal_ambig.mkdir()
+            nchw_ambig = np.zeros((1, 3, 3, 3), dtype=np.float32)
+            nchw_ambig[:, 0, :, :] = 1.0
+            nchw_ambig[:, 1, :, :] = 2.0
+            nchw_ambig[:, 2, :, :] = 3.0
+            np.save(cal_ambig / "00000.npy", nchw_ambig)
+            (cal_ambig / CALIBRATION_SPEC_FILENAME).write_text(
+                json.dumps({"source": "uploaded", "layout": "NCHW"}), encoding="utf-8"
+            )
+            samples_ambig = list(
+                create_representative_dataset(
+                    {"calibration": {"directory": str(cal_ambig), "input_shape": [1, 3, 3, 3]}}
+                )()
+            )
+            self.assertEqual(samples_ambig[0][0].shape, (1, 3, 3, 3))
+            np.testing.assert_allclose(samples_ambig[0][0][..., 0], 1.0)
+            np.testing.assert_allclose(samples_ambig[0][0][..., 1], 2.0)
+            np.testing.assert_allclose(samples_ambig[0][0][..., 2], 3.0)
+
+            # 3. [1, 8, 3, 3] NHWC .npy -> yields (1, 8, 3, 3) unchanged
+            cal_nhwc = root / "cal_nhwc"
+            cal_nhwc.mkdir()
+            nhwc_narrow = np.arange(1 * 8 * 3 * 3, dtype=np.float32).reshape(1, 8, 3, 3)
+            np.save(cal_nhwc / "00000.npy", nhwc_narrow)
+            (cal_nhwc / CALIBRATION_SPEC_FILENAME).write_text(
+                json.dumps({"source": "uploaded", "layout": "NHWC"}), encoding="utf-8"
+            )
+            samples_nhwc = list(
+                create_representative_dataset(
+                    {"calibration": {"directory": str(cal_nhwc), "input_shape": [1, 8, 3, 3]}}
+                )()
+            )
+            self.assertEqual(samples_nhwc[0][0].shape, (1, 8, 3, 3))
+            np.testing.assert_allclose(samples_nhwc[0][0], nhwc_narrow)
+
+    def test_nxp_raw_image_fallback_matches_host_preprocessing_exactly(self):
+        from vendor_containers.nxp.cmon.app.dataloader import create_representative_dataset
+
+        # Asymmetric non-square RGB image (24x12) with distinct quadrants
+        asym = np.zeros((12, 24, 3), dtype=np.uint8)
+        asym[:6, :12] = [210, 40, 15]
+        asym[:6, 12:] = [20, 190, 50]
+        asym[6:, :12] = [30, 60, 220]
+        asym[6:, 12:] = [180, 170, 30]
+
+        cases = [
+            {"resize_strategy": "stretch", "color_format": "bgr", "interpolation": "bilinear", "pad_value": 114, "pad_position": "center"},
+            {"resize_strategy": "center_crop", "color_format": "rgb", "interpolation": "bilinear", "pad_value": 114, "pad_position": "center"},
+            {"resize_strategy": "letterbox", "color_format": "rgb", "interpolation": "bilinear", "pad_value": 0, "pad_position": "top_left"},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            imgs_dir = root / "imgs"
+            imgs_dir.mkdir()
+            Image.fromarray(asym, mode="RGB").save(imgs_dir / "asym.png")
+
+            for idx, prep in enumerate(cases):
+                with self.subTest(case=prep):
+                    host_cal = root / f"host_{idx}"
+                    generate_calibration_dataset(
+                        images_dir=imgs_dir,
+                        output_dir=host_cal,
+                        target_h=10,
+                        target_w=16,
+                        dtype="float32",
+                        fmt="individual_nhwc_float",
+                        layout="NHWC",
+                        **prep,
+                    )
+                    host_tensor = np.load(host_cal / "00000.npy")
+
+                    dl_cal = root / f"dl_{idx}"
+                    dl_imgs = dl_cal / "images"
+                    dl_imgs.mkdir(parents=True)
+                    Image.fromarray(asym, mode="RGB").save(dl_imgs / "asym.png")
+                    dl_samples = list(
+                        create_representative_dataset(
+                            {
+                                "calibration": {
+                                    "directory": str(dl_cal),
+                                    "input_shape": [1, 10, 16, 3],
+                                    "preprocessing": prep,
+                                }
+                            }
+                        )()
+                    )
+                    self.assertEqual(len(dl_samples), 1)
+                    np.testing.assert_allclose(dl_samples[0][0], host_tensor, rtol=1e-6, atol=1e-6)
 
 
 if __name__ == '__main__':
