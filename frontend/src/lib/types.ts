@@ -65,6 +65,8 @@ export type ExportSnapshot = {
   error: string | null
   orphaned: boolean
   calibration_source?: string | null
+  is_synthetic?: boolean
+  calibration_warning?: string | null
   metrics: ExportMetrics | null
   /** Unix seconds; null when unknown. */
   started_at: number | null
@@ -110,6 +112,8 @@ export type HistoryRow = {
   metric_source: string | null
   metric_meta: Record<string, unknown> | null
   calibration_source: string | null
+  is_synthetic?: boolean
+  calibration_warning?: string | null
   has_recipe?: boolean
 }
 

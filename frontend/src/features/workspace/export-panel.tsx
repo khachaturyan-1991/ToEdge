@@ -154,10 +154,10 @@ export function ExportPanel({ ws }: { ws: Workspace }) {
           </Alert>
         )}
 
-        {run.calibration_source === "synthetic" && finished && (
-          <p className="text-xs text-amber-700 dark:text-amber-400">
-            Calibrated with synthetic data, so accuracy is not representative.
-          </p>
+        {(run.is_synthetic || run.calibration_source === "synthetic") && finished && (
+          <StatusIndicator tone="warning">
+            Synthetic calibration — accuracy unvalidated
+          </StatusIndicator>
         )}
 
         {finished && (

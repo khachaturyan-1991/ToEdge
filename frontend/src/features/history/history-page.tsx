@@ -105,9 +105,9 @@ const columns: ColumnDef<HistoryRow>[] = [
     cell: ({ row }) => (
       <div className="max-w-72 min-w-48 space-y-1 whitespace-normal">
         <div className="font-mono text-xs break-words">{row.original.settings_summary}</div>
-        {row.original.calibration_source === "synthetic" && (
+        {(row.original.is_synthetic || row.original.calibration_source === "synthetic") && (
           <StatusIndicator tone="warning" className="font-normal">
-            Synthetic calibration
+            Synthetic calibration — accuracy unvalidated
           </StatusIndicator>
         )}
       </div>

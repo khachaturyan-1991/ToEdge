@@ -82,7 +82,11 @@ export function AnalyticsSection({
   if (!snap) return null
 
   const summary = snap.summary
-  const isSynthetic = Boolean(summary?.is_synthetic || summary?.dataset_source === "synthetic_random")
+  const isSynthetic = Boolean(
+    summary?.is_synthetic ||
+      summary?.dataset_source === "synthetic_random" ||
+      summary?.dataset_source === "synthetic",
+  )
   const isLimited = Boolean(summary?.is_limited_diagnostic)
   const lowLayers = summary?.low_snr_layers ?? []
   const sugLines = snap.suggestion?.lines ?? []
@@ -170,7 +174,7 @@ export function AnalyticsSection({
             )}
             {isSynthetic && (
               <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">
-                Synthetic data — build smoke test only
+                Synthetic calibration — accuracy unvalidated
               </Badge>
             )}
             {!isSynthetic && summary.dataset_source === "separate" && (

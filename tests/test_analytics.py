@@ -943,6 +943,23 @@ class OnnxQuantSensitivityTests(unittest.IsolatedAsyncioTestCase):
                 summary["low_snr_layers"],
                 [{"name": "Conv_sensitive", "snr_db": 7.15}],
             )
+            self.assertEqual(summary["dataset_source"], "calibration")
+            self.assertFalse(summary["is_synthetic"])
+
+            # 3. Synthetic .calibration_spec.json flags ONNX sensitivity summary as synthetic
+            (cal_dir / ".calibration_spec.json").write_text(
+                json.dumps({"source": "synthetic", "sample_count": 5}),
+                encoding="utf-8",
+            )
+            with (
+                patch.object(onnx_sensitivity_mod, "ort", None),
+                patch.object(onnx_sensitivity_mod, "QuantAnalyzer", side_effect=_fake_quant_analyzer_ctor),
+            ):
+                onnx_sensitivity_mod.run_onnx_sensitivity(cfg_file)
+            synth_summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            self.assertEqual(synth_summary["dataset_source"], "synthetic")
+            self.assertTrue(synth_summary["is_synthetic"])
+            self.assertTrue(synth_summary["smoke_test_only"])
 
 
 class HailoSmartDefaultsAndSuggestionsTests(unittest.IsolatedAsyncioTestCase):

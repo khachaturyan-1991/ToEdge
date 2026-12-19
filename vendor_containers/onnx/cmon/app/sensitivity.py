@@ -1035,6 +1035,19 @@ def run_onnx_sensitivity(config: dict | str | Path) -> Path:
     ]
     low_snr_layers.sort(key=lambda item: (float(item["snr_db"]), str(item["name"])))
 
+    cal_spec = _read_calibration_spec(cal_dir)
+    spec_source = str(cal_spec.get("source") or "").strip().lower() if isinstance(cal_spec, dict) else ""
+    raw_sep_dir = str(analytics_cfg.get("dataset_directory") or "").strip()
+    if spec_source == "synthetic":
+        dataset_source = "synthetic"
+        is_synthetic = True
+    elif raw_sep_dir and raw_sep_dir != raw_cal_dir:
+        dataset_source = "separate"
+        is_synthetic = False
+    else:
+        dataset_source = "calibration"
+        is_synthetic = False
+
     summary_payload: dict[str, Any] = {
         "model_name": model_name,
         "generated_at": generated_at,
@@ -1043,8 +1056,15 @@ def run_onnx_sensitivity(config: dict | str | Path) -> Path:
         "low_snr_threshold_db": LOW_SNR_THRESHOLD_DB,
         "low_snr_layers": low_snr_layers,
         "total_layers": total_layers,
+        "dataset_source": dataset_source,
+        "is_synthetic": is_synthetic,
     }
-    if not enabled_sqnr:
+    if is_synthetic:
+        summary_payload["smoke_test_only"] = True
+        summary_payload["note"] = (
+            "Synthetic data used — build smoke test only, not accuracy evidence."
+        )
+    elif not enabled_sqnr:
         summary_payload["note"] = (
             "Per-layer SQNR scores were not produced for this graph; open analytics_report.html for details."
         )

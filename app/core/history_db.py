@@ -14,6 +14,7 @@ from uuid import uuid4
 import onnx
 from onnx import TensorProto
 
+from app.core.calibration_pipeline import SYNTHETIC_CALIBRATION_BADGE
 from app.core.model_inputs import normalize_inputs_batch
 from app.core.workspace_paths import (
     is_approved_artifact_path,
@@ -251,6 +252,8 @@ def record_conversion(
         "metric_source": src_val,
         "metric_meta": meta_dict,
         "calibration_source": cal_src_val,
+        "is_synthetic": cal_src_val == "synthetic",
+        "calibration_warning": SYNTHETIC_CALIBRATION_BADGE if cal_src_val == "synthetic" else None,
         "recipe_json": recipe_json_val,
         "has_recipe": bool(recipe_json_val),
     }
@@ -268,6 +271,10 @@ def _row_to_dict(row: sqlite3.Row) -> dict:
     data["metric_source"] = str(data["metric_source"]).strip() if data.get("metric_source") else None
     data["calibration_source"] = (
         str(data["calibration_source"]).strip().lower() if data.get("calibration_source") else None
+    )
+    data["is_synthetic"] = data["calibration_source"] == "synthetic"
+    data["calibration_warning"] = (
+        SYNTHETIC_CALIBRATION_BADGE if data["is_synthetic"] else None
     )
     try:
         raw_meta = json.loads(data.get("metric_meta") or "{}")

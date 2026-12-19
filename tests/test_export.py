@@ -1853,7 +1853,7 @@ class ExportTests(unittest.TestCase):
             self.assertIsNone(qjob.calibration_source)
             self.assertFalse((qjob._job_dir / "calibration").exists())
             qmanifest = json.loads((qjob._job_dir / "run_manifest.json").read_text(encoding="utf-8"))
-            self.assertIsNone(qmanifest["calibration_source"])
+            self.assertEqual(qmanifest["calibration_source"], "not_required")
 
         # 3. Uploaded calibration records calibration_source="uploaded"
         with tempfile.TemporaryDirectory() as utmp:
@@ -2495,6 +2495,111 @@ class NxpNeutronVersionTests(unittest.TestCase):
             )
             self.assertEqual(checked_images, ["nxp-local:3.1.1"])
             self.assertIn("nxp-local:3.1.1", reason or "")
+
+
+class SyntheticCalibrationFlaggingTests(unittest.TestCase):
+    def test_synthetic_vs_uploaded_export_manifest_history_and_snapshot_flags(self):
+        from PIL import Image
+        from app.core.calibration_pipeline import SYNTHETIC_CALIBRATION_BADGE
+        from app.core.history_db import get_conversion, list_conversions
+        from app.services import exports as exports_svc
+        from app.services import history as history_svc
+        from app.vendors.hailo import HailoAdapter
+        from app.vendors.nxp import NxpAdapter
+
+        for slug, adapter_cls, extra_cfg, out_name in (
+            ("nxp", NxpAdapter, {"target": {"soc": "imx95"}}, "model.tflite"),
+            ("hailo", HailoAdapter, {"hardware": {"hw_arch": "hailo10h"}}, "model.hef"),
+        ):
+            with self.subTest(vendor=slug, mode="synthetic"), tempfile.TemporaryDirectory() as tmp:
+                cmon = Path(tmp)
+
+                class LocalAdapter(adapter_cls):
+                    @property
+                    def active_config_path(self):
+                        return cmon / "config.yaml"
+
+                adapter = LocalAdapter()
+                write_model(cmon / "models" / "net.onnx", [tensor_input("images", [1, 3, 16, 16], TensorProto.FLOAT)])
+                out_dir = cmon / "output"
+                out_dir.mkdir(parents=True, exist_ok=True)
+                (out_dir / out_name).write_bytes(b"ARTIFACT")
+
+                runner = Mock()
+                runner.run_container.return_value = f"{slug}-cid"
+                runner.stream_logs.return_value = [b"ok\n"]
+                runner.wait.return_value = 0
+
+                cfg = {"model": {"path": "models/net.onnx"}, "output": {"directory": "output", "name": "model"}, **extra_cfg}
+                job = ConversionJob(slug, cfg)
+                job.start(adapter, lambda r=runner: r)
+                self.assertEqual(job.status, "completed", job.error)
+
+                manifest = json.loads((job._job_dir / "run_manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["calibration_source"], "synthetic")
+                self.assertIs(manifest["accuracy_validated"], False)
+                self.assertEqual(manifest["synthetic_calibration_warning"], SYNTHETIC_CALIBRATION_BADGE)
+
+                with patch.dict(exports_svc._LATEST_JOBS, {slug: job}), \
+                     patch.dict(exports_svc._JOB_TIMES, {slug: (1.0, 2.0)}):
+                    snap = exports_svc.export_snapshot(adapter)
+                self.assertEqual(snap["calibration_source"], "synthetic")
+                self.assertTrue(snap["is_synthetic"])
+                self.assertEqual(snap["calibration_warning"], SYNTHETIC_CALIBRATION_BADGE)
+
+                rows = list_conversions(db_path=cmon / "history.db")
+                self.assertEqual(len(rows), 1)
+                self.assertTrue(rows[0]["is_synthetic"])
+                self.assertEqual(rows[0]["calibration_warning"], SYNTHETIC_CALIBRATION_BADGE)
+
+                with patch("app.services.history.get_conversion", return_value=get_conversion(job.run_id, db_path=cmon / "history.db")):
+                    detail = history_svc.run_detail(job.run_id)
+                self.assertIsNotNone(detail)
+                assert detail is not None
+                self.assertTrue(detail["is_synthetic"])
+                self.assertEqual(detail["calibration_warning"], SYNTHETIC_CALIBRATION_BADGE)
+
+        # Uploaded-image export clears synthetic flags
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon = Path(tmp)
+
+            class LocalNxp(NxpAdapter):
+                @property
+                def active_config_path(self):
+                    return cmon / "config.yaml"
+
+            adapter = LocalNxp()
+            write_model(cmon / "models" / "net.onnx", [tensor_input("images", [1, 3, 16, 16], TensorProto.FLOAT)])
+            imgs_dir = cmon / "calibration" / "images"
+            imgs_dir.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (16, 16), (10, 20, 30)).save(imgs_dir / "img0.png")
+            out_dir = cmon / "output"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "model.tflite").write_bytes(b"ARTIFACT")
+
+            runner = Mock()
+            runner.run_container.return_value = "nxp-up-cid"
+            runner.stream_logs.return_value = [b"ok\n"]
+            runner.wait.return_value = 0
+
+            job = ConversionJob("nxp", {"model": {"path": "models/net.onnx"}, "target": {"soc": "imx95"}, "output": {"directory": "output", "name": "model"}})
+            job.start(adapter, lambda r=runner: r)
+            self.assertEqual(job.status, "completed", job.error)
+
+            manifest = json.loads((job._job_dir / "run_manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["calibration_source"], "uploaded")
+            self.assertNotIn("accuracy_validated", manifest)
+
+            with patch.dict(exports_svc._LATEST_JOBS, {"nxp": job}), \
+                 patch.dict(exports_svc._JOB_TIMES, {"nxp": (1.0, 2.0)}):
+                snap = exports_svc.export_snapshot(adapter)
+            self.assertEqual(snap["calibration_source"], "uploaded")
+            self.assertFalse(snap["is_synthetic"])
+            self.assertIsNone(snap["calibration_warning"])
+
+            rows = list_conversions(db_path=cmon / "history.db")
+            self.assertFalse(rows[0]["is_synthetic"])
+            self.assertIsNone(rows[0]["calibration_warning"])
 
 
 if __name__ == '__main__':

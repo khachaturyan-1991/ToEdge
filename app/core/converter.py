@@ -432,6 +432,15 @@ def build_run_manifest(
             except Exception:
                 pass
 
+    if resolved_cal_source is None:
+        from app.vendors import get_vendor_adapter
+
+        adp = get_vendor_adapter(vendor_slug)
+        if adp is not None and not adp.uses_local_calibration:
+            resolved_cal_source = "not_required"
+        else:
+            resolved_cal_source = "none"
+
     manifest = {
         "run_id": run_id,
         "vendor_slug": vendor_slug,
@@ -457,6 +466,9 @@ def build_run_manifest(
             "metric_meta": dict(metric_meta) if isinstance(metric_meta, dict) else {},
         },
     }
+    if resolved_cal_source == "synthetic":
+        manifest["accuracy_validated"] = False
+        manifest["synthetic_calibration_warning"] = SYNTHETIC_CALIBRATION_BADGE
     if requested_settings is not None:
         manifest["requested_settings"] = dict(requested_settings)
     if effective_settings is not None:

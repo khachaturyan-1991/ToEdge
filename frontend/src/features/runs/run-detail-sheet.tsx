@@ -88,8 +88,8 @@ function RunDetailBody({ run }: { run: RunDetail }) {
         <Block title="Settings">
           <p className="font-mono text-xs leading-relaxed">{run.settings_summary || "—"}</p>
           <div className="mt-3">
-            {run.calibration_source === "synthetic" ? (
-              <StatusIndicator tone="warning">Synthetic calibration: accuracy not representative</StatusIndicator>
+            {run.is_synthetic || run.calibration_source === "synthetic" ? (
+              <StatusIndicator tone="warning">Synthetic calibration — accuracy unvalidated</StatusIndicator>
             ) : run.calibration_source ? (
               <StatusIndicator tone="success">Calibrated with uploaded images</StatusIndicator>
             ) : null}
