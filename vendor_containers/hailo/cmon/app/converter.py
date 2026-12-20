@@ -29,12 +29,14 @@ except ImportError:  # pragma: no cover - allows importing helper functions outs
     tf = None  # type: ignore[assignment]
 try:
     from hailo_sdk_client import ClientRunner
-    from hailo_sdk_client.exposed_definitions import Dims
     from hailo_sdk_common.paths_manager.paths import SDKPaths
 except ImportError:  # pragma: no cover - allows importing helper functions outside Hailo container
     ClientRunner = None  # type: ignore[assignment,misc]
-    Dims = None  # type: ignore[assignment,misc]
     SDKPaths = None  # type: ignore[assignment,misc]
+try:
+    from hailo_sdk_client.exposed_definitions import Dims
+except ImportError:  # pragma: no cover - older SDK versions or host unit tests
+    Dims = None  # type: ignore[assignment,misc]
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -1393,27 +1395,62 @@ class Converter:
         net_input_shapes: dict | None,
         model_inputs: list[dict] | None,
         onnx_input_shapes: dict | None = None,
+        parser_cfg: dict | None = None,
+        calibration_cfg: dict | None = None,
     ) -> dict[str, list] | None:
-        """Build `net_input_format` for NHWC rank-4 inputs when `Dims` is available."""
+        """
+        Build `net_input_format` for NHWC rank-4 inputs when `Dims` is available.
+
+        Checks explicit layout metadata (`model.inputs[*].layout`, `parser.net_input_layout`,
+        and single-input `calibration.layout`) first—which also enables non-3-channel NHWC
+        (e.g., grayscale/RGBA) and square `[N, 3, 3, 3]` NHWC—then falls back to the rank-4
+        heuristic (`shape[3] == 3 and shape[1] != 3`). Explicit `"NHWC"` requires rank 4.
+        """
         shapes_source = (
             net_input_shapes
             if isinstance(net_input_shapes, dict) and net_input_shapes
             else onnx_input_shapes
         )
-        if Dims is None or not isinstance(shapes_source, dict) or not shapes_source:
+        if not isinstance(shapes_source, dict) or not shapes_source:
             return None
 
         explicit_layouts: dict[str, str] = {}
+        cal_layout = (
+            str(calibration_cfg.get("layout")).strip().upper()
+            if isinstance(calibration_cfg, dict) and calibration_cfg.get("layout")
+            else ""
+        )
+        if cal_layout in ("NHWC", "NCHW") and len(shapes_source) == 1:
+            only_name = str(next(iter(shapes_source)))
+            explicit_layouts[only_name] = cal_layout
+
+        raw_parser_layout = parser_cfg.get("net_input_layout") if isinstance(parser_cfg, dict) else None
+        if isinstance(raw_parser_layout, str) and raw_parser_layout.strip():
+            norm_pl = raw_parser_layout.strip().upper()
+            for node_name in shapes_source:
+                explicit_layouts[str(node_name)] = norm_pl
+        elif isinstance(raw_parser_layout, dict):
+            for k, v in raw_parser_layout.items():
+                if v:
+                    explicit_layouts[str(k)] = str(v).strip().upper()
+
         for inp in model_inputs or []:
             if isinstance(inp, dict) and inp.get("name") and inp.get("layout"):
                 explicit_layouts[str(inp["name"])] = str(inp["layout"]).strip().upper()
 
-        nhwc_dims = [Dims.BATCH, Dims.HEIGHT, Dims.WIDTH, Dims.CHANNELS]
-        fmt: dict[str, list] = {}
+        nhwc_nodes: list[str] = []
         for node_name, shape in shapes_source.items():
-            layout = explicit_layouts.get(str(node_name))
+            node_key = str(node_name)
+            layout = explicit_layouts.get(node_key)
             if layout == "NHWC":
-                fmt[str(node_name)] = list(nhwc_dims)
+                if not isinstance(shape, (list, tuple)) or len(shape) != 4:
+                    print(
+                        f"Warning: Explicit layout 'NHWC' on input '{node_key}' ignored because "
+                        f"shape {shape!r} is not rank-4.",
+                        flush=True,
+                    )
+                    continue
+                nhwc_nodes.append(node_key)
             elif layout == "NCHW":
                 continue
             elif (
@@ -1422,8 +1459,22 @@ class Converter:
                 and shape[3] == 3
                 and shape[1] != 3
             ):
-                fmt[str(node_name)] = list(nhwc_dims)
-        return fmt or None
+                nhwc_nodes.append(node_key)
+
+        if not nhwc_nodes:
+            return None
+
+        if Dims is None:
+            print(
+                f"Warning: NHWC input(s) {nhwc_nodes} detected, but "
+                "hailo_sdk_client.exposed_definitions.Dims is unavailable; omitting "
+                "net_input_format (DFC may assume NCHW).",
+                flush=True,
+            )
+            return None
+
+        nhwc_dims = [Dims.BATCH, Dims.HEIGHT, Dims.WIDTH, Dims.CHANNELS]
+        return {node_key: list(nhwc_dims) for node_key in nhwc_nodes}
 
     @staticmethod
     def _normalize_node_list(raw_nodes: object) -> list[str] | None:
@@ -1442,7 +1493,9 @@ class Converter:
         Resolve dynamic batch dims (axis 0 `None` or `str`) -> `1` for single- and
         multi-input graphs without invoking `int()` on dynamic spatial/channel dims.
 
-        Returns `(resolved_shapes_or_None, inputs_with_dynamic_non_batch_dims)`.
+        Non-batch dynamic dims (e.g., dynamic H/W) have no universal safe default and are
+        returned in `inputs_with_dynamic_non_batch_dims` so the caller can warn and require
+        explicit `parser.net_input_shapes` rather than crashing or silently guessing sizes.
         """
         dyn_non_batch = {
             name: list(dims)
@@ -1505,6 +1558,7 @@ class Converter:
                 if isinstance(v, (list, tuple))
             }
 
+        unresolved_dyn_non_batch: dict[str, list] = {}
         if len(model_inputs) == 1:
             inp = model_inputs[0]
             if isinstance(inp, dict) and inp.get("name") and inp.get("shape"):
@@ -1521,18 +1575,21 @@ class Converter:
                         if resolved is not None:
                             net_input_shapes = resolved
                         elif dyn_other:
+                            unresolved_dyn_non_batch = dyn_other
                             print(
-                                f"Warning: ONNX input '{inp['name']}' has dynamic non-batch "
-                                f"dimensions {raw_shape}; set parser.net_input_shapes explicitly "
-                                "if parsing fails.",
+                                f"Warning: ONNX input '{inp['name']}' has unresolved dynamic "
+                                f"non-batch dimensions {raw_shape}; leaving net_input_shapes=None. "
+                                "Set parser.net_input_shapes to concrete static dimensions if parsing fails.",
                                 flush=True,
                             )
         elif not net_input_shapes and len(onnx_input_shapes) > 1:
             resolved, dyn_other = self._resolve_dynamic_batch_shapes(onnx_input_shapes)
             if dyn_other:
+                unresolved_dyn_non_batch = dyn_other
                 print(
-                    "Warning: Multi-input ONNX model has dynamic non-batch dimensions "
-                    f"{dyn_other}; set parser.net_input_shapes explicitly if parsing fails.",
+                    "Warning: Multi-input ONNX model has unresolved dynamic non-batch "
+                    f"dimensions {dyn_other}; leaving net_input_shapes=None. Set "
+                    "parser.net_input_shapes to concrete static dimensions if parsing fails.",
                     flush=True,
                 )
             elif resolved is not None:
@@ -1563,9 +1620,11 @@ class Converter:
             if not net_input_shapes and extracted_shapes:
                 resolved, dyn_other = self._resolve_dynamic_batch_shapes(extracted_shapes)
                 if dyn_other:
+                    unresolved_dyn_non_batch = dyn_other
                     print(
-                        "Warning: ONNX input(s) have dynamic non-batch dimensions "
-                        f"{dyn_other}; set parser.net_input_shapes explicitly if parsing fails.",
+                        "Warning: ONNX input(s) have unresolved dynamic non-batch dimensions "
+                        f"{dyn_other}; leaving net_input_shapes=None. Set "
+                        "parser.net_input_shapes to concrete static dimensions if parsing fails.",
                         flush=True,
                     )
                 elif resolved is not None:
@@ -1583,6 +1642,8 @@ class Converter:
             net_input_shapes=net_input_shapes,
             model_inputs=model_inputs,
             onnx_input_shapes=onnx_input_shapes,
+            parser_cfg=parser_cfg,
+            calibration_cfg=self.cfg.get("calibration") if isinstance(self.cfg, dict) else None,
         )
         translate_kwargs: dict[str, object] = {
             "start_node_names": start_nodes,
@@ -1601,8 +1662,16 @@ class Converter:
         optional_kwargs: dict[str, object] = {}
         if supports_disable_simplifier:
             optional_kwargs["disable_onnx_simplifier"] = disable_onnx_simplifier
-        if net_input_format is not None and supports_net_input_format:
-            optional_kwargs["net_input_format"] = net_input_format
+        if net_input_format is not None:
+            if supports_net_input_format:
+                optional_kwargs["net_input_format"] = net_input_format
+            else:
+                print(
+                    "Warning: ClientRunner.translate_onnx_model does not support "
+                    f"net_input_format; omitting NHWC layout hint for {list(net_input_format.keys())} "
+                    "(SDK may assume NCHW).",
+                    flush=True,
+                )
 
         while True:
             try:
@@ -1618,10 +1687,32 @@ class Converter:
                 removed = False
                 for opt_key in ("net_input_format", "disable_onnx_simplifier"):
                     if opt_key in optional_kwargs and opt_key in err_msg:
-                        optional_kwargs.pop(opt_key)
+                        popped_val = optional_kwargs.pop(opt_key)
+                        if opt_key == "net_input_format":
+                            print(
+                                "Warning: ClientRunner.translate_onnx_model rejected "
+                                f"net_input_format ({exc}); retrying without layout hint for "
+                                f"{list(popped_val.keys()) if isinstance(popped_val, dict) else popped_val} "
+                                "(SDK may assume NCHW).",
+                                flush=True,
+                            )
                         removed = True
                 if not removed:
+                    if unresolved_dyn_non_batch:
+                        raise ValueError(
+                            "ONNX model has unresolved dynamic non-batch dimensions "
+                            f"{unresolved_dyn_non_batch}; set explicit static "
+                            f"'parser.net_input_shapes'. Original parser error: {exc}"
+                        ) from exc
                     raise
+            except Exception as exc:
+                if unresolved_dyn_non_batch:
+                    raise ValueError(
+                        "ONNX model has unresolved dynamic non-batch dimensions "
+                        f"{unresolved_dyn_non_batch}; set explicit static "
+                        f"'parser.net_input_shapes'. Original parser error: {exc}"
+                    ) from exc
+                raise
 
         runner.save_har(str(output_har_path))
         self._last_parsed_runner = runner

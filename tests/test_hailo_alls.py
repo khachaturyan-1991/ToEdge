@@ -894,6 +894,191 @@ class HailoAllsNormalizationTests(unittest.TestCase):
                 {"b": ["BATCH", "HEIGHT", "WIDTH", "CHANNELS"]},
             )
 
+    def test_hailo_layout_metadata_drop_warnings_and_dynamic_hw_error_context(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import onnx
+        from onnx import TensorProto, helper
+        from app.vendors.hailo import HailoAdapter
+        from vendor_containers.hailo.cmon.app import converter as hailo_conv_mod
+
+        fake_dims = SimpleNamespace(
+            BATCH="BATCH",
+            HEIGHT="HEIGHT",
+            WIDTH="WIDTH",
+            CHANNELS="CHANNELS",
+        )
+
+        # 1. Explicit layout metadata handles non-3-channel NHWC, square 3x3x3 NHWC, and non-4D guard
+        with patch.object(hailo_conv_mod, "Dims", fake_dims):
+            fmt_gray = hailo_conv_mod.Converter._resolve_nhwc_net_input_format(
+                net_input_shapes={"gray": [1, 224, 224, 1]},
+                model_inputs=[{"name": "gray", "shape": [1, 224, 224, 1], "layout": "NHWC"}],
+            )
+            self.assertEqual(fmt_gray, {"gray": ["BATCH", "HEIGHT", "WIDTH", "CHANNELS"]})
+
+            fmt_sq = hailo_conv_mod.Converter._resolve_nhwc_net_input_format(
+                net_input_shapes={"sq": [1, 3, 3, 3]},
+                model_inputs=None,
+                parser_cfg={"net_input_layout": {"sq": "NHWC"}},
+            )
+            self.assertEqual(fmt_sq, {"sq": ["BATCH", "HEIGHT", "WIDTH", "CHANNELS"]})
+
+            fmt_cal = hailo_conv_mod.Converter._resolve_nhwc_net_input_format(
+                net_input_shapes={"rgba": [1, 64, 64, 4]},
+                model_inputs=None,
+                calibration_cfg={"layout": "NHWC"},
+            )
+            self.assertEqual(fmt_cal, {"rgba": ["BATCH", "HEIGHT", "WIDTH", "CHANNELS"]})
+
+            fmt_nchw_override = hailo_conv_mod.Converter._resolve_nhwc_net_input_format(
+                net_input_shapes={"x": [1, 3, 8, 3]},
+                model_inputs=[{"name": "x", "shape": [1, 3, 8, 3], "layout": "NCHW"}],
+            )
+            self.assertIsNone(fmt_nchw_override)
+
+            buf_non4d = io.StringIO()
+            with contextlib.redirect_stdout(buf_non4d):
+                fmt_3d = hailo_conv_mod.Converter._resolve_nhwc_net_input_format(
+                    net_input_shapes={"x": [1, 3, 224]},
+                    model_inputs=[{"name": "x", "shape": [1, 3, 224], "layout": "NHWC"}],
+                )
+            self.assertIsNone(fmt_3d)
+            self.assertIn("not rank-4", buf_non4d.getvalue())
+
+        # 2. Dims is None emits warning for NHWC inputs (no silent drop)
+        buf_no_dims = io.StringIO()
+        with (
+            patch.object(hailo_conv_mod, "Dims", None),
+            contextlib.redirect_stdout(buf_no_dims),
+        ):
+            fmt_none = hailo_conv_mod.Converter._resolve_nhwc_net_input_format(
+                net_input_shapes={"x": [1, 224, 224, 3]},
+                model_inputs=None,
+            )
+        self.assertIsNone(fmt_none)
+        self.assertIn("Dims is unavailable", buf_no_dims.getvalue())
+
+        # 3. Signature skip & TypeError fallback log warnings for NHWC net_input_format
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon = Path(tmp)
+            cfg_path = cmon / "config.yaml"
+            cfg_path.write_text("{}", encoding="utf-8")
+            nhwc_onnx = cmon / "nhwc.onnx"
+            g = helper.make_graph(
+                [helper.make_node("Identity", ["x"], ["y"])],
+                "nhwc",
+                [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 224, 224, 3])],
+                [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 224, 224, 3])],
+            )
+            onnx.save(helper.make_model(g), str(nhwc_onnx))
+
+            class RunnerNoFormatSig:
+                def translate_onnx_model(
+                    self,
+                    model=None,
+                    net_name="model",
+                    start_node_names=None,
+                    end_node_names=None,
+                    net_input_shapes=None,
+                ):
+                    return None
+
+                def save_har(self, path):
+                    Path(path).write_bytes(b"HAR")
+
+            buf_sig = io.StringIO()
+            with (
+                patch.object(hailo_conv_mod, "Dims", fake_dims),
+                patch.object(hailo_conv_mod, "ClientRunner", return_value=RunnerNoFormatSig()),
+                contextlib.redirect_stdout(buf_sig),
+            ):
+                conv = hailo_conv_mod.Converter(cfg_path)
+                conv.cfg = {
+                    "hardware": {"hw_arch": "hailo10h"},
+                    "output": {"directory": str(cmon / "out_sig"), "name": "sig"},
+                }
+                conv.onnx2har(onnx_path=nhwc_onnx, output_har_path=cmon / "out_sig" / "sig.parsed.har")
+            self.assertIn("does not support net_input_format", buf_sig.getvalue())
+
+            class RunnerRejectsFormatKw:
+                def translate_onnx_model(self, model=None, net_name="model", **kwargs):
+                    if "net_input_format" in kwargs:
+                        raise TypeError("unexpected keyword argument 'net_input_format'")
+
+                def save_har(self, path):
+                    Path(path).write_bytes(b"HAR")
+
+            buf_rej = io.StringIO()
+            with (
+                patch.object(hailo_conv_mod, "Dims", fake_dims),
+                patch.object(hailo_conv_mod, "ClientRunner", return_value=RunnerRejectsFormatKw()),
+                contextlib.redirect_stdout(buf_rej),
+            ):
+                conv = hailo_conv_mod.Converter(cfg_path)
+                conv.cfg = {
+                    "hardware": {"hw_arch": "hailo10h"},
+                    "output": {"directory": str(cmon / "out_rej"), "name": "rej"},
+                }
+                conv.onnx2har(onnx_path=nhwc_onnx, output_har_path=cmon / "out_rej" / "rej.parsed.har")
+            self.assertIn("rejected net_input_format", buf_rej.getvalue())
+
+            # 4. Unresolved dynamic H/W enriches translate_onnx_model failure with remediation context
+            dyn_hw_onnx = cmon / "dyn_hw.onnx"
+            g_dyn = helper.make_graph(
+                [helper.make_node("Identity", ["x"], ["y"])],
+                "dyn_hw",
+                [helper.make_tensor_value_info("x", TensorProto.FLOAT, ["batch", 3, "H", "W"])],
+                [helper.make_tensor_value_info("y", TensorProto.FLOAT, ["batch", 3, "H", "W"])],
+            )
+            onnx.save(helper.make_model(g_dyn), str(dyn_hw_onnx))
+
+            class RunnerFailsDyn:
+                def translate_onnx_model(self, *args, **kwargs):
+                    raise RuntimeError("dynamic spatial dim H unsupported")
+
+            buf_dyn = io.StringIO()
+            with (
+                patch.object(hailo_conv_mod, "ClientRunner", return_value=RunnerFailsDyn()),
+                contextlib.redirect_stdout(buf_dyn),
+                self.assertRaises(ValueError) as ctx,
+            ):
+                conv = hailo_conv_mod.Converter(cfg_path)
+                conv.cfg = {
+                    "hardware": {"hw_arch": "hailo10h"},
+                    "output": {"directory": str(cmon / "out_dyn"), "name": "dyn"},
+                }
+                conv.onnx2har(onnx_path=dyn_hw_onnx, output_har_path=cmon / "out_dyn" / "dyn.parsed.har")
+            self.assertIn("unresolved dynamic non-batch dimensions", buf_dyn.getvalue())
+            self.assertIn("parser.net_input_shapes", str(ctx.exception))
+            self.assertIn("dynamic spatial dim H unsupported", str(ctx.exception))
+
+        # 5. HailoAdapter.sync_config_with_inputs handles multi-input and clears stale net_input_shapes
+        adapter = HailoAdapter()
+        synced_multi = adapter.sync_config_with_inputs(
+            {"parser": {"net_input_shapes": {"old": [1, 3, 16, 16]}}},
+            "models/multi.onnx",
+            [
+                {"name": "a", "shape": [None, 3, 32, 32], "dtype": "float32"},
+                {"name": "b", "shape": ["N", 32, 32, 3], "dtype": "float32"},
+            ],
+        )
+        self.assertEqual(
+            synced_multi["parser"]["net_input_shapes"],
+            {"a": [1, 3, 32, 32], "b": [1, 32, 32, 3]},
+        )
+        self.assertEqual(synced_multi["model"]["inputs"][0]["layout"], "NCHW")
+        self.assertEqual(synced_multi["model"]["inputs"][1]["layout"], "NHWC")
+
+        synced_dyn_hw = adapter.sync_config_with_inputs(
+            {"parser": {"net_input_shapes": {"old": [1, 3, 16, 16]}}},
+            "models/dyn_hw.onnx",
+            [{"name": "x", "shape": [None, 3, "H", "W"], "dtype": "float32"}],
+        )
+        self.assertNotIn("net_input_shapes", synced_dyn_hw["parser"])
+
 
 if __name__ == "__main__":
     unittest.main()

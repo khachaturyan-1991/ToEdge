@@ -1016,11 +1016,47 @@ class HailoAdapter(VendorAdapter):
         updated = super().sync_config_with_inputs(config, model_path, inputs)
         if isinstance(updated.get("inputs"), dict):
             updated["inputs"]["onnx"] = model_path
-        if isinstance(updated.get("parser"), dict) and len(inputs) == 1:
-            inp = inputs[0]
-            if not updated["parser"].get("start_node_names"):
-                updated["parser"]["start_node_names"] = [inp["name"]]
-            updated["parser"]["net_input_shapes"] = {inp["name"]: inp["shape"]}
+        norm_inputs = (updated.get("model") or {}).get("inputs") or []
+        for inp in norm_inputs:
+            if not isinstance(inp, dict) or inp.get("layout"):
+                continue
+            shape = inp.get("shape")
+            if (
+                isinstance(shape, list)
+                and len(shape) == 4
+                and all(type(d) is int and d > 0 for d in shape)
+                and shape[1] != shape[3]
+            ):
+                if shape[1] == 3:
+                    inp["layout"] = "NCHW"
+                elif shape[3] == 3:
+                    inp["layout"] = "NHWC"
+
+        if isinstance(updated.get("parser"), dict):
+            parser_cfg = updated["parser"]
+            all_static_concrete = bool(norm_inputs) and all(
+                isinstance(inp, dict)
+                and inp.get("name")
+                and isinstance(inp.get("shape"), list)
+                and inp["shape"]
+                and all(type(d) is int and d > 0 for d in inp["shape"])
+                for inp in norm_inputs
+            )
+            if len(norm_inputs) == 1:
+                inp = norm_inputs[0]
+                if not parser_cfg.get("start_node_names") and inp.get("name"):
+                    parser_cfg["start_node_names"] = [inp["name"]]
+                if all_static_concrete:
+                    parser_cfg["net_input_shapes"] = {inp["name"]: inp["shape"]}
+                else:
+                    parser_cfg.pop("net_input_shapes", None)
+            elif len(norm_inputs) > 1:
+                if all_static_concrete:
+                    parser_cfg["net_input_shapes"] = {
+                        inp["name"]: inp["shape"] for inp in norm_inputs
+                    }
+                else:
+                    parser_cfg.pop("net_input_shapes", None)
         return updated
 
     def on_model_uploaded(self, config: dict, model_profile: dict | None) -> dict[str, object]:
