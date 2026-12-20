@@ -711,6 +711,143 @@ def patch_alls_layer_overrides(script_text: str, overrides: list[str] | str | No
     return "\n".join(lines).strip()
 
 
+COMPILE_STAGE_DIRECTIVES: tuple[str, ...] = (
+    "allocator_param",
+    "platform_param",
+    "performance_param",
+    "resources_param",
+)
+
+
+def _find_matching_paren(text: str, open_idx: int) -> int:
+    """Return the index just past the matching `)` for `text[open_idx] == '('`, or -1."""
+    n = len(text)
+    depth = 0
+    quote: str | None = None
+    k = open_idx
+    while k < n:
+        c = text[k]
+        if quote is not None:
+            if c == "\\" and k + 1 < n:
+                k += 2
+                continue
+            if c == quote:
+                quote = None
+            k += 1
+            continue
+        if c in ("'", '"'):
+            quote = c
+            k += 1
+            continue
+        if c == "#":
+            while k < n and text[k] != "\n":
+                k += 1
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return k + 1
+        k += 1
+    return -1
+
+
+def extract_alls_compile_directives(script_text: str) -> list[dict]:
+    """
+    Comment-aware, balanced-parenthesis scanner for active compile-stage `.alls`
+    directives (`allocator_param`, `platform_param`, `performance_param`, `resources_param`).
+    Kept in sync with `app/vendors/hailo.py`.
+    """
+    if not script_text:
+        return []
+    stmts: list[dict] = []
+    n = len(script_text)
+    i = 0
+    quote: str | None = None
+    while i < n:
+        ch = script_text[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "#":
+            while i < n and script_text[i] != "\n":
+                i += 1
+            continue
+        matched_name = None
+        for dname in COMPILE_STAGE_DIRECTIVES:
+            if script_text.startswith(dname, i):
+                prev_ch = script_text[i - 1] if i > 0 else ""
+                after_pos = i + len(dname)
+                next_ch = script_text[after_pos] if after_pos < n else ""
+                if not (prev_ch.isalnum() or prev_ch == "_") and not (next_ch.isalnum() or next_ch == "_"):
+                    matched_name = dname
+                    break
+        if matched_name is not None:
+            j = i + len(matched_name)
+            while j < n and script_text[j] in " \t":
+                j += 1
+            if j < n and script_text[j] == "(":
+                close_idx = _find_matching_paren(script_text, j)
+                if close_idx != -1:
+                    line_start = script_text.rfind("\n", 0, i) + 1
+                    stmt_text = script_text[line_start:close_idx].strip()
+                    stmts.append(
+                        {
+                            "name": matched_name,
+                            "statement": stmt_text,
+                            "args_text": script_text[j + 1 : close_idx].strip(),
+                        }
+                    )
+                    i = close_idx
+                    continue
+        i += 1
+    return stmts
+
+
+def reconcile_hailo_compile_script(
+    uploaded_script: str,
+    compile_cfg: dict | None = None,
+) -> dict[str, object]:
+    """
+    Preserve compile-stage directives from `uploaded_script` and reconcile with UI
+    `compile.compiler_optimization_level`. Explicit uploaded `performance_param(...)`
+    directives take precedence over the UI default.
+    """
+    cfg = compile_cfg if isinstance(compile_cfg, dict) else {}
+    raw_level = cfg.get("compiler_optimization_level")
+    ui_level = str(raw_level).strip() if raw_level is not None and str(raw_level).strip() != "" else None
+
+    directives = extract_alls_compile_directives(uploaded_script)
+    preserved_lines = [d["statement"] for d in directives]
+    has_uploaded_perf = any(d["name"] == "performance_param" for d in directives)
+
+    if has_uploaded_perf:
+        performance_source = "uploaded_script"
+    elif ui_level is not None:
+        preserved_lines.append(f"performance_param(compiler_optimization_level={ui_level})")
+        performance_source = "ui_config"
+    else:
+        performance_source = "none"
+
+    compile_script = ("\n".join(preserved_lines) + "\n") if preserved_lines else ""
+    return {
+        "compile_script": compile_script,
+        "directives": [d["statement"] for d in directives],
+        "performance_source": performance_source,
+        "ui_compiler_optimization_level": ui_level,
+    }
+
+
 _NOISE_RESULTS_MARKER = "/layer_noise_analysis/noise_results/"
 _NON_ANALYZABLE_LAYER_TYPES = frozenset({"input_layer", "output_layer", "const", "constant"})
 
@@ -1508,17 +1645,30 @@ class Converter:
         runner = ClientRunner(har=str(input_har_path))
 
         compile_cfg = self.cfg.get("compile", {}) or {}
-        level = compile_cfg.get("compiler_optimization_level")
+        opt_cfg = self.cfg.get("optimize", {}) or {}
 
+        base_compile_script = ""
         if compile_cfg.get("model_script"):
-            runner.load_model_script(self._read_script(self._resolve(compile_cfg["model_script"])))
+            resolved_compile_script = self._resolve(compile_cfg["model_script"])
+            if resolved_compile_script is None or not resolved_compile_script.is_file():
+                raise FileNotFoundError(f"Compile model script not found: {resolved_compile_script}")
+            base_compile_script = self._read_script(resolved_compile_script)
+        elif opt_cfg.get("model_script"):
+            resolved_opt_script = self._resolve(opt_cfg["model_script"])
+            if resolved_opt_script is not None and resolved_opt_script.is_file():
+                base_compile_script = self._read_script(resolved_opt_script)
 
-        elif level is not None and str(level).strip() != "":
-            runner.load_model_script(
-                "performance_param("
-                f"compiler_optimization_level={str(level).strip()}"
-                ")\n"
+        reconciled = reconcile_hailo_compile_script(base_compile_script, compile_cfg)
+        compile_script = str(reconciled["compile_script"])
+        if compile_script:
+            compile_script_path = output_hef_path.parent / "effective_compile_script.alls"
+            compile_script_path.write_text(compile_script, encoding="utf-8")
+            print(
+                f"Hailo compile script (performance_source={reconciled['performance_source']}):\n"
+                f"{compile_script.rstrip()}",
+                flush=True,
             )
+            runner.load_model_script(compile_script)
 
         hef = runner.compile()
         output_hef_path.write_bytes(hef)

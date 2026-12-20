@@ -256,6 +256,95 @@ class HailoAllsNormalizationTests(unittest.TestCase):
             self.assertFalse(fields_script["optimize.normalization.mean"]["visible"])
             self.assertFalse(fields_script["optimize.normalization.std"]["visible"])
 
+    def test_compile_stage_directives_preserved_and_reconciled(self):
+        from unittest.mock import MagicMock, patch
+        from app.vendors.hailo import HailoAdapter, reconcile_hailo_compile_script
+        from vendor_containers.hailo.cmon.app import converter as hailo_conv_mod
+
+        script_with_alloc = (
+            "# comment allocator_param(ignored=1)\n"
+            "normalization1 = normalization([0.0, 0.0, 0.0], [255.0, 255.0, 255.0])\n"
+            "allocator_param(width_splitter_defuse=disabled)\n"
+            "platform_param(context_switch_buffer_size=4096)\n"
+        )
+        # 1. Host vs worker parity when UI supplies compiler_optimization_level
+        host_rec = reconcile_hailo_compile_script(script_with_alloc, {"compiler_optimization_level": "max"})
+        worker_rec = hailo_conv_mod.reconcile_hailo_compile_script(script_with_alloc, {"compiler_optimization_level": "max"})
+        self.assertEqual(host_rec, worker_rec)
+        self.assertEqual(host_rec["performance_source"], "ui_config")
+        self.assertIn("allocator_param(width_splitter_defuse=disabled)", host_rec["compile_script"])
+        self.assertIn("platform_param(context_switch_buffer_size=4096)", host_rec["compile_script"])
+        self.assertIn("performance_param(compiler_optimization_level=max)", host_rec["compile_script"])
+        self.assertNotIn("ignored=1", host_rec["compile_script"])
+
+        # 2. Explicit uploaded performance_param wins over UI default
+        script_with_perf = script_with_alloc + "performance_param(compiler_optimization_level=0)\n"
+        host_perf = reconcile_hailo_compile_script(script_with_perf, {"compiler_optimization_level": "max"})
+        self.assertEqual(host_perf["performance_source"], "uploaded_script")
+        self.assertIn("performance_param(compiler_optimization_level=0)", host_perf["compile_script"])
+        self.assertNotIn("compiler_optimization_level=max", host_perf["compile_script"])
+
+        # 3. HailoAdapter.build_effective_script surfaces compile_script, directives, and precedence
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon = Path(tmp)
+            alls_path = cmon / "model_script.alls"
+            alls_path.write_text(script_with_alloc, encoding="utf-8")
+
+            class LocalHailo(HailoAdapter):
+                @property
+                def active_config_path(self) -> Path:
+                    return cmon / "config.yaml"
+
+            adapter = LocalHailo()
+            eff = adapter.build_effective_script(
+                {
+                    "optimize": {"model_script": "model_script.alls"},
+                    "compile": {"compiler_optimization_level": "max"},
+                }
+            )
+            assert eff is not None
+            self.assertEqual(eff["compile_performance_source"], "ui_config")
+            self.assertEqual(
+                eff["compile_directives"],
+                [
+                    "allocator_param(width_splitter_defuse=disabled)",
+                    "platform_param(context_switch_buffer_size=4096)",
+                ],
+            )
+            self.assertIn("allocator_param(width_splitter_defuse=disabled)", eff["compile_script"])
+            self.assertIn("performance_param(compiler_optimization_level=max)", eff["compile_script"])
+
+            # 4. Worker compile_har() preserves directives, writes effective_compile_script.alls, and never uses append=True
+            opt_har = cmon / "output" / "model.optimized.har"
+            opt_har.parent.mkdir(parents=True, exist_ok=True)
+            opt_har.write_bytes(b"HAR")
+            hef_out = cmon / "output" / "model.hef"
+
+            fake_runner = MagicMock()
+            fake_runner.compile.return_value = b"HEF_BYTES"
+            cfg_path = cmon / "config.yaml"
+            cfg_path.write_text("{}", encoding="utf-8")
+
+            with patch.object(hailo_conv_mod, "ClientRunner", return_value=fake_runner):
+                conv = hailo_conv_mod.Converter(cfg_path)
+                conv.cfg = {
+                    "hardware": {"hw_arch": "hailo10h"},
+                    "optimize": {"model_script": str(alls_path)},
+                    "compile": {"compiler_optimization_level": "max"},
+                    "output": {"directory": str(cmon / "output"), "name": "model"},
+                }
+                with patch.object(conv, "profile_har", return_value=(None, None)):
+                    conv.compile_har(input_har_path=opt_har, output_hef_path=hef_out)
+
+            fake_runner.load_model_script.assert_called_once()
+            call_args, call_kwargs = fake_runner.load_model_script.call_args
+            self.assertNotIn("append", call_kwargs)
+            loaded_compile = call_args[0]
+            self.assertIn("allocator_param(width_splitter_defuse=disabled)", loaded_compile)
+            self.assertIn("platform_param(context_switch_buffer_size=4096)", loaded_compile)
+            self.assertIn("performance_param(compiler_optimization_level=max)", loaded_compile)
+            self.assertEqual((cmon / "output" / "effective_compile_script.alls").read_text(encoding="utf-8"), loaded_compile)
+
 
 if __name__ == "__main__":
     unittest.main()
