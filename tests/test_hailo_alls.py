@@ -345,6 +345,163 @@ class HailoAllsNormalizationTests(unittest.TestCase):
             self.assertIn("performance_param(compiler_optimization_level=max)", loaded_compile)
             self.assertEqual((cmon / "output" / "effective_compile_script.alls").read_text(encoding="utf-8"), loaded_compile)
 
+    def test_hailo_distinct_stage_hars_and_compiled_har(self):
+        from unittest.mock import MagicMock, patch
+        from vendor_containers.hailo.cmon.app import converter as hailo_conv_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon = Path(tmp)
+            out_dir = cmon / "output"
+            import numpy as np
+            import onnx
+            from onnx import TensorProto, helper
+
+            onnx_file = cmon / "model.onnx"
+            graph = helper.make_graph(
+                [helper.make_node("Identity", ["x"], ["y"])],
+                "tiny",
+                [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 3, 8, 8])],
+                [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 3, 8, 8])],
+            )
+            onnx.save(helper.make_model(graph), str(onnx_file))
+            calib_npy = cmon / "calib.npy"
+            np.save(str(calib_npy), np.zeros((4, 8, 8, 3), dtype=np.uint8))
+            cfg_path = cmon / "config.yaml"
+            cfg_path.write_text("{}", encoding="utf-8")
+
+            def _make_runner(*args, **kwargs):
+                r = MagicMock()
+                if kwargs.get("har"):
+                    har_src = Path(kwargs["har"]).read_bytes()
+                    stage_tag = b"COMPILED" if b"OPTIMIZED" in har_src else b"OPTIMIZED"
+                else:
+                    stage_tag = b"PARSED"
+
+                def _save_har(path):
+                    Path(path).write_bytes(stage_tag)
+
+                r.save_har.side_effect = _save_har
+                r.compile.return_value = b"HEF_BYTES"
+                return r
+
+            with (
+                patch.object(hailo_conv_mod, "ClientRunner", side_effect=_make_runner),
+                patch.object(hailo_conv_mod.Converter, "profile_har", return_value=(None, None)),
+            ):
+                conv = hailo_conv_mod.Converter(cfg_path)
+                conv.cfg = {
+                    "hardware": {"hw_arch": "hailo8"},
+                    "inputs": {
+                        "onnx": str(onnx_file),
+                        "calibration": {"mode": "npy", "path": str(calib_npy)},
+                    },
+                    "optimize": {"flavor": {"optimization_level": 0}},
+                    "compile": {"compiler_optimization_level": "max"},
+                    "output": {"directory": str(out_dir), "name": "demo"},
+                }
+                hef_path = conv.run_pipeline()
+
+            self.assertEqual(hef_path.read_bytes(), b"HEF_BYTES")
+            self.assertEqual((out_dir / "demo.parsed.har").read_bytes(), b"PARSED")
+            self.assertEqual((out_dir / "demo.optimized.har").read_bytes(), b"OPTIMIZED")
+            self.assertEqual((out_dir / "demo.compiled.har").read_bytes(), b"COMPILED")
+
+    def test_hailo_artifact_candidates_includes_hars_alls_and_config(self):
+        from app.vendors.hailo import HailoAdapter
+
+        out_dir = Path("/tmp/fake_out")
+        primary, companion = HailoAdapter().artifact_candidates(out_dir, "demo", {})
+        self.assertEqual(primary, [out_dir / "demo.hef"])
+        for expected in (
+            out_dir / "demo.compiled.har",
+            out_dir / "demo.optimized.har",
+            out_dir / "demo.parsed.har",
+            out_dir / "effective_compile_script.alls",
+            out_dir / "effective_model_script.alls",
+            out_dir / "config.yaml",
+        ):
+            self.assertIn(expected, companion)
+
+    def test_hailo_history_download_returns_zip_bundle(self):
+        import io
+        import zipfile
+        from app.api.downloads import build_history_download_response
+        from app.core.history_db import init_db, record_conversion
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = root / "history.db"
+            init_db(db_path=db_path)
+
+            run_dir = root / "run_1"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            hef = run_dir / "demo.hef"
+            parsed = run_dir / "demo.parsed.har"
+            optimized = run_dir / "demo.optimized.har"
+            alls = run_dir / "effective_compile_script.alls"
+            cfg_file = run_dir / "config.yaml"
+            hef.write_bytes(b"HEF")
+            parsed.write_bytes(b"PARSED")
+            optimized.write_bytes(b"OPT")
+            alls.write_text("performance_param(compiler_optimization_level=max)\n", encoding="utf-8")
+            cfg_file.write_text("hardware:\n  hw_arch: hailo8\n", encoding="utf-8")
+
+            # Intentionally omit demo.compiled.har to verify missing optional companions are skipped
+            missing_compiled = run_dir / "demo.compiled.har"
+
+            rec = record_conversion(
+                vendor_slug="hailo",
+                vendor_name="Hailo",
+                original_model_name="demo.onnx",
+                artifact_name="demo.hef",
+                artifact_paths=[
+                    str(hef),
+                    str(missing_compiled),
+                    str(optimized),
+                    str(parsed),
+                    str(alls),
+                    str(cfg_file),
+                ],
+                settings_summary="hailo8",
+                io_details="{}",
+                status="completed",
+                recipe_json='{"recipe_version": 1, "vendor": "hailo", "settings": {}}',
+                db_path=db_path,
+            )
+
+            async def _read_stream(stream_resp) -> bytes:
+                chunks: list[bytes] = []
+                async for chunk in stream_resp.body_iterator:
+                    chunks.append(chunk if isinstance(chunk, bytes) else chunk.encode("utf-8"))
+                return b"".join(chunks)
+
+            import asyncio
+            resp = build_history_download_response(rec["id"], db_path=db_path)
+            self.assertEqual(resp.media_type, "application/zip")
+            zip_bytes = asyncio.run(_read_stream(resp))
+            with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                names = set(zf.namelist())
+            self.assertEqual(
+                names,
+                {
+                    "demo.hef",
+                    "demo.optimized.har",
+                    "demo.parsed.har",
+                    "effective_compile_script.alls",
+                    "config.yaml",
+                },
+            )
+
+            resp_with_recipe = build_history_download_response(
+                rec["id"], include_recipe=True, db_path=db_path
+            )
+            self.assertEqual(resp_with_recipe.media_type, "application/zip")
+            zip_recipe_bytes = asyncio.run(_read_stream(resp_with_recipe))
+            with zipfile.ZipFile(io.BytesIO(zip_recipe_bytes), "r") as zf:
+                names_with_recipe = set(zf.namelist())
+            self.assertIn("recipe.yaml", names_with_recipe)
+            self.assertIn("demo.hef", names_with_recipe)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1353,8 +1353,12 @@ class HailoAdapter(VendorAdapter):
     ) -> tuple[list[Path], list[Path]]:
         primary = [out_dir / f"{out_name}.hef"]
         companion = [
+            out_dir / f"{out_name}.compiled.har",
             out_dir / f"{out_name}.optimized.har",
             out_dir / f"{out_name}.parsed.har",
+            out_dir / "effective_compile_script.alls",
+            out_dir / "effective_model_script.alls",
+            out_dir / "config.yaml",
         ]
         return primary, companion
 

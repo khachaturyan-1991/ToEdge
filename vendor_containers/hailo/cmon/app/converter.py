@@ -1672,6 +1672,12 @@ class Converter:
 
         hef = runner.compile()
         output_hef_path.write_bytes(hef)
+        compiled_har_path = output_hef_path.with_name(f"{output_hef_path.stem}.compiled.har")
+        if hasattr(runner, "save_har"):
+            try:
+                runner.save_har(str(compiled_har_path))
+            except Exception as exc:
+                print(f"Warning: Could not save compiled HAR: {exc}", flush=True)
         self.profile_har(
             har_path=input_har_path,
             hef_path=output_hef_path,
@@ -1952,22 +1958,28 @@ class Converter:
                 f"Running Hailo layer noise analysis (data_count={data_count}, batch_size={batch_size}, source={dataset_source})...",
                 flush=True,
             )
+            har_stem = (
+                parsed_har.name[: -len(".parsed.har")]
+                if parsed_har.name.endswith(".parsed.har")
+                else parsed_har.stem
+            )
+            analytics_har = output_dir / f"{har_stem}.analytics.har"
             runner.analyze_noise(
                 str(noise_calib_path),
                 batch_size=batch_size,
                 data_count=data_count,
             )
-            runner.save_har(str(optimized))
+            runner.save_har(str(analytics_har))
 
             print(f"Generating Hailo Profiler HTML report at {report_path}...", flush=True)
             subprocess.run(
-                ["hailo", "profiler", str(optimized), "--out-path", str(report_path)],
+                ["hailo", "profiler", str(analytics_har), "--out-path", str(report_path)],
                 check=True,
             )
 
             snr_details = extract_hailo_layer_snr_details(
                 runner,
-                har_path=optimized,
+                har_path=analytics_har,
                 threshold_db=LOW_SNR_THRESHOLD_DB,
             )
             low_snr_layers = snr_details["low_snr_layers"]

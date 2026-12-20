@@ -1498,6 +1498,26 @@ class ConversionJob:
                 or (getattr(runner, 'require_artifacts', None) is True)
                 or isinstance(adapter, VendorAdapter)
             )
+            if self.vendor_slug == 'hailo':
+                job_out_dir = root / str((self.config.get('output') or {}).get('directory') or 'output')
+                if job_out_dir.is_dir():
+                    if snapshot.is_file() and not (job_out_dir / 'config.yaml').exists():
+                        shutil.copyfile(snapshot, job_out_dir / 'config.yaml')
+                    if (
+                        not (job_out_dir / 'effective_compile_script.alls').is_file()
+                        and not (job_out_dir / 'effective_model_script.alls').is_file()
+                    ):
+                        for section_key in ('compile', 'optimize'):
+                            raw_script = str((self.config.get(section_key) or {}).get('model_script') or '').strip()
+                            if raw_script:
+                                script_src = (
+                                    (root / raw_script)
+                                    if not Path(raw_script).is_absolute()
+                                    else Path(raw_script)
+                                )
+                                if script_src.is_file():
+                                    shutil.copyfile(script_src, job_out_dir / 'effective_compile_script.alls')
+                                    break
             base_out_raw = str((self.config.get('output') or {}).get('_base_directory') or 'output')
             self._staged_artifact_name, self._staged_artifact_paths = stage_run_artifacts(
                 self.vendor_slug,

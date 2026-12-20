@@ -285,9 +285,10 @@ class HailoWorkerRunAnalyticsTests(unittest.TestCase):
                 data_count=6,
             )
 
-            # Verify hailo profiler CLI invocation
+            # Verify hailo profiler CLI invocation (uses analytics.har so optimized.har is not mutated)
+            expected_analytics_har = expected_opt_har.with_name("detector.analytics.har")
             mock_sub.assert_called_once_with(
-                ["hailo", "profiler", str(expected_opt_har), "--out-path", str(expected_report)],
+                ["hailo", "profiler", str(expected_analytics_har), "--out-path", str(expected_report)],
                 check=True,
             )
 
