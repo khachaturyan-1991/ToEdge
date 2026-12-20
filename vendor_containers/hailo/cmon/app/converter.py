@@ -1392,9 +1392,15 @@ class Converter:
     def _resolve_nhwc_net_input_format(
         net_input_shapes: dict | None,
         model_inputs: list[dict] | None,
+        onnx_input_shapes: dict | None = None,
     ) -> dict[str, list] | None:
         """Build `net_input_format` for NHWC rank-4 inputs when `Dims` is available."""
-        if Dims is None or not isinstance(net_input_shapes, dict) or not net_input_shapes:
+        shapes_source = (
+            net_input_shapes
+            if isinstance(net_input_shapes, dict) and net_input_shapes
+            else onnx_input_shapes
+        )
+        if Dims is None or not isinstance(shapes_source, dict) or not shapes_source:
             return None
 
         explicit_layouts: dict[str, str] = {}
@@ -1404,7 +1410,7 @@ class Converter:
 
         nhwc_dims = [Dims.BATCH, Dims.HEIGHT, Dims.WIDTH, Dims.CHANNELS]
         fmt: dict[str, list] = {}
-        for node_name, shape in net_input_shapes.items():
+        for node_name, shape in shapes_source.items():
             layout = explicit_layouts.get(str(node_name))
             if layout == "NHWC":
                 fmt[str(node_name)] = list(nhwc_dims)
@@ -1418,6 +1424,51 @@ class Converter:
             ):
                 fmt[str(node_name)] = list(nhwc_dims)
         return fmt or None
+
+    @staticmethod
+    def _normalize_node_list(raw_nodes: object) -> list[str] | None:
+        if isinstance(raw_nodes, str):
+            return [n.strip() for n in raw_nodes.split(",") if n.strip()] or None
+        if isinstance(raw_nodes, (list, tuple)):
+            items = [str(n).strip() for n in raw_nodes if str(n).strip()]
+            return items or None
+        return None
+
+    @staticmethod
+    def _resolve_dynamic_batch_shapes(
+        shapes: dict[str, list],
+    ) -> tuple[dict[str, list[int]] | None, dict[str, list]]:
+        """
+        Resolve dynamic batch dims (axis 0 `None` or `str`) -> `1` for single- and
+        multi-input graphs without invoking `int()` on dynamic spatial/channel dims.
+
+        Returns `(resolved_shapes_or_None, inputs_with_dynamic_non_batch_dims)`.
+        """
+        dyn_non_batch = {
+            name: list(dims)
+            for name, dims in shapes.items()
+            if not dims or any(type(d) is not int or d <= 0 for d in dims[1:])
+        }
+        if dyn_non_batch:
+            return None, dyn_non_batch
+
+        has_any_dyn_batch = any(
+            dims[0] is None or isinstance(dims[0], str) or (type(dims[0]) is int and dims[0] <= 0)
+            for dims in shapes.values()
+        )
+        if not has_any_dyn_batch:
+            return None, {}
+
+        resolved = {
+            name: [
+                1
+                if (dims[0] is None or isinstance(dims[0], str) or (type(dims[0]) is int and dims[0] <= 0))
+                else int(dims[0]),
+                *[int(d) for d in dims[1:]],
+            ]
+            for name, dims in shapes.items()
+        }
+        return resolved, {}
 
     def onnx2har(
         self,
@@ -1439,34 +1490,88 @@ class Converter:
 
         parser_cfg = dict(self.cfg.get("parser", {}) or {})
         model_inputs = self.cfg.get("model", {}).get("inputs") or []
-        start_nodes = parser_cfg.get("start_node_names") or None
+        start_nodes = self._normalize_node_list(parser_cfg.get("start_node_names"))
         net_input_shapes = parser_cfg.get("net_input_shapes") or None
-        raw_end_nodes = parser_cfg.get("end_node_names")
-        if isinstance(raw_end_nodes, str):
-            end_nodes = [n.strip() for n in raw_end_nodes.split(",") if n.strip()] or None
-        else:
-            end_nodes = raw_end_nodes or None
+        end_nodes = self._normalize_node_list(parser_cfg.get("end_node_names"))
+
+        onnx_input_shapes: dict[str, list] = {}
+        for inp in model_inputs:
+            if isinstance(inp, dict) and inp.get("name") and inp.get("shape"):
+                onnx_input_shapes[str(inp["name"])] = list(inp["shape"])
+        if not onnx_input_shapes and isinstance(net_input_shapes, dict):
+            onnx_input_shapes = {
+                str(k): list(v)
+                for k, v in net_input_shapes.items()
+                if isinstance(v, (list, tuple))
+            }
+
         if len(model_inputs) == 1:
             inp = model_inputs[0]
-            if inp.get("name") and inp.get("shape"):
-                norm_shape = list(inp["shape"])
-                if norm_shape[0] is None or isinstance(norm_shape[0], str):
-                    norm_shape[0] = 1
-                start_nodes = [inp["name"]]
-                net_input_shapes = {inp["name"]: norm_shape}
-        elif not net_input_shapes:
+            if isinstance(inp, dict) and inp.get("name") and inp.get("shape"):
+                raw_shape = list(inp["shape"])
+                if start_nodes is None:
+                    start_nodes = [inp["name"]]
+                if net_input_shapes is None:
+                    if raw_shape and all(type(d) is int and d > 0 for d in raw_shape):
+                        net_input_shapes = {inp["name"]: raw_shape}
+                    else:
+                        resolved, dyn_other = self._resolve_dynamic_batch_shapes(
+                            {inp["name"]: raw_shape}
+                        )
+                        if resolved is not None:
+                            net_input_shapes = resolved
+                        elif dyn_other:
+                            print(
+                                f"Warning: ONNX input '{inp['name']}' has dynamic non-batch "
+                                f"dimensions {raw_shape}; set parser.net_input_shapes explicitly "
+                                "if parsing fails.",
+                                flush=True,
+                            )
+        elif not net_input_shapes and len(onnx_input_shapes) > 1:
+            resolved, dyn_other = self._resolve_dynamic_batch_shapes(onnx_input_shapes)
+            if dyn_other:
+                print(
+                    "Warning: Multi-input ONNX model has dynamic non-batch dimensions "
+                    f"{dyn_other}; set parser.net_input_shapes explicitly if parsing fails.",
+                    flush=True,
+                )
+            elif resolved is not None:
+                net_input_shapes = resolved
+
+        if not net_input_shapes or not onnx_input_shapes:
             onnx_model = onnx.load(str(onnx_path), load_external_data=False)
             initializers = {t.name for t in onnx_model.graph.initializer}
-            runtime_inputs = [v for v in onnx_model.graph.input if v.name not in initializers and v.type.HasField("tensor_type")]
-            if len(runtime_inputs) == 1 and runtime_inputs[0].type.tensor_type.HasField("shape"):
+            runtime_inputs = [
+                v
+                for v in onnx_model.graph.input
+                if v.name not in initializers and v.type.HasField("tensor_type")
+            ]
+            extracted_shapes: dict[str, list] = {}
+            for v in runtime_inputs:
+                if not v.type.tensor_type.HasField("shape"):
+                    continue
                 dims = [
-                    d.dim_value if d.WhichOneof("value") == "dim_value" else (d.dim_param or None)
-                    for d in runtime_inputs[0].type.tensor_type.shape.dim
+                    d.dim_value
+                    if d.WhichOneof("value") == "dim_value" and d.dim_value > 0
+                    else (d.dim_param or None)
+                    for d in v.type.tensor_type.shape.dim
                 ]
-                if dims and (dims[0] is None or isinstance(dims[0], str)):
-                    norm_shape = [1, *[int(d) for d in dims[1:]]]
-                    start_nodes = [runtime_inputs[0].name]
-                    net_input_shapes = {runtime_inputs[0].name: norm_shape}
+                if dims:
+                    extracted_shapes[v.name] = dims
+            if not onnx_input_shapes and extracted_shapes:
+                onnx_input_shapes = extracted_shapes
+            if not net_input_shapes and extracted_shapes:
+                resolved, dyn_other = self._resolve_dynamic_batch_shapes(extracted_shapes)
+                if dyn_other:
+                    print(
+                        "Warning: ONNX input(s) have dynamic non-batch dimensions "
+                        f"{dyn_other}; set parser.net_input_shapes explicitly if parsing fails.",
+                        flush=True,
+                    )
+                elif resolved is not None:
+                    net_input_shapes = resolved
+                    if start_nodes is None and len(extracted_shapes) == 1:
+                        start_nodes = [next(iter(extracted_shapes))]
 
         net_name = (
             self.cfg.get("output", {}).get("name")
@@ -1477,6 +1582,7 @@ class Converter:
         net_input_format = self._resolve_nhwc_net_input_format(
             net_input_shapes=net_input_shapes,
             model_inputs=model_inputs,
+            onnx_input_shapes=onnx_input_shapes,
         )
         translate_kwargs: dict[str, object] = {
             "start_node_names": start_nodes,

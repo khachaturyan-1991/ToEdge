@@ -1018,7 +1018,8 @@ class HailoAdapter(VendorAdapter):
             updated["inputs"]["onnx"] = model_path
         if isinstance(updated.get("parser"), dict) and len(inputs) == 1:
             inp = inputs[0]
-            updated["parser"]["start_node_names"] = [inp["name"]]
+            if not updated["parser"].get("start_node_names"):
+                updated["parser"]["start_node_names"] = [inp["name"]]
             updated["parser"]["net_input_shapes"] = {inp["name"]: inp["shape"]}
         return updated
 

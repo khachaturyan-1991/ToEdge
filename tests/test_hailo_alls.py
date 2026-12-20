@@ -677,6 +677,223 @@ class HailoAllsNormalizationTests(unittest.TestCase):
             self.assertIn("net_input_format", calls_4[0])
             self.assertNotIn("net_input_format", calls_4[1])
 
+    def test_hailo_preserves_explicit_start_node_names_in_adapter_and_worker(self):
+        from unittest.mock import MagicMock, patch
+        import onnx
+        from onnx import TensorProto, helper
+        from app.vendors.hailo import HailoAdapter
+        from vendor_containers.hailo.cmon.app import converter as hailo_conv_mod
+
+        adapter = HailoAdapter()
+        # 1. Explicit parser.start_node_names is preserved on single-input sync
+        synced_explicit = adapter.sync_config_with_inputs(
+            {"parser": {"start_node_names": ["custom_node"]}},
+            "models/demo.onnx",
+            [{"name": "images", "shape": [1, 3, 224, 224], "dtype": "float32"}],
+        )
+        self.assertEqual(synced_explicit["parser"]["start_node_names"], ["custom_node"])
+        self.assertEqual(
+            synced_explicit["parser"]["net_input_shapes"],
+            {"images": [1, 3, 224, 224]},
+        )
+
+        # Unset parser.start_node_names still defaults on single-input sync
+        synced_default = adapter.sync_config_with_inputs(
+            {"parser": {}},
+            "models/demo.onnx",
+            [{"name": "images", "shape": [1, 3, 224, 224], "dtype": "float32"}],
+        )
+        self.assertEqual(synced_default["parser"]["start_node_names"], ["images"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon = Path(tmp)
+            cfg_path = cmon / "config.yaml"
+            cfg_path.write_text("{}", encoding="utf-8")
+            dyn_onnx = cmon / "dyn_batch.onnx"
+            graph = helper.make_graph(
+                [helper.make_node("Identity", ["images"], ["out"])],
+                "dyn",
+                [helper.make_tensor_value_info("images", TensorProto.FLOAT, [None, 3, 64, 64])],
+                [helper.make_tensor_value_info("out", TensorProto.FLOAT, [None, 3, 64, 64])],
+            )
+            onnx.save(helper.make_model(graph), str(dyn_onnx))
+
+            # 2. onnx2har with model.inputs preserves explicit start_node_names
+            fake_runner = MagicMock()
+            with patch.object(hailo_conv_mod, "ClientRunner", return_value=fake_runner):
+                conv = hailo_conv_mod.Converter(cfg_path)
+                conv.cfg = {
+                    "hardware": {"hw_arch": "hailo10h"},
+                    "model": {"inputs": [{"name": "images", "shape": [1, 3, 64, 64]}]},
+                    "parser": {"start_node_names": ["explicit_start"]},
+                    "output": {"directory": str(cmon / "out1"), "name": "m1"},
+                }
+                conv.onnx2har(onnx_path=dyn_onnx, output_har_path=cmon / "out1" / "m1.parsed.har")
+            self.assertEqual(
+                fake_runner.translate_onnx_model.call_args.kwargs["start_node_names"],
+                ["explicit_start"],
+            )
+
+            # 3. onnx2har dynamic-batch fallback without model.inputs preserves explicit start_node_names
+            fake_runner_2 = MagicMock()
+            with patch.object(hailo_conv_mod, "ClientRunner", return_value=fake_runner_2):
+                conv = hailo_conv_mod.Converter(cfg_path)
+                conv.cfg = {
+                    "hardware": {"hw_arch": "hailo10h"},
+                    "parser": {"start_node_names": ["explicit_dyn_start"]},
+                    "output": {"directory": str(cmon / "out2"), "name": "m2"},
+                }
+                conv.onnx2har(onnx_path=dyn_onnx, output_har_path=cmon / "out2" / "m2.parsed.har")
+            self.assertEqual(
+                fake_runner_2.translate_onnx_model.call_args.kwargs["start_node_names"],
+                ["explicit_dyn_start"],
+            )
+            self.assertEqual(
+                fake_runner_2.translate_onnx_model.call_args.kwargs["net_input_shapes"],
+                {"images": [1, 3, 64, 64]},
+            )
+
+    def test_onnx2har_static_nhwc_dynamic_hw_and_multi_input_dynamic_batch(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import onnx
+        from onnx import TensorProto, helper
+        from vendor_containers.hailo.cmon.app import converter as hailo_conv_mod
+
+        fake_dims = SimpleNamespace(
+            BATCH="BATCH",
+            HEIGHT="HEIGHT",
+            WIDTH="WIDTH",
+            CHANNELS="CHANNELS",
+        )
+
+        class RecordingRunner:
+            def __init__(self, calls: list[dict]):
+                self._calls = calls
+
+            def translate_onnx_model(
+                self,
+                model=None,
+                net_name="model",
+                start_node_names=None,
+                end_node_names=None,
+                net_input_shapes=None,
+                net_input_format=None,
+                disable_onnx_simplifier=False,
+            ):
+                self._calls.append(
+                    {
+                        "start_node_names": start_node_names,
+                        "net_input_shapes": net_input_shapes,
+                        "net_input_format": net_input_format,
+                    }
+                )
+
+            def save_har(self, path):
+                Path(path).write_bytes(b"HAR")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon = Path(tmp)
+            cfg_path = cmon / "config.yaml"
+            cfg_path.write_text("{}", encoding="utf-8")
+
+            # 1. Static-batch NHWC ONNX without model.inputs or parser.net_input_shapes
+            static_nhwc = cmon / "static_nhwc.onnx"
+            g1 = helper.make_graph(
+                [helper.make_node("Identity", ["x"], ["y"])],
+                "static_nhwc",
+                [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 224, 224, 3])],
+                [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 224, 224, 3])],
+            )
+            onnx.save(helper.make_model(g1), str(static_nhwc))
+
+            calls_1: list[dict] = []
+            with (
+                patch.object(hailo_conv_mod, "Dims", fake_dims),
+                patch.object(hailo_conv_mod, "ClientRunner", return_value=RecordingRunner(calls_1)),
+            ):
+                conv = hailo_conv_mod.Converter(cfg_path)
+                conv.cfg = {
+                    "hardware": {"hw_arch": "hailo10h"},
+                    "output": {"directory": str(cmon / "out1"), "name": "s_nhwc"},
+                }
+                conv.onnx2har(onnx_path=static_nhwc, output_har_path=cmon / "out1" / "s_nhwc.parsed.har")
+
+            self.assertEqual(len(calls_1), 1)
+            self.assertIsNone(calls_1[0]["net_input_shapes"])
+            self.assertEqual(
+                calls_1[0]["net_input_format"],
+                {"x": ["BATCH", "HEIGHT", "WIDTH", "CHANNELS"]},
+            )
+
+            # 2. Dynamic batch + dynamic H/W dims should not crash in int(d)
+            dyn_hw = cmon / "dyn_hw.onnx"
+            g2 = helper.make_graph(
+                [helper.make_node("Identity", ["x"], ["y"])],
+                "dyn_hw",
+                [helper.make_tensor_value_info("x", TensorProto.FLOAT, ["batch", "H", "W", 3])],
+                [helper.make_tensor_value_info("y", TensorProto.FLOAT, ["batch", "H", "W", 3])],
+            )
+            onnx.save(helper.make_model(g2), str(dyn_hw))
+
+            calls_2: list[dict] = []
+            with (
+                patch.object(hailo_conv_mod, "Dims", fake_dims),
+                patch.object(hailo_conv_mod, "ClientRunner", return_value=RecordingRunner(calls_2)),
+            ):
+                conv = hailo_conv_mod.Converter(cfg_path)
+                conv.cfg = {
+                    "hardware": {"hw_arch": "hailo10h"},
+                    "output": {"directory": str(cmon / "out2"), "name": "d_hw"},
+                }
+                conv.onnx2har(onnx_path=dyn_hw, output_har_path=cmon / "out2" / "d_hw.parsed.har")
+
+            self.assertEqual(len(calls_2), 1)
+            self.assertIsNone(calls_2[0]["net_input_shapes"])
+            self.assertEqual(
+                calls_2[0]["net_input_format"],
+                {"x": ["BATCH", "HEIGHT", "WIDTH", "CHANNELS"]},
+            )
+
+            # 3. Multi-input dynamic-batch ONNX resolves all input shapes and NHWC format
+            multi_dyn = cmon / "multi_dyn.onnx"
+            g3 = helper.make_graph(
+                [helper.make_node("Identity", ["a"], ["ya"]), helper.make_node("Identity", ["b"], ["yb"])],
+                "multi_dyn",
+                [
+                    helper.make_tensor_value_info("a", TensorProto.FLOAT, [None, 3, 32, 32]),
+                    helper.make_tensor_value_info("b", TensorProto.FLOAT, ["N", 32, 32, 3]),
+                ],
+                [
+                    helper.make_tensor_value_info("ya", TensorProto.FLOAT, [None, 3, 32, 32]),
+                    helper.make_tensor_value_info("yb", TensorProto.FLOAT, ["N", 32, 32, 3]),
+                ],
+            )
+            onnx.save(helper.make_model(g3), str(multi_dyn))
+
+            calls_3: list[dict] = []
+            with (
+                patch.object(hailo_conv_mod, "Dims", fake_dims),
+                patch.object(hailo_conv_mod, "ClientRunner", return_value=RecordingRunner(calls_3)),
+            ):
+                conv = hailo_conv_mod.Converter(cfg_path)
+                conv.cfg = {
+                    "hardware": {"hw_arch": "hailo10h"},
+                    "output": {"directory": str(cmon / "out3"), "name": "m_dyn"},
+                }
+                conv.onnx2har(onnx_path=multi_dyn, output_har_path=cmon / "out3" / "m_dyn.parsed.har")
+
+            self.assertEqual(len(calls_3), 1)
+            self.assertIsNone(calls_3[0]["start_node_names"])
+            self.assertEqual(
+                calls_3[0]["net_input_shapes"],
+                {"a": [1, 3, 32, 32], "b": [1, 32, 32, 3]},
+            )
+            self.assertEqual(
+                calls_3[0]["net_input_format"],
+                {"b": ["BATCH", "HEIGHT", "WIDTH", "CHANNELS"]},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
