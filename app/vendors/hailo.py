@@ -654,6 +654,208 @@ def reconcile_hailo_compile_script(
     }
 
 
+_HAILO15L_ALLOWED_16BIT_LAYER_TYPES = frozenset({
+    "conv",
+    "convolution",
+    "depthwise",
+    "dw_conv",
+    "fc",
+    "fully_connected",
+    "ew_add",
+    "ew_mult",
+    "matmul",
+})
+
+_HAILO15L_DISALLOWED_LAYER_KEYWORDS = frozenset({
+    "input_layer",
+    "output_layer",
+    "const",
+    "constant",
+    "softmax",
+    "argmax",
+    "nms",
+    "reshape",
+    "transpose",
+    "concat",
+    "split",
+    "pooling",
+    "avgpool",
+    "maxpool",
+    "resize",
+    "normalization",
+})
+
+
+def _extract_alls_calls_for_validation(
+    script_text: str,
+    func_names: tuple[str, ...],
+) -> list[tuple[str, str]]:
+    """Comment-aware scanner returning `(func_name, inner_args_text)` for matching `.alls` calls."""
+    if not script_text:
+        return []
+    calls: list[tuple[str, str]] = []
+    n = len(script_text)
+    i = 0
+    quote: str | None = None
+    while i < n:
+        ch = script_text[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "#":
+            while i < n and script_text[i] != "\n":
+                i += 1
+            continue
+        matched = None
+        for fname in func_names:
+            if script_text.startswith(fname, i):
+                prev_ch = script_text[i - 1] if i > 0 else ""
+                after_pos = i + len(fname)
+                next_ch = script_text[after_pos] if after_pos < n else ""
+                if not (prev_ch.isalnum() or prev_ch == "_") and not (next_ch.isalnum() or next_ch == "_"):
+                    matched = fname
+                    break
+        if matched is not None:
+            j = i + len(matched)
+            while j < n and script_text[j] in " \t":
+                j += 1
+            if j < n and script_text[j] == "(":
+                close_idx = _find_matching_paren(script_text, j)
+                if close_idx != -1:
+                    calls.append((matched, script_text[j + 1 : close_idx - 1]))
+                    i = close_idx
+                    continue
+        i += 1
+    return calls
+
+
+def _parse_alls_target_layers(raw_expr: str) -> list[str]:
+    """Parse layer target(s) from a `quantization_param` first arg or `layer(s)=...` kwarg."""
+    expr = raw_expr.strip()
+    if expr.startswith("[") and expr.endswith("]"):
+        expr = expr[1:-1].strip()
+    if not expr:
+        return []
+    targets: list[str] = []
+    for part in expr.split(","):
+        cleaned = part.strip().strip("'\"")
+        if cleaned:
+            targets.append(cleaned)
+    return targets
+
+
+def _is_disallowed_hailo15l_layer_name(layer_name: str) -> bool:
+    short = layer_name.rsplit("/", 1)[-1].strip().lower()
+    if not short or short == "*":
+        return True
+    for kw in _HAILO15L_DISALLOWED_LAYER_KEYWORDS:
+        if short == kw or re.match(rf"^{re.escape(kw)}(?:[0-9_/-]|$)", short):
+            return True
+    return False
+
+
+def validate_hailo15l_script(
+    script_text: str,
+    hw_arch: str | None,
+    hn_layers: dict | None = None,
+) -> str | None:
+    """
+    Validate Hailo-15L `.alls` / layer-override restrictions when `hw_arch == "hailo15l"`:
+    - No `precision_mode=a16_w16`.
+    - No bilinear `resize(...)` with `pixels_mode=half_pixels`.
+    - `precision_mode=a16_w8` / `a16_w4` requires non-empty `quantization_groups` and
+      must target allowed compute layers (no wildcards or disallowed layer types/names).
+    Kept in sync with `vendor_containers/hailo/cmon/app/converter.py`.
+    """
+    if str(hw_arch or "").strip().lower() != "hailo15l":
+        return None
+    if not script_text or not script_text.strip():
+        return None
+
+    cleaned_full = _strip_alls_comments(script_text)
+    if re.search(r"\bprecision_mode\s*=\s*a16_w16\b", cleaned_full):
+        return (
+            "Hailo-15L does not support 16-bit (precision_mode=a16_w16) quantization overrides."
+        )
+
+    for fname, inner in _extract_alls_calls_for_validation(
+        script_text,
+        ("quantization_param", "resize"),
+    ):
+        args_clean = _strip_alls_comments(inner)
+        if fname == "resize":
+            if re.search(r"\bbilinear\b", args_clean) and re.search(
+                r"\bpixels_mode\s*=\s*half_pixels\b", args_clean
+            ):
+                return "Hailo-15L does not support bilinear resize with pixels_mode=half_pixels."
+            continue
+
+        pm_match = re.search(r"\bprecision_mode\s*=\s*(a16_w8|a16_w4)\b", args_clean)
+        if not pm_match:
+            continue
+        pmode = pm_match.group(1)
+        arg_parts = [seg.strip() for _, _, seg in _split_top_level_args(args_clean, 0, len(args_clean))]
+        kwargs_map: dict[str, str] = {}
+        pos_args: list[str] = []
+        for seg in arg_parts:
+            if "=" in seg:
+                k, v = seg.split("=", 1)
+                kwargs_map[k.strip()] = v.strip()
+            elif seg:
+                pos_args.append(seg)
+
+        qgroups_val = kwargs_map.get("quantization_groups")
+        qgroups_empty = (
+            qgroups_val is None
+            or not _parse_alls_target_layers(qgroups_val)
+            or qgroups_val.strip().lower() == "none"
+        )
+        if qgroups_empty:
+            return (
+                f"Hailo-15L requires explicit non-empty quantization_groups when using "
+                f"precision_mode={pmode}."
+            )
+
+        raw_targets = kwargs_map.get("layers") or kwargs_map.get("layer") or (pos_args[0] if pos_args else "")
+        targets = _parse_alls_target_layers(raw_targets)
+        if not targets:
+            return (
+                f"Hailo-15L restricts precision_mode={pmode} to explicit allowed layers "
+                "(target layer missing)."
+            )
+        for target in targets:
+            if target == "*" or _is_disallowed_hailo15l_layer_name(target):
+                return (
+                    f"Hailo-15L does not allow precision_mode={pmode} on disallowed layer "
+                    f"or wildcard '{target}'."
+                )
+            if isinstance(hn_layers, dict) and hn_layers:
+                linfo = hn_layers.get(target)
+                if linfo is None:
+                    for hk, hv in hn_layers.items():
+                        if str(hk).rsplit("/", 1)[-1].strip() == target.rsplit("/", 1)[-1].strip():
+                            linfo = hv
+                            break
+                if isinstance(linfo, dict):
+                    ltype = str(linfo.get("layer_type") or linfo.get("type") or "").strip().lower()
+                    if ltype and ltype not in _HAILO15L_ALLOWED_16BIT_LAYER_TYPES:
+                        return (
+                            f"Hailo-15L does not allow precision_mode={pmode} on layer "
+                            f"'{target}' (layer type '{ltype}' is restricted)."
+                        )
+
+    return None
+
+
 def parse_alls_normalization(alls_path: Path) -> tuple[list[float], list[float]] | None:
     """Extract `(mean, std)` when the `.alls` file has a single simple `normalization(...)` call."""
     if not alls_path.is_file():
@@ -1000,6 +1202,34 @@ class HailoAdapter(VendorAdapter):
                         line,
                     ):
                         return f"Invalid Hailo .alls override syntax: {line!r}"
+
+        if hw_arch == "hailo15l":
+            combined_parts: list[str] = []
+            for section_key in ("optimize", "compile"):
+                sec = (config or {}).get(section_key)
+                if not isinstance(sec, dict):
+                    continue
+                raw_script = str(sec.get("model_script") or "").strip()
+                if raw_script:
+                    try:
+                        alls_path = resolve_cmon_path(self.cmon_dir, raw_script)
+                    except ValueError:
+                        alls_path = None
+                    if alls_path is not None and alls_path.is_file():
+                        try:
+                            combined_parts.append(alls_path.read_text(encoding="utf-8", errors="replace"))
+                        except OSError:
+                            pass
+            if isinstance(opt_cfg, dict) and opt_cfg.get("layer_overrides"):
+                raw_ov = opt_cfg.get("layer_overrides")
+                if isinstance(raw_ov, str):
+                    combined_parts.append(raw_ov)
+                elif isinstance(raw_ov, list):
+                    combined_parts.extend(str(item) for item in raw_ov if isinstance(item, str))
+            if combined_parts:
+                h15l_err = validate_hailo15l_script("\n".join(combined_parts), hw_arch=hw_arch)
+                if h15l_err:
+                    return h15l_err
         analytics_cfg = (config or {}).get("analytics")
         if analytics_cfg is not None:
             if not isinstance(analytics_cfg, dict):
@@ -1060,9 +1290,14 @@ class HailoAdapter(VendorAdapter):
         return updated
 
     def on_model_uploaded(self, config: dict, model_profile: dict | None) -> dict[str, object]:
-        """Set default `compression_level` (0 if < 20M params, else 1) unless `.alls` already sets it."""
+        """Set default `compression_level` (0 if < 20M params, else 1) unless explicitly set in config or `.alls`."""
         if not isinstance(model_profile, dict):
             return {}
+        opt_cfg = (config or {}).get("optimize")
+        if isinstance(opt_cfg, dict):
+            flavor_cfg = opt_cfg.get("flavor")
+            if isinstance(flavor_cfg, dict) and flavor_cfg.get("compression_level") is not None:
+                return {}
         prof = model_profile.get("profile") if isinstance(model_profile.get("profile"), dict) else model_profile
         params = prof.get("params") if isinstance(prof, dict) else None
         total_params = params.get("total_params") if isinstance(params, dict) else None

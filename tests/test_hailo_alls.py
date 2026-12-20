@@ -1079,6 +1079,138 @@ class HailoAllsNormalizationTests(unittest.TestCase):
         )
         self.assertNotIn("net_input_shapes", synced_dyn_hw["parser"])
 
+    def test_hailo_on_model_uploaded_preserves_explicit_compression_level(self):
+        from app.vendors.hailo import HailoAdapter
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon = Path(tmp)
+
+            class LocalHailo(HailoAdapter):
+                @property
+                def active_config_path(self) -> Path:
+                    return cmon / "config.yaml"
+
+            adapter = LocalHailo()
+            small_profile = {"ok": True, "profile": {"params": {"total_params": 4_000_000}}}
+
+            # Unset -> applies smart default 0 for <20M params
+            self.assertEqual(
+                adapter.on_model_uploaded({}, small_profile),
+                {"optimize.flavor.compression_level": 0},
+            )
+            # Explicit None -> still unset -> applies smart default
+            self.assertEqual(
+                adapter.on_model_uploaded({"optimize": {"flavor": {"compression_level": None}}}, small_profile),
+                {"optimize.flavor.compression_level": 0},
+            )
+            # Explicitly configured (e.g. template default 1 or user value 2) -> preserved (no override)
+            self.assertEqual(
+                adapter.on_model_uploaded({"optimize": {"flavor": {"compression_level": 1}}}, small_profile),
+                {},
+            )
+            self.assertEqual(
+                adapter.on_model_uploaded({"optimize": {"flavor": {"compression_level": 2}}}, small_profile),
+                {},
+            )
+
+    def test_hailo15l_alls_and_override_validation_host_and_worker(self):
+        from unittest.mock import MagicMock, patch
+        from app.vendors.hailo import HailoAdapter, validate_hailo15l_script
+        from vendor_containers.hailo.cmon.app import converter as hailo_conv_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon = Path(tmp)
+            model_file = cmon / "m.onnx"
+            model_file.write_bytes(b"ONNX")
+            (cmon / "calibration").mkdir(parents=True, exist_ok=True)
+            (cmon / "output").mkdir(parents=True, exist_ok=True)
+
+            class LocalHailo(HailoAdapter):
+                @property
+                def active_config_path(self) -> Path:
+                    return cmon / "config.yaml"
+
+            adapter = LocalHailo()
+
+            def _base_cfg(arch: str = "hailo15l", **extra_opt) -> dict:
+                opt = {"flavor": {"optimization_level": 2, "compression_level": 1}, **extra_opt}
+                return {
+                    "hardware": {"hw_arch": arch},
+                    "model": {"path": "m.onnx"},
+                    "calibration": {"directory": "calibration/"},
+                    "output": {"directory": "output/", "name": "model"},
+                    "optimize": opt,
+                }
+
+            # 1. a16_w16 rejected on hailo15l (layer_overrides & .alls), allowed on hailo10h
+            err_a16 = adapter.config_error(
+                _base_cfg("hailo15l", layer_overrides=["quantization_param(conv1, precision_mode=a16_w16)"])
+            )
+            self.assertIsNotNone(err_a16)
+            self.assertIn("a16_w16", err_a16)
+
+            self.assertIsNone(
+                adapter.config_error(
+                    _base_cfg("hailo10h", layer_overrides=["quantization_param(conv1, precision_mode=a16_w16)"])
+                )
+            )
+
+            alls_path = cmon / "bad.alls"
+            alls_path.write_text(
+                "resize(resize1, method=bilinear, pixels_mode=half_pixels)\n",
+                encoding="utf-8",
+            )
+            err_resize = adapter.config_error(_base_cfg("hailo15l", model_script="bad.alls"))
+            self.assertIsNotNone(err_resize)
+            self.assertIn("half_pixels", err_resize)
+
+            # Comments mentioning banned directives must be ignored
+            alls_path.write_text(
+                "# quantization_param(conv1, precision_mode=a16_w16)\n"
+                "# resize(resize1, method=bilinear, pixels_mode=half_pixels)\n"
+                "quantization_param(conv1, precision_mode=a16_w8, quantization_groups=[conv1, conv2])\n",
+                encoding="utf-8",
+            )
+            self.assertIsNone(adapter.config_error(_base_cfg("hailo15l", model_script="bad.alls")))
+
+            # 2. a16_w8 / a16_w4 missing quantization_groups, empty groups, wildcard, and disallowed layer names
+            for bad_line in (
+                "quantization_param(conv1, precision_mode=a16_w8)",
+                "quantization_param(conv1, precision_mode=a16_w4, quantization_groups=[])",
+                "quantization_param(*, precision_mode=a16_w8, quantization_groups=[conv1])",
+                "quantization_param(softmax1, precision_mode=a16_w8, quantization_groups=[softmax1])",
+            ):
+                err = adapter.config_error(_base_cfg("hailo15l", layer_overrides=[bad_line]))
+                self.assertIsNotNone(err, msg=f"Expected hailo15l error for {bad_line!r}")
+                self.assertEqual(err, hailo_conv_mod.validate_hailo15l_script(bad_line, "hailo15l"))
+                self.assertEqual(err, validate_hailo15l_script(bad_line, "hailo15l"))
+
+            # 3. Worker enforces HAR layer-type restrictions before optimize()
+            parsed_har = cmon / "output" / "model.parsed.har"
+            parsed_har.write_bytes(b"PARSED")
+            cfg_file = cmon / "config.yaml"
+            cfg_file.write_text("{}", encoding="utf-8")
+
+            fake_runner = MagicMock()
+            fake_runner.get_hn_dict.return_value = {
+                "layers": {
+                    "my_pool": {"type": "pooling", "output_shape": [1, 8, 8, 32]},
+                    "input_layer1": {"type": "input_layer", "output_shape": [1, 32, 32, 3]},
+                }
+            }
+            with patch.object(hailo_conv_mod, "ClientRunner", return_value=fake_runner):
+                conv = hailo_conv_mod.Converter(cfg_file)
+                conv.cfg = _base_cfg(
+                    "hailo15l",
+                    layer_overrides=[
+                        "quantization_param(my_pool, precision_mode=a16_w8, quantization_groups=[my_pool])"
+                    ],
+                )
+                with self.assertRaises(ValueError) as ctx:
+                    conv.optimize_har(input_har_path=parsed_har, output_har_path=cmon / "output" / "model.optimized.har")
+            self.assertIn("pooling", str(ctx.exception))
+            fake_runner.optimize.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
