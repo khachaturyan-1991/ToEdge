@@ -29,9 +29,11 @@ except ImportError:  # pragma: no cover - allows importing helper functions outs
     tf = None  # type: ignore[assignment]
 try:
     from hailo_sdk_client import ClientRunner
+    from hailo_sdk_client.exposed_definitions import Dims
     from hailo_sdk_common.paths_manager.paths import SDKPaths
 except ImportError:  # pragma: no cover - allows importing helper functions outside Hailo container
     ClientRunner = None  # type: ignore[assignment,misc]
+    Dims = None  # type: ignore[assignment,misc]
     SDKPaths = None  # type: ignore[assignment,misc]
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1386,6 +1388,37 @@ class Converter:
         dataset, _ = self._load_calib_dataset_with_path(io)
         return dataset
 
+    @staticmethod
+    def _resolve_nhwc_net_input_format(
+        net_input_shapes: dict | None,
+        model_inputs: list[dict] | None,
+    ) -> dict[str, list] | None:
+        """Build `net_input_format` for NHWC rank-4 inputs when `Dims` is available."""
+        if Dims is None or not isinstance(net_input_shapes, dict) or not net_input_shapes:
+            return None
+
+        explicit_layouts: dict[str, str] = {}
+        for inp in model_inputs or []:
+            if isinstance(inp, dict) and inp.get("name") and inp.get("layout"):
+                explicit_layouts[str(inp["name"])] = str(inp["layout"]).strip().upper()
+
+        nhwc_dims = [Dims.BATCH, Dims.HEIGHT, Dims.WIDTH, Dims.CHANNELS]
+        fmt: dict[str, list] = {}
+        for node_name, shape in net_input_shapes.items():
+            layout = explicit_layouts.get(str(node_name))
+            if layout == "NHWC":
+                fmt[str(node_name)] = list(nhwc_dims)
+            elif layout == "NCHW":
+                continue
+            elif (
+                isinstance(shape, (list, tuple))
+                and len(shape) == 4
+                and shape[3] == 3
+                and shape[1] != 3
+            ):
+                fmt[str(node_name)] = list(nhwc_dims)
+        return fmt or None
+
     def onnx2har(
         self,
         onnx_path: str | Path | None = None,
@@ -1441,42 +1474,48 @@ class Converter:
             or "model"
         )
         disable_onnx_simplifier = bool(parser_cfg.get("disable_onnx_simplifier", True))
+        net_input_format = self._resolve_nhwc_net_input_format(
+            net_input_shapes=net_input_shapes,
+            model_inputs=model_inputs,
+        )
         translate_kwargs: dict[str, object] = {
             "start_node_names": start_nodes,
             "end_node_names": end_nodes,
             "net_input_shapes": net_input_shapes,
         }
-        supports_disable_simplifier = True
         try:
             params = inspect.signature(runner.translate_onnx_model).parameters
             has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-            if "disable_onnx_simplifier" not in params and not has_var_kw:
-                supports_disable_simplifier = False
+            supports_disable_simplifier = "disable_onnx_simplifier" in params or has_var_kw
+            supports_net_input_format = "net_input_format" in params or has_var_kw
         except (TypeError, ValueError):
-            pass
+            supports_disable_simplifier = True
+            supports_net_input_format = True
 
+        optional_kwargs: dict[str, object] = {}
         if supports_disable_simplifier:
+            optional_kwargs["disable_onnx_simplifier"] = disable_onnx_simplifier
+        if net_input_format is not None and supports_net_input_format:
+            optional_kwargs["net_input_format"] = net_input_format
+
+        while True:
             try:
                 runner.translate_onnx_model(
                     str(onnx_path),
                     net_name,
                     **translate_kwargs,
-                    disable_onnx_simplifier=disable_onnx_simplifier,
+                    **optional_kwargs,
                 )
+                break
             except TypeError as exc:
-                if "disable_onnx_simplifier" not in str(exc):
+                err_msg = str(exc)
+                removed = False
+                for opt_key in ("net_input_format", "disable_onnx_simplifier"):
+                    if opt_key in optional_kwargs and opt_key in err_msg:
+                        optional_kwargs.pop(opt_key)
+                        removed = True
+                if not removed:
                     raise
-                runner.translate_onnx_model(
-                    str(onnx_path),
-                    net_name,
-                    **translate_kwargs,
-                )
-        else:
-            runner.translate_onnx_model(
-                str(onnx_path),
-                net_name,
-                **translate_kwargs,
-            )
 
         runner.save_har(str(output_har_path))
         self._last_parsed_runner = runner

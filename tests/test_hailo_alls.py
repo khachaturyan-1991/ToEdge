@@ -502,6 +502,181 @@ class HailoAllsNormalizationTests(unittest.TestCase):
             self.assertIn("recipe.yaml", names_with_recipe)
             self.assertIn("demo.hef", names_with_recipe)
 
+    def test_onnx2har_net_input_format_for_nhwc_and_nchw(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import onnx
+        from onnx import TensorProto, helper
+        from vendor_containers.hailo.cmon.app import converter as hailo_conv_mod
+
+        fake_dims = SimpleNamespace(
+            BATCH="BATCH",
+            HEIGHT="HEIGHT",
+            WIDTH="WIDTH",
+            CHANNELS="CHANNELS",
+        )
+
+        def _make_onnx(path: Path, shape: list[int]) -> None:
+            graph = helper.make_graph(
+                [helper.make_node("Identity", ["x"], ["y"])],
+                "tiny",
+                [helper.make_tensor_value_info("x", TensorProto.FLOAT, shape)],
+                [helper.make_tensor_value_info("y", TensorProto.FLOAT, shape)],
+            )
+            onnx.save(helper.make_model(graph), str(path))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon = Path(tmp)
+            cfg_path = cmon / "config.yaml"
+            cfg_path.write_text("{}", encoding="utf-8")
+            nhwc_onnx = cmon / "nhwc.onnx"
+            nchw_onnx = cmon / "nchw.onnx"
+            _make_onnx(nhwc_onnx, [1, 224, 224, 3])
+            _make_onnx(nchw_onnx, [1, 3, 224, 224])
+
+            # 1. NHWC with supported net_input_format
+            calls_1: list[dict] = []
+
+            class RunnerWithFormat:
+                def __init__(self, **kwargs):
+                    pass
+
+                def translate_onnx_model(
+                    self,
+                    model=None,
+                    net_name="model",
+                    start_node_names=None,
+                    end_node_names=None,
+                    net_input_shapes=None,
+                    net_input_format=None,
+                    disable_onnx_simplifier=False,
+                ):
+                    calls_1.append(
+                        {
+                            "net_input_shapes": net_input_shapes,
+                            "net_input_format": net_input_format,
+                            "disable_onnx_simplifier": disable_onnx_simplifier,
+                        }
+                    )
+
+                def save_har(self, path):
+                    Path(path).write_bytes(b"HAR")
+
+            with (
+                patch.object(hailo_conv_mod, "Dims", fake_dims),
+                patch.object(hailo_conv_mod, "ClientRunner", RunnerWithFormat),
+            ):
+                conv = hailo_conv_mod.Converter(cfg_path)
+                conv.cfg = {
+                    "hardware": {"hw_arch": "hailo8"},
+                    "model": {"inputs": [{"name": "x", "shape": [1, 224, 224, 3]}]},
+                    "output": {"directory": str(cmon / "out1"), "name": "nhwc_model"},
+                }
+                conv.onnx2har(onnx_path=nhwc_onnx, output_har_path=cmon / "out1" / "nhwc.parsed.har")
+
+            self.assertEqual(len(calls_1), 1)
+            self.assertEqual(
+                calls_1[0]["net_input_format"],
+                {"x": ["BATCH", "HEIGHT", "WIDTH", "CHANNELS"]},
+            )
+
+            # 2. NCHW omits net_input_format (uses rank-4 NCHW default)
+            calls_2: list[dict] = []
+
+            class RunnerNchw(RunnerWithFormat):
+                def translate_onnx_model(
+                    self,
+                    model=None,
+                    net_name="model",
+                    start_node_names=None,
+                    end_node_names=None,
+                    net_input_shapes=None,
+                    net_input_format=None,
+                    disable_onnx_simplifier=False,
+                ):
+                    calls_2.append({"net_input_format": net_input_format})
+
+            with (
+                patch.object(hailo_conv_mod, "Dims", fake_dims),
+                patch.object(hailo_conv_mod, "ClientRunner", RunnerNchw),
+            ):
+                conv = hailo_conv_mod.Converter(cfg_path)
+                conv.cfg = {
+                    "hardware": {"hw_arch": "hailo8"},
+                    "model": {"inputs": [{"name": "x", "shape": [1, 3, 224, 224]}]},
+                    "output": {"directory": str(cmon / "out2"), "name": "nchw_model"},
+                }
+                conv.onnx2har(onnx_path=nchw_onnx, output_har_path=cmon / "out2" / "nchw.parsed.har")
+
+            self.assertEqual(len(calls_2), 1)
+            self.assertIsNone(calls_2[0]["net_input_format"])
+
+            # 3. NHWC when signature lacks net_input_format -> omitted cleanly
+            calls_3: list[dict] = []
+
+            class RunnerWithoutFormat:
+                def __init__(self, **kwargs):
+                    pass
+
+                def translate_onnx_model(
+                    self,
+                    model=None,
+                    net_name="model",
+                    start_node_names=None,
+                    end_node_names=None,
+                    net_input_shapes=None,
+                    disable_onnx_simplifier=False,
+                ):
+                    calls_3.append({"net_input_shapes": net_input_shapes})
+
+                def save_har(self, path):
+                    Path(path).write_bytes(b"HAR")
+
+            with (
+                patch.object(hailo_conv_mod, "Dims", fake_dims),
+                patch.object(hailo_conv_mod, "ClientRunner", RunnerWithoutFormat),
+            ):
+                conv = hailo_conv_mod.Converter(cfg_path)
+                conv.cfg = {
+                    "hardware": {"hw_arch": "hailo8"},
+                    "model": {"inputs": [{"name": "x", "shape": [1, 224, 224, 3]}]},
+                    "output": {"directory": str(cmon / "out3"), "name": "nhwc_model"},
+                }
+                conv.onnx2har(onnx_path=nhwc_onnx, output_har_path=cmon / "out3" / "nhwc.parsed.har")
+
+            self.assertEqual(len(calls_3), 1)
+
+            # 4. NHWC when **kwargs raises TypeError on net_input_format -> graceful fallback
+            calls_4: list[dict] = []
+
+            class RunnerTypeErrorFallback:
+                def __init__(self, **kwargs):
+                    pass
+
+                def translate_onnx_model(self, model=None, net_name="model", **kwargs):
+                    calls_4.append(dict(kwargs))
+                    if "net_input_format" in kwargs:
+                        raise TypeError("unexpected keyword argument 'net_input_format'")
+
+                def save_har(self, path):
+                    Path(path).write_bytes(b"HAR")
+
+            with (
+                patch.object(hailo_conv_mod, "Dims", fake_dims),
+                patch.object(hailo_conv_mod, "ClientRunner", RunnerTypeErrorFallback),
+            ):
+                conv = hailo_conv_mod.Converter(cfg_path)
+                conv.cfg = {
+                    "hardware": {"hw_arch": "hailo8"},
+                    "model": {"inputs": [{"name": "x", "shape": [1, 224, 224, 3]}]},
+                    "output": {"directory": str(cmon / "out4"), "name": "nhwc_model"},
+                }
+                conv.onnx2har(onnx_path=nhwc_onnx, output_har_path=cmon / "out4" / "nhwc.parsed.har")
+
+            self.assertEqual(len(calls_4), 2)
+            self.assertIn("net_input_format", calls_4[0])
+            self.assertNotIn("net_input_format", calls_4[1])
+
 
 if __name__ == "__main__":
     unittest.main()
