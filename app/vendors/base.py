@@ -567,6 +567,18 @@ class VendorAdapter(ABC):
                 "section": "Output",
                 "icon": "folder_open",
             },
+            {
+                "key": "output.note",
+                "label": "Export Note",
+                "type": "text",
+                "default": "",
+                "optional": True,
+                "required": False,
+                "advanced": True,
+                "help": "Optional note saved as note.txt alongside the exported run artifacts.",
+                "section": "Output",
+                "icon": "description",
+            },
         ]
 
     def load_template_defaults(self) -> dict:

@@ -61,7 +61,8 @@ def build_history_download_response(
         raise HTTPException(status_code=404, detail="Compiled artifact file(s) no longer exist on disk.")
 
     vendor_slug = rec.get("vendor_slug", "")
-    if not include_recipe and (vendor_slug in SINGLE_FILE_DOWNLOAD_VENDORS or len(existing_files) == 1):
+    has_note = any(p.name == "note.txt" for p in existing_files)
+    if not include_recipe and not has_note and (vendor_slug in SINGLE_FILE_DOWNLOAD_VENDORS or len(existing_files) == 1):
         primary = existing_files[0]
         return FileResponse(
             path=str(primary),

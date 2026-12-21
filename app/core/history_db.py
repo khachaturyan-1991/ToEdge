@@ -606,6 +606,12 @@ def stage_run_artifacts(
     if found_paths:
         run_out_dir.mkdir(parents=True, exist_ok=True)
         base_out_dir.mkdir(parents=True, exist_ok=True)
+        note_text = str((out_cfg.get("note") if isinstance(out_cfg, dict) else None) or "").strip()
+        if note_text:
+            note_path = (run_out_dir / "note.txt").resolve()
+            note_path.write_text(note_text + "\n", encoding="utf-8")
+            if str(note_path) not in {str(Path(p).resolve()) for p in found_paths}:
+                found_paths = [*found_paths, str(note_path)]
         manifest_entries: list[dict] = []
         for p_str in found_paths:
             p = Path(p_str)

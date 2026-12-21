@@ -534,6 +534,99 @@ class HistoryDbTests(unittest.TestCase):
             # Outside file must NOT be unlinked
             self.assertTrue(outside_secret.is_file())
 
+    def test_export_note_staged_as_note_txt_and_included_in_download(self):
+        import asyncio
+        import io
+        import json
+        import zipfile
+        from fastapi.responses import FileResponse
+        from app.api.downloads import build_history_download_response
+        from app.core.history_db import init_db, record_conversion, stage_run_artifacts
+        from app.vendors.deepx import DeepxAdapter
+
+        adapter = DeepxAdapter()
+        note_field = next((f for f in adapter.config_fields if f["key"] == "output.note"), None)
+        self.assertIsNotNone(note_field)
+        self.assertEqual(note_field["type"], "text")
+        self.assertEqual(note_field["default"], "")
+        self.assertTrue(note_field["advanced"])
+
+        async def _read_stream(stream_resp) -> bytes:
+            chunks: list[bytes] = []
+            async for chunk in stream_resp.body_iterator:
+                chunks.append(chunk if isinstance(chunk, bytes) else chunk.encode("utf-8"))
+            return b"".join(chunks)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon_root = Path(tmp)
+            db_path = cmon_root / "history.db"
+            init_db(db_path=db_path)
+
+            # 1. Empty/whitespace note does NOT create note.txt or alter single-file download
+            run_empty_dir = cmon_root / "output" / "runs" / "run_empty"
+            run_empty_dir.mkdir(parents=True, exist_ok=True)
+            (run_empty_dir / "model.dxnn").write_bytes(b"DXNN_EMPTY")
+            _, empty_paths = stage_run_artifacts(
+                "deepx",
+                cmon_root,
+                {"output": {"directory": "output", "name": "model", "note": "   \n"}},
+                "run_empty",
+                base_out_dir_raw="output",
+            )
+            self.assertFalse((run_empty_dir / "note.txt").exists())
+            self.assertEqual([Path(p).name for p in empty_paths], ["model.dxnn"])
+            rec_empty = record_conversion(
+                run_id="run_empty",
+                vendor_slug="deepx",
+                vendor_name="DEEPX",
+                original_model_name="m.onnx",
+                io_details="in: x",
+                settings_summary="INT8",
+                status="completed",
+                artifact_name="model.dxnn",
+                artifact_paths=empty_paths,
+                db_path=db_path,
+            )
+            resp_empty = build_history_download_response(rec_empty["id"], db_path=db_path)
+            self.assertIsInstance(resp_empty, FileResponse)
+
+            # 2. Non-empty note writes trimmed note.txt, updates manifest, and bundles in download ZIP
+            run_note_dir = cmon_root / "output" / "runs" / "run_note"
+            run_note_dir.mkdir(parents=True, exist_ok=True)
+            (run_note_dir / "model.dxnn").write_bytes(b"DXNN_NOTE")
+            _, note_paths = stage_run_artifacts(
+                "deepx",
+                cmon_root,
+                {"output": {"directory": "output", "name": "model", "note": "  calibrated on site cam  "}},
+                "run_note",
+                base_out_dir_raw="output",
+            )
+            note_file = run_note_dir / "note.txt"
+            self.assertTrue(note_file.is_file())
+            self.assertEqual(note_file.read_text(encoding="utf-8"), "calibrated on site cam\n")
+            self.assertEqual([Path(p).name for p in note_paths], ["model.dxnn", "note.txt"])
+
+            manifest = json.loads((run_note_dir / "artifact_manifest.json").read_text(encoding="utf-8"))
+            self.assertIn("note.txt", [a["filename"] for a in manifest["artifacts"]])
+
+            rec_note = record_conversion(
+                run_id="run_note",
+                vendor_slug="deepx",
+                vendor_name="DEEPX",
+                original_model_name="m.onnx",
+                io_details="in: x",
+                settings_summary="INT8",
+                status="completed",
+                artifact_name="model.dxnn",
+                artifact_paths=note_paths,
+                db_path=db_path,
+            )
+            resp_note = build_history_download_response(rec_note["id"], db_path=db_path)
+            self.assertEqual(resp_note.media_type, "application/zip")
+            with zipfile.ZipFile(io.BytesIO(asyncio.run(_read_stream(resp_note))), "r") as zf:
+                self.assertEqual(set(zf.namelist()), {"model.dxnn", "note.txt"})
+                self.assertEqual(zf.read("note.txt").decode("utf-8"), "calibrated on site cam\n")
+
 
 if __name__ == "__main__":
     unittest.main()
