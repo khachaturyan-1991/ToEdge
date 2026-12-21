@@ -1518,6 +1518,10 @@ class ConversionJob:
                                 if script_src.is_file():
                                     shutil.copyfile(script_src, job_out_dir / 'effective_compile_script.alls')
                                     break
+                    for auto_alls in sorted(job_dir.glob('*.auto.alls')):
+                        dst_auto = job_out_dir / auto_alls.name
+                        if auto_alls.is_file() and not dst_auto.exists():
+                            shutil.copyfile(auto_alls, dst_auto)
             base_out_raw = str((self.config.get('output') or {}).get('_base_directory') or 'output')
             self._staged_artifact_name, self._staged_artifact_paths = stage_run_artifacts(
                 self.vendor_slug,

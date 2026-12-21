@@ -1624,7 +1624,7 @@ class HailoAdapter(VendorAdapter):
         config: dict,
     ) -> tuple[list[Path], list[Path]]:
         primary = [out_dir / f"{out_name}.hef"]
-        companion = [
+        companion: list[Path] = [
             out_dir / f"{out_name}.compiled.har",
             out_dir / f"{out_name}.optimized.har",
             out_dir / f"{out_name}.parsed.har",
@@ -1632,6 +1632,15 @@ class HailoAdapter(VendorAdapter):
             out_dir / "effective_model_script.alls",
             out_dir / "config.yaml",
         ]
+        seen = {p.name for p in companion}
+        default_auto = out_dir / f"{out_name}.auto.alls"
+        companion.append(default_auto)
+        seen.add(default_auto.name)
+        if out_dir.is_dir():
+            for auto_path in sorted(out_dir.glob("*.auto.alls")):
+                if auto_path.is_file() and auto_path.name not in seen:
+                    companion.append(auto_path)
+                    seen.add(auto_path.name)
         return primary, companion
 
     def format_artifact_name(self, out_name: str, existing_primary: list[Path]) -> str:

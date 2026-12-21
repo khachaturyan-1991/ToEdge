@@ -1211,6 +1211,99 @@ class HailoAllsNormalizationTests(unittest.TestCase):
             self.assertIn("pooling", str(ctx.exception))
             fake_runner.optimize.assert_not_called()
 
+    def test_hailo_auto_alls_staging_zip_and_save_har_warning(self):
+        import asyncio
+        import contextlib
+        import io
+        import zipfile
+        from unittest.mock import MagicMock, patch
+        from app.api.downloads import build_history_download_response
+        from app.core.history_db import init_db, record_conversion, stage_run_artifacts
+        from app.vendors.hailo import HailoAdapter
+        from vendor_containers.hailo.cmon.app import converter as hailo_conv_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cmon = Path(tmp)
+            out_dir = cmon / "output"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            hef_file = out_dir / "demo.hef"
+            hef_file.write_bytes(b"HEF_BYTES")
+            (out_dir / "demo.auto.alls").write_text("# auto default\n", encoding="utf-8")
+            (out_dir / "net_custom.auto.alls").write_text("# auto named\n", encoding="utf-8")
+
+            # 1. HailoAdapter.artifact_candidates includes both <out_name>.auto.alls and *.auto.alls
+            adapter = HailoAdapter()
+            primary, companion = adapter.artifact_candidates(out_dir, "demo", {})
+            self.assertEqual(primary, [hef_file])
+            self.assertIn(out_dir / "demo.auto.alls", companion)
+            self.assertIn(out_dir / "net_custom.auto.alls", companion)
+
+            # 2. stage_run_artifacts isolates *.auto.alls into output/runs/<run_id>/ and ZIP download includes them
+            cfg = {"output": {"directory": "output", "name": "demo"}}
+            art_name, staged_paths = stage_run_artifacts("hailo", cmon, cfg, "run_auto_1")
+            self.assertEqual(art_name, "demo.hef")
+            staged_names = {Path(p).name for p in staged_paths}
+            self.assertIn("demo.hef", staged_names)
+            self.assertIn("demo.auto.alls", staged_names)
+            self.assertIn("net_custom.auto.alls", staged_names)
+
+            db_path = cmon / "history.db"
+            init_db(db_path=db_path)
+            rec = record_conversion(
+                vendor_slug="hailo",
+                vendor_name="Hailo",
+                original_model_name="demo.onnx",
+                artifact_name=art_name,
+                artifact_paths=staged_paths,
+                settings_summary="hailo10h",
+                io_details="{}",
+                status="completed",
+                db_path=db_path,
+            )
+            resp = build_history_download_response(rec["id"], db_path=db_path)
+            self.assertEqual(resp.media_type, "application/zip")
+
+            async def _read_stream(stream_resp) -> bytes:
+                chunks: list[bytes] = []
+                async for chunk in stream_resp.body_iterator:
+                    chunks.append(chunk if isinstance(chunk, bytes) else chunk.encode("utf-8"))
+                return b"".join(chunks)
+
+            with zipfile.ZipFile(io.BytesIO(asyncio.run(_read_stream(resp))), "r") as zf:
+                zip_names = set(zf.namelist())
+            self.assertIn("demo.auto.alls", zip_names)
+            self.assertIn("net_custom.auto.alls", zip_names)
+
+            # 3. compile_har logs clear context when runner.save_har() fails while keeping .hef intact
+            opt_har = out_dir / "demo.optimized.har"
+            opt_har.write_bytes(b"OPT")
+            cfg_file = cmon / "config.yaml"
+            cfg_file.write_text("{}", encoding="utf-8")
+
+            fake_runner = MagicMock()
+            fake_runner.compile.return_value = b"NEW_HEF"
+            fake_runner.save_har.side_effect = RuntimeError("disk full on compiled har")
+
+            buf = io.StringIO()
+            with (
+                patch.object(hailo_conv_mod, "ClientRunner", return_value=fake_runner),
+                patch.object(hailo_conv_mod.Converter, "profile_har", return_value=(None, None)),
+                contextlib.redirect_stdout(buf),
+            ):
+                conv = hailo_conv_mod.Converter(cfg_file)
+                conv.cfg = {
+                    "hardware": {"hw_arch": "hailo10h"},
+                    "compile": {"compiler_optimization_level": "max"},
+                    "output": {"directory": str(out_dir), "name": "demo"},
+                }
+                produced_hef = conv.compile_har(input_har_path=opt_har, output_hef_path=hef_file)
+
+            self.assertEqual(produced_hef.read_bytes(), b"NEW_HEF")
+            warn_out = buf.getvalue()
+            self.assertIn("Failed to save compiled HAR", warn_out)
+            self.assertIn("RuntimeError: disk full on compiled har", warn_out)
+            self.assertIn("keeping HEF output intact", warn_out)
+
 
 if __name__ == "__main__":
     unittest.main()

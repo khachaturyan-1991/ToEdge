@@ -2125,7 +2125,17 @@ class Converter:
             try:
                 runner.save_har(str(compiled_har_path))
             except Exception as exc:
-                print(f"Warning: Could not save compiled HAR: {exc}", flush=True)
+                print(
+                    f"Warning: Failed to save compiled HAR '{compiled_har_path}' "
+                    f"({type(exc).__name__}: {exc}); keeping HEF output intact at '{output_hef_path}'.",
+                    flush=True,
+                )
+        else:
+            print(
+                f"Warning: runner.save_har() is unavailable in this Hailo SDK; skipping "
+                f"'{compiled_har_path.name}' while keeping HEF output intact at '{output_hef_path}'.",
+                flush=True,
+            )
         self.profile_har(
             har_path=input_har_path,
             hef_path=output_hef_path,
