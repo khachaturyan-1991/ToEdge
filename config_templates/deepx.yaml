@@ -22,6 +22,15 @@ calibration:
 analytics:
   data_count: 8
 
+ppu:
+  enabled: false
+  type: 1
+  num_classes: 80
+  conf_thres: 0.25
+  activation: "Sigmoid"
+  topk: 100
+  layer: ""
+
 output:
   directory: output/
   name: model

@@ -242,6 +242,7 @@ function FieldControl({
 
 function toText(value: unknown): string {
   if (Array.isArray(value)) return value.length ? JSON.stringify(value) : ""
+  if (value && typeof value === "object") return Object.keys(value).length ? JSON.stringify(value) : ""
   return value == null ? "" : String(value)
 }
 
@@ -278,6 +279,9 @@ function TextControl({ id, field, disabled, onChange, numeric }: { id: string; f
       id={id}
       type={numeric ? "number" : "text"}
       inputMode={numeric ? "decimal" : undefined}
+      min={numeric && field.min != null ? field.min : undefined}
+      max={numeric && field.max != null ? field.max : undefined}
+      step={numeric ? (field.step ?? "any") : undefined}
       value={text}
       disabled={disabled}
       aria-invalid={field.warning ? true : undefined}

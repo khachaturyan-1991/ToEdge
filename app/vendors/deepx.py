@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import math
 import os
 from pathlib import Path
 
@@ -20,6 +22,113 @@ from app.vendors.base import (
 DEEPX_TARGET_NPUS: list[str] = [
     "DX-M1",
 ]
+
+DEEPX_PPU_TYPE_LABELS: dict[int, str] = {
+    0: "0: YOLO_BASE (Anchor-based)",
+    1: "1: YOLO_ANCHORFREE (Anchor-free YOLO)",
+    2: "2: YOLOV8 (YOLOv8 / Anchor-free)",
+}
+
+DEEPX_PPU_SHORT_NAMES: dict[int, str] = {
+    0: "YOLO_BASE",
+    1: "YOLO_ANCHORFREE",
+    2: "YOLOV8",
+}
+
+DEEPX_PPU_ACTIVATIONS: list[str] = ["Sigmoid", "Linear", "None"]
+
+
+def _parse_strict_int(value: object, field_name: str, *, min_val: int | None = None) -> tuple[int | None, str | None]:
+    if isinstance(value, bool) or value is None:
+        return None, f"DEEPX '{field_name}' must be an integer."
+    try:
+        if isinstance(value, float) and not value.is_integer():
+            raise ValueError("non-integer float")
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None, f"DEEPX '{field_name}' must be an integer."
+    if min_val is not None and parsed < min_val:
+        return None, f"DEEPX '{field_name}' must be >= {min_val}; got {parsed}."
+    return parsed, None
+
+
+def validate_ppu_config(ppu_cfg: object) -> str | None:
+    """Validate DEEPX `ppu` configuration matching `dx_com.PPUConfig` (v2.4.1)."""
+    if ppu_cfg is None:
+        return None
+    if not isinstance(ppu_cfg, dict):
+        return "DEEPX 'ppu' configuration must be a YAML mapping (dict)."
+    if not bool(ppu_cfg.get("enabled")):
+        return None
+
+    raw_type = ppu_cfg.get("type", 1)
+    ppu_type, type_err = _parse_strict_int(raw_type, "ppu.type")
+    if type_err or ppu_type not in DEEPX_PPU_TYPE_LABELS:
+        return (
+            f"Unsupported DEEPX 'ppu.type' {raw_type!r} "
+            f"(expected one of {list(DEEPX_PPU_TYPE_LABELS)})."
+        )
+
+    _, nc_err = _parse_strict_int(ppu_cfg.get("num_classes", 80), "ppu.num_classes", min_val=1)
+    if nc_err:
+        return nc_err
+
+    raw_conf = ppu_cfg.get("conf_thres", 0.25)
+    if isinstance(raw_conf, bool) or raw_conf is None:
+        return "DEEPX 'ppu.conf_thres' must be a number between 0.0 and 1.0."
+    try:
+        conf_val = float(raw_conf)
+    except (TypeError, ValueError):
+        return "DEEPX 'ppu.conf_thres' must be a number between 0.0 and 1.0."
+    if not math.isfinite(conf_val) or not (0.0 <= conf_val <= 1.0):
+        return f"DEEPX 'ppu.conf_thres' must be between 0.0 and 1.0; got {conf_val}."
+
+    raw_act = ppu_cfg.get("activation", "Sigmoid")
+    act_str = str(raw_act if raw_act is not None else "None").strip() or "None"
+    if act_str not in DEEPX_PPU_ACTIVATIONS:
+        return (
+            f"Unsupported DEEPX 'ppu.activation' {act_str!r} "
+            f"(expected one of {', '.join(DEEPX_PPU_ACTIVATIONS)})."
+        )
+
+    _, topk_err = _parse_strict_int(ppu_cfg.get("topk", 100), "ppu.topk", min_val=1)
+    if topk_err:
+        return topk_err
+
+    raw_layer = ppu_cfg.get("layer")
+    if isinstance(raw_layer, str):
+        s = raw_layer.strip()
+        if not s:
+            return "DEEPX 'ppu.layer' JSON mapping is required when PPU is enabled."
+        try:
+            layer_obj = json.loads(s)
+        except (json.JSONDecodeError, ValueError) as exc:
+            return f"DEEPX 'ppu.layer' must be valid JSON: {exc}"
+    else:
+        layer_obj = raw_layer
+
+    if not layer_obj:
+        return "DEEPX 'ppu.layer' JSON mapping is required when PPU is enabled."
+
+    if ppu_type in (1, 2):
+        if not isinstance(layer_obj, list):
+            return (
+                "DEEPX 'ppu.layer' must be a JSON list of detection head dicts "
+                "(e.g. [{\"cls_conf\": [\"...\"], \"bbox\": [\"...\"]}]) for PPU types 1 and 2."
+            )
+        for idx, head in enumerate(layer_obj):
+            if not isinstance(head, dict) or "cls_conf" not in head or "bbox" not in head:
+                return (
+                    f"DEEPX 'ppu.layer[{idx}]' must be an object containing 'cls_conf' and 'bbox' keys."
+                )
+    elif ppu_type == 0:
+        if not isinstance(layer_obj, dict):
+            return (
+                "DEEPX 'ppu.layer' must be a JSON dict mapping layer keys (e.g. "
+                "'cls_conf', 'bbox', 'obj_conf') with 'num_anchors' for PPU type 0 (YOLO_BASE)."
+            )
+
+    return None
 
 
 class DeepxAdapter(VendorAdapter):
@@ -103,6 +212,106 @@ class DeepxAdapter(VendorAdapter):
                     "Only use None if your ONNX model handles raw [0, 255] input internally."
                 ),
             ),
+            {
+                "key": "ppu.enabled",
+                "label": "Enable NPU Post-Processing (PPU)",
+                "type": "checkbox",
+                "default": False,
+                "checked_value": True,
+                "unchecked_value": False,
+                "required": False,
+                "advanced": True,
+                "help": "Compile on-chip YOLO post-processing (PPU) into the .dxnn binary.",
+                "section": "PPU",
+                "icon": "tune",
+            },
+            {
+                "key": "ppu.type",
+                "label": "PPU Architecture Type",
+                "type": "select",
+                "options": list(DEEPX_PPU_TYPE_LABELS.keys()),
+                "option_labels": dict(DEEPX_PPU_TYPE_LABELS),
+                "default": 1,
+                "required": False,
+                "advanced": True,
+                "visible_when": ("ppu.enabled", True),
+                "help": "DEEPX PPU type: 0=YOLO_BASE (anchor-based), 1=YOLO_ANCHORFREE, 2=YOLOV8.",
+                "section": "PPU",
+                "icon": "tune",
+            },
+            {
+                "key": "ppu.num_classes",
+                "label": "Number of Classes",
+                "type": "number",
+                "default": 80,
+                "min": 1,
+                "step": 1,
+                "required": False,
+                "advanced": True,
+                "visible_when": ("ppu.enabled", True),
+                "help": "Number of detection classes (e.g. 80 for COCO).",
+                "section": "PPU",
+                "icon": "tune",
+            },
+            {
+                "key": "ppu.conf_thres",
+                "label": "Confidence Threshold",
+                "type": "number",
+                "default": 0.25,
+                "min": 0.0,
+                "max": 1.0,
+                "step": 0.01,
+                "required": False,
+                "advanced": True,
+                "visible_when": ("ppu.enabled", True),
+                "help": "Detection confidence score threshold in [0.0, 1.0] (e.g. 0.25).",
+                "section": "PPU",
+                "icon": "tune",
+            },
+            {
+                "key": "ppu.activation",
+                "label": "Score Activation",
+                "type": "select",
+                "options": list(DEEPX_PPU_ACTIVATIONS),
+                "default": "Sigmoid",
+                "required": False,
+                "advanced": True,
+                "visible_when": ("ppu.enabled", True),
+                "help": "Activation applied to PPU class/objectness scores (Sigmoid, Linear, or None).",
+                "section": "PPU",
+                "icon": "tune",
+            },
+            {
+                "key": "ppu.topk",
+                "label": "Top-K Detections",
+                "type": "number",
+                "default": 100,
+                "min": 1,
+                "step": 1,
+                "required": False,
+                "advanced": True,
+                "visible_when": ("ppu.enabled", True),
+                "help": "Maximum number of detections kept per frame by the PPU.",
+                "section": "PPU",
+                "icon": "tune",
+            },
+            {
+                "key": "ppu.layer",
+                "label": "Detection Head Layer Map (JSON)",
+                "type": "text",
+                "default": "",
+                "optional": True,
+                "required": False,
+                "advanced": True,
+                "visible_when": ("ppu.enabled", True),
+                "help": (
+                    "JSON detection head tensor mapping required by dx_com PPUConfig: list of head objects "
+                    "with 'cls_conf' and 'bbox' for types 1/2 (e.g. [{\"cls_conf\": [\"out0\"], \"bbox\": [\"out1\"]}]), "
+                    "or a dict with 'num_anchors' for type 0."
+                ),
+                "section": "PPU",
+                "icon": "tune",
+            },
             *self.output_fields(),
         ]
 
@@ -136,6 +345,10 @@ class DeepxAdapter(VendorAdapter):
             )
             if dc_err:
                 return dc_err
+        if isinstance(config, dict) and "ppu" in config:
+            ppu_err = validate_ppu_config(config.get("ppu"))
+            if ppu_err:
+                return ppu_err
         return None
 
     @property
@@ -173,6 +386,14 @@ class DeepxAdapter(VendorAdapter):
         ]
         if cal_cfg.get("method"):
             parts.append(str(cal_cfg["method"]).upper())
+        ppu_cfg = cfg.get("ppu")
+        if isinstance(ppu_cfg, dict) and bool(ppu_cfg.get("enabled")):
+            try:
+                ptype = int(ppu_cfg.get("type", 1))
+            except (TypeError, ValueError):
+                ptype = 1
+            label = DEEPX_PPU_SHORT_NAMES.get(ptype, f"type {ptype}")
+            parts.append(f"PPU ({label})")
         return " · ".join(parts)
 
     def artifact_candidates(

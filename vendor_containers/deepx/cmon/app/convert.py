@@ -243,6 +243,78 @@ def _resolve_normalization(
     return preset, list(vals[0]), list(vals[1])
 
 
+def _resolve_ppu_config(ppu_cfg: dict | None) -> dict | None:
+    """Resolve and validate optional `ppu` block into dx_com `PPUConfig` JSON format."""
+    if not isinstance(ppu_cfg, dict) or not bool(ppu_cfg.get("enabled")):
+        return None
+
+    raw_type = ppu_cfg.get("type", 1)
+    if isinstance(raw_type, bool):
+        raise ValueError("DEEPX 'ppu.type' must be an integer (0, 1, or 2).")
+    ppu_type = int(raw_type)
+    if ppu_type not in (0, 1, 2):
+        raise ValueError(f"Unsupported DEEPX 'ppu.type' {ppu_type!r} (expected 0, 1, or 2).")
+
+    raw_nc = ppu_cfg.get("num_classes", 80)
+    if isinstance(raw_nc, bool):
+        raise ValueError("DEEPX 'ppu.num_classes' must be an integer >= 1.")
+    num_classes = int(raw_nc)
+    if num_classes < 1:
+        raise ValueError(f"DEEPX 'ppu.num_classes' must be >= 1; got {num_classes}.")
+
+    raw_conf = ppu_cfg.get("conf_thres", 0.25)
+    if isinstance(raw_conf, bool):
+        raise ValueError("DEEPX 'ppu.conf_thres' must be a finite number in [0.0, 1.0].")
+    conf_thres = float(raw_conf)
+    if not math.isfinite(conf_thres) or not (0.0 <= conf_thres <= 1.0):
+        raise ValueError(f"DEEPX 'ppu.conf_thres' must be between 0.0 and 1.0; got {conf_thres}.")
+
+    raw_act = ppu_cfg.get("activation", "Sigmoid")
+    activation = str(raw_act if raw_act is not None else "None").strip() or "None"
+    if activation not in ("Sigmoid", "Linear", "None"):
+        raise ValueError(
+            f"Unsupported DEEPX 'ppu.activation' {activation!r} (expected Sigmoid, Linear, or None)."
+        )
+
+    raw_topk = ppu_cfg.get("topk", 100)
+    if isinstance(raw_topk, bool):
+        raise ValueError("DEEPX 'ppu.topk' must be an integer >= 1.")
+    topk = int(raw_topk)
+    if topk < 1:
+        raise ValueError(f"DEEPX 'ppu.topk' must be >= 1; got {topk}.")
+
+    raw_layer = ppu_cfg.get("layer")
+    if isinstance(raw_layer, str):
+        s = raw_layer.strip()
+        if not s:
+            raise ValueError("DEEPX 'ppu.layer' is required when PPU is enabled.")
+        layer_obj = json.loads(s)
+    else:
+        layer_obj = raw_layer
+    if not layer_obj:
+        raise ValueError("DEEPX 'ppu.layer' is required when PPU is enabled.")
+    if ppu_type in (1, 2):
+        if not isinstance(layer_obj, list) or any(
+            not isinstance(h, dict) or "cls_conf" not in h or "bbox" not in h for h in layer_obj
+        ):
+            raise ValueError(
+                "DEEPX 'ppu.layer' for types 1/2 must be a list of dicts with 'cls_conf' and 'bbox'."
+            )
+    elif ppu_type == 0 and not isinstance(layer_obj, dict):
+        raise ValueError("DEEPX 'ppu.layer' for type 0 (YOLO_BASE) must be a dict.")
+
+    ppu_dict: dict = {
+        "type": ppu_type,
+        "num_classes": num_classes,
+        "conf_thres": conf_thres,
+        "topk": topk,
+        "layer": layer_obj,
+    }
+    if activation != "None":
+        ppu_dict["activation"] = activation
+    return ppu_dict
+
+
 def build_dxcom_config(
     *,
     input_name: str,
@@ -253,6 +325,7 @@ def build_dxcom_config(
     calibration_method: str,
     calibration_num: int,
     normalization: dict | None = None,
+    ppu: dict | None = None,
 ) -> dict:
     """Build the JSON configuration dictionary consumed by `dxcom -c dx_config.json`."""
     is_nchw = input_shape[1] in (1, 3) and input_shape[3] not in (1, 3)
@@ -272,7 +345,7 @@ def build_dxcom_config(
         preprocessings.append({"transpose": {"axis": [2, 0, 1]}})
     preprocessings.append({"expandDim": {"axis": 0}})
 
-    return {
+    dx_cfg: dict = {
         "inputs": {
             input_name: [int(d) for d in input_shape],
         },
@@ -284,6 +357,10 @@ def build_dxcom_config(
             "preprocessings": preprocessings,
         },
     }
+    resolved_ppu = _resolve_ppu_config(ppu)
+    if resolved_ppu is not None:
+        dx_cfg["ppu"] = resolved_ppu
+    return dx_cfg
 
 
 def run_deepx_compile(cfg: dict) -> Path:
@@ -351,6 +428,7 @@ def run_deepx_compile(cfg: dict) -> Path:
         calibration_method=cal_method,
         calibration_num=cal_num,
         normalization=cal_cfg.get("normalization"),
+        ppu=cfg.get("ppu"),
     )
     dx_config_path = out_dir / "dx_config.json"
     dx_config_path.write_text(json.dumps(dx_config, indent=2), encoding="utf-8")

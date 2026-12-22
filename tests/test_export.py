@@ -373,6 +373,125 @@ class ExportTests(unittest.TestCase):
         self.assertIn('calibration.num_samples', field_keys)
         self.assertNotIn('quantization.weights_bitwidth', field_keys)
 
+    def test_deepx_ppu_config_validation_summary_and_dxcom_json(self):
+        from app.services import workspace as ws_service
+        from vendor_containers.deepx.cmon.app.convert import build_dxcom_config
+
+        with tempfile.TemporaryDirectory() as folder:
+            cmon_root = Path(folder)
+
+            class LocalDeepx(DeepxAdapter):
+                @property
+                def active_config_path(self) -> Path:
+                    return cmon_root / 'config.yaml'
+
+            adapter = LocalDeepx()
+            tpl = adapter.load_template_defaults()
+            self.assertEqual(
+                tpl.get('ppu'),
+                {
+                    'enabled': False,
+                    'type': 1,
+                    'num_classes': 80,
+                    'conf_thres': 0.25,
+                    'activation': 'Sigmoid',
+                    'topk': 100,
+                    'layer': '',
+                },
+            )
+            self.assertEqual(adapter.count_modified_advanced_fields(tpl), 0)
+
+            ws = ws_service.open_workspace(adapter, persist=False)
+            fields_off = {f['key']: f for f in ws_service.serialize_fields(ws)}
+            self.assertEqual(fields_off['ppu.enabled']['type'], 'checkbox')
+            self.assertFalse(fields_off['ppu.enabled']['value'])
+            self.assertTrue(fields_off['ppu.enabled']['advanced'])
+            for sub in ('ppu.type', 'ppu.num_classes', 'ppu.conf_thres', 'ppu.activation', 'ppu.topk', 'ppu.layer'):
+                self.assertTrue(fields_off[sub]['advanced'])
+                self.assertFalse(fields_off[sub]['visible'])
+
+            ws.config['ppu']['enabled'] = True
+            fields_on = {f['key']: f for f in ws_service.serialize_fields(ws)}
+            for sub in ('ppu.type', 'ppu.num_classes', 'ppu.conf_thres', 'ppu.activation', 'ppu.topk', 'ppu.layer'):
+                self.assertTrue(fields_on[sub]['visible'])
+
+            # Disabled PPU passes even with empty layer and omits ppu in dx_config.json
+            self.assertIsNone(adapter.config_error({'target': {'npu': 'DX-M1'}, 'ppu': {'enabled': False, 'layer': ''}}))
+            dx_off = build_dxcom_config(
+                input_name='images',
+                input_shape=[1, 3, 640, 640],
+                height=640,
+                width=640,
+                dataset_dir=Path('/tmp/ds'),
+                calibration_method='ema',
+                calibration_num=32,
+                ppu={'enabled': False, 'type': 1, 'layer': ''},
+            )
+            self.assertNotIn('ppu', dx_off)
+
+            # Valid enabled PPU (types 1/2 list of heads & type 0 dict)
+            valid_list = '[{"cls_conf": ["/head/Sigmoid"], "bbox": ["/head/Reshape"]}]'
+            self.assertIsNone(
+                adapter.config_error({
+                    'target': {'npu': 'DX-M1'},
+                    'ppu': {'enabled': True, 'type': 1, 'num_classes': 80, 'conf_thres': 0.25, 'activation': 'Sigmoid', 'topk': 100, 'layer': valid_list},
+                })
+            )
+            self.assertIsNone(
+                adapter.config_error({
+                    'target': {'npu': 'DX-M1'},
+                    'ppu': {'enabled': True, 'type': 0, 'num_classes': 80, 'conf_thres': 0.25, 'activation': 'None', 'topk': 100, 'layer': '{"cls_conf": {"name": ["a"], "num_anchors": 3}}'},
+                })
+            )
+
+            # Invalid enabled PPU configs fail with actionable errors
+            for bad_ppu in (
+                {'enabled': True, 'type': 1, 'layer': ''},
+                {'enabled': True, 'type': 1, 'layer': '{not json'},
+                {'enabled': True, 'type': 1, 'layer': '[{"cls_conf": ["a"]}]'},
+                {'enabled': True, 'type': 2, 'layer': '{"cls_conf": ["a"], "bbox": ["b"]}'},
+                {'enabled': True, 'type': 0, 'layer': valid_list},
+                {'enabled': True, 'type': 9, 'layer': valid_list},
+                {'enabled': True, 'type': 1, 'num_classes': 0, 'layer': valid_list},
+                {'enabled': True, 'type': 1, 'conf_thres': 1.5, 'layer': valid_list},
+                {'enabled': True, 'type': 1, 'activation': 'ReLU', 'layer': valid_list},
+                {'enabled': True, 'type': 1, 'topk': 0, 'layer': valid_list},
+            ):
+                self.assertIsNotNone(
+                    adapter.config_error({'target': {'npu': 'DX-M1'}, 'ppu': bad_ppu}),
+                    msg=f'Expected config_error for {bad_ppu!r}',
+                )
+
+            # summarize_settings surfaces PPU type when enabled
+            self.assertNotIn('PPU', adapter.summarize_settings({'target': {'npu': 'DX-M1'}, 'calibration': {'method': 'ema'}}))
+            self.assertIn(
+                'PPU (YOLOV8)',
+                adapter.summarize_settings({'target': {'npu': 'DX-M1'}, 'calibration': {'method': 'ema'}, 'ppu': {'enabled': True, 'type': 2}}),
+            )
+
+            # build_dxcom_config emits dx_com-compatible ppu block
+            dx_on = build_dxcom_config(
+                input_name='images',
+                input_shape=[1, 3, 640, 640],
+                height=640,
+                width=640,
+                dataset_dir=Path('/tmp/ds'),
+                calibration_method='ema',
+                calibration_num=32,
+                ppu={'enabled': True, 'type': 2, 'num_classes': 20, 'conf_thres': 0.3, 'activation': 'Sigmoid', 'topk': 50, 'layer': valid_list},
+            )
+            self.assertEqual(
+                dx_on['ppu'],
+                {
+                    'type': 2,
+                    'num_classes': 20,
+                    'conf_thres': 0.3,
+                    'activation': 'Sigmoid',
+                    'topk': 50,
+                    'layer': [{'cls_conf': ['/head/Sigmoid'], 'bbox': ['/head/Reshape']}],
+                },
+            )
+
     def test_f05_effective_precision_and_target_validation(self):
         # 1. QaiHubAdapter does not expose unused calibration or quantization controls
         qai = QaiHubAdapter()
