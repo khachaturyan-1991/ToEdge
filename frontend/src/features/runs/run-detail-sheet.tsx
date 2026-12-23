@@ -72,7 +72,7 @@ function RunDetailBody({ run }: { run: RunDetail }) {
                 </StatusIndicator>
               )}
               {run.provenance.fallback_warning && (
-                <p className="text-xs text-amber-700 dark:text-amber-400">{run.provenance.fallback_warning}</p>
+                <p className="text-xs text-yellow-700 dark:text-yellow-400">{run.provenance.fallback_warning}</p>
               )}
               {run.provenance.scope_note && <p className="text-muted-foreground text-xs">{run.provenance.scope_note}</p>}
             </div>

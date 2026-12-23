@@ -232,7 +232,7 @@ function ConfigFieldControl({
       <FieldControl id={id} slug={slug} field={field} disabled={disabled} onChange={onChange} scriptRefreshKey={scriptRefreshKey} />
       {field.help && <FieldDescription>{field.help}</FieldDescription>}
       {field.warning && (
-        <p role="status" className="text-xs text-amber-700 dark:text-amber-400">
+        <p role="status" className="text-xs text-yellow-700 dark:text-yellow-400">
           {field.warning}
         </p>
       )}

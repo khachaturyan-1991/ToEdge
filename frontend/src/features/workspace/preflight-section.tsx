@@ -76,7 +76,7 @@ export function PreflightControl({ ws }: { ws: Workspace }) {
         />
       </div>
       {eff?.differs && (
-        <p className="text-xs text-amber-700 dark:text-amber-400">
+        <p className="text-xs text-yellow-700 dark:text-yellow-400">
           Effective optimization level: {eff.effective_optimization_level} (requested {eff.requested_optimization_level},{" "}
           {eff.execution_mode.toUpperCase()})
           {eff.reasons.length ? ` — ${eff.reasons.join(" ")}` : ""}

@@ -168,12 +168,12 @@ export function AnalyticsSection({
         {summary && (
           <div className="flex flex-wrap gap-1.5">
             {snap.is_stale && (
-              <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">
+              <Badge variant="outline" className="border-yellow-500/50 text-yellow-700 dark:text-yellow-400">
                 Stale: {snap.stale_reasons.join("; ") || "inputs changed"}
               </Badge>
             )}
             {isSynthetic && (
-              <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">
+              <Badge variant="outline" className="border-yellow-500/50 text-yellow-700 dark:text-yellow-400">
                 Synthetic calibration — accuracy unvalidated
               </Badge>
             )}
@@ -184,7 +184,7 @@ export function AnalyticsSection({
               <Badge variant="secondary">Reused calibration set</Badge>
             )}
             {isLimited && (
-              <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">
+              <Badge variant="outline" className="border-yellow-500/50 text-yellow-700 dark:text-yellow-400">
                 Limited diagnostic (&lt; 64 samples)
               </Badge>
             )}
@@ -192,7 +192,7 @@ export function AnalyticsSection({
               <Badge variant="outline">SNR summary unavailable — open HTML report</Badge>
             )}
             {!snap.is_stale && summary.coverage_status === "partial" && (
-              <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">
+              <Badge variant="outline" className="border-yellow-500/50 text-yellow-700 dark:text-yellow-400">
                 Partial SNR coverage ({summary.analyzed_layers ?? 0}/{summary.total_layers ?? 0} layers)
               </Badge>
             )}
@@ -205,7 +205,7 @@ export function AnalyticsSection({
               )}
             {!snap.is_stale &&
               lowLayers.slice(0, 6).map((l) => (
-                <Badge key={l.name} variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">
+                <Badge key={l.name} variant="outline" className="border-yellow-500/50 text-yellow-700 dark:text-yellow-400">
                   {l.name}: {l.snr_db.toFixed(1)} dB{l.worst_output ? ` (${l.worst_output})` : ""}
                 </Badge>
               ))}
@@ -236,7 +236,7 @@ export function AnalyticsSection({
           </div>
         )}
         {sugLines.length === 0 && sugNote && (
-          <p className="text-xs text-amber-700 dark:text-amber-400">{sugNote}</p>
+          <p className="text-xs text-yellow-700 dark:text-yellow-400">{sugNote}</p>
         )}
 
         {snap.logs && (

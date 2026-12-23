@@ -75,7 +75,7 @@ export function ScriptFileControl({
           </Button>
         )}
         {payload?.changed && (
-          <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">
+          <Badge variant="outline" className="border-yellow-500/50 text-yellow-700 dark:text-yellow-400">
             Modified by UI settings
           </Badge>
         )}

@@ -3,7 +3,7 @@ import { cn } from "@/lib/utils"
 
 const DOT: Record<Tone, string> = {
   success: "bg-emerald-500",
-  warning: "bg-amber-500",
+  warning: "bg-yellow-500",
   danger: "bg-red-500",
   info: "bg-blue-500",
   neutral: "bg-muted-foreground/40",

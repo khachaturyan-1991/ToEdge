@@ -52,7 +52,7 @@ function readinessChecks(ws: Workspace): { label: string; state: CheckState; det
 const CHECK_ICON = {
   ok: <Check className="text-foreground size-3.5" aria-label="Ready" />,
   missing: <X className="text-destructive size-3.5" aria-label="Missing" />,
-  warn: <Minus className="size-3.5 text-amber-600 dark:text-amber-500" aria-label="Optional" />,
+  warn: <Minus className="size-3.5 text-yellow-600 dark:text-yellow-500" aria-label="Optional" />,
 }
 
 export function ExportPanel({ ws }: { ws: Workspace }) {
@@ -301,7 +301,7 @@ function RunResult({ metrics: m }: { metrics: ExportMetrics | null }) {
         <Metric label="Latency" value={formatLatency(m.latency_ms)} />
       </dl>
       {m.label && <p className="text-muted-foreground text-xs">{m.label}</p>}
-      {m.fallback_warning && <p className="text-xs text-amber-700 dark:text-amber-400">{m.fallback_warning}</p>}
+      {m.fallback_warning && <p className="text-xs text-yellow-700 dark:text-yellow-400">{m.fallback_warning}</p>}
       {m.scope_note && <p className="text-muted-foreground text-xs">{m.scope_note}</p>}
     </div>
   )
