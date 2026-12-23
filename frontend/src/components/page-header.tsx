@@ -16,7 +16,7 @@ export function PageHeader({
     <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
       <div className="flex min-w-0 items-center gap-4">
         {icon && (
-          <div className="bg-primary text-primary-foreground flex size-12 shrink-0 items-center justify-center rounded-full [&_svg]:size-5">
+          <div className="bg-primary/15 text-primary-text dark:bg-primary dark:text-primary-foreground flex size-12 shrink-0 items-center justify-center rounded-full [&_svg]:size-5">
             {icon}
           </div>
         )}
