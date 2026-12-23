@@ -1,9 +1,9 @@
-import { ChevronDown, RotateCcw, Search, X } from "lucide-react"
+import { RotateCcw, Search, SlidersHorizontal, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
+import { CollapsibleCard, CollapsiblePill } from "@/components/collapsible-card"
 import { Section } from "@/components/section"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -77,56 +77,56 @@ export function ConfigSections({
       ))}
 
       {(advanced.length > 0 || ws?.vendor.supports_preflight) && (
-        <Collapsible defaultOpen={false} className="group/adv">
-          <CollapsibleTrigger className="hover:bg-muted/40 focus-visible:bg-muted/40 flex w-full items-center gap-3 px-5 py-4 text-left transition-colors outline-none">
-            <span className="flex-1 text-sm font-medium">Advanced</span>
-            <span className="text-muted-foreground text-xs">
-              {advancedModified ? `${advancedModified} changed from default` : "Defaults"}
-            </span>
-            <ChevronDown
-              className="text-muted-foreground size-4 transition-transform group-data-[state=open]/adv:rotate-180"
-              aria-hidden
-            />
-          </CollapsibleTrigger>
-          <CollapsibleContent className="space-y-6 px-5 pb-6">
-            {advanced.length > 0 && (
-              <div className="relative">
-                <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2" aria-hidden />
-                <Input
-                  type="search"
-                  value={advQuery}
-                  onChange={(e) => setAdvQuery(e.target.value)}
-                  placeholder="Filter advanced flags by label, key, or help…"
-                  aria-label="Filter advanced vendor flags"
-                  className="h-8 pr-8 pl-8 text-xs"
-                />
-                {advQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setAdvQuery("")}
-                    aria-label="Clear filter"
-                    className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2 -translate-y-1/2 p-0.5"
-                  >
-                    <X className="size-3.5" aria-hidden />
-                  </button>
-                )}
-              </div>
-            )}
-            {filteredAdvanced.length > 0 ? (
-              filteredAdvanced.map(([section, sectionFields]) => (
-                <div key={section} className="space-y-4">
-                  <h3 className="text-muted-foreground text-xs font-medium">{section}</h3>
-                  <FieldGrid slug={slug} fields={sectionFields} disabled={disabled} onChange={onChange} scriptRefreshKey={scriptRefreshKey} />
-                </div>
-              ))
+        <CollapsibleCard
+          icon={<SlidersHorizontal className="size-4" aria-hidden />}
+          title="Advanced"
+          subtitle="Vendor-specific toolchain flags and compiler parameters"
+          badges={
+            advancedModified > 0 ? (
+              <CollapsiblePill tone="highlight">{advancedModified} changed from default</CollapsiblePill>
             ) : (
-              normalizedAdvQuery && (
-                <p className="text-muted-foreground text-xs">No advanced flags match &ldquo;{advQuery.trim()}&rdquo;.</p>
-              )
-            )}
-            {ws?.vendor.supports_preflight && <PreflightControl ws={ws} />}
-          </CollapsibleContent>
-        </Collapsible>
+              <CollapsiblePill tone="neutral">Defaults</CollapsiblePill>
+            )
+          }
+          contentClassName="space-y-6"
+        >
+          {advanced.length > 0 && (
+            <div className="relative">
+              <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2" aria-hidden />
+              <Input
+                type="search"
+                value={advQuery}
+                onChange={(e) => setAdvQuery(e.target.value)}
+                placeholder="Filter advanced flags by label, key, or help…"
+                aria-label="Filter advanced vendor flags"
+                className="h-8 pr-8 pl-8 text-xs"
+              />
+              {advQuery && (
+                <button
+                  type="button"
+                  onClick={() => setAdvQuery("")}
+                  aria-label="Clear filter"
+                  className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2 -translate-y-1/2 p-0.5"
+                >
+                  <X className="size-3.5" aria-hidden />
+                </button>
+              )}
+            </div>
+          )}
+          {filteredAdvanced.length > 0 ? (
+            filteredAdvanced.map(([section, sectionFields]) => (
+              <div key={section} className="space-y-4">
+                <h3 className="text-muted-foreground text-xs font-medium">{section}</h3>
+                <FieldGrid slug={slug} fields={sectionFields} disabled={disabled} onChange={onChange} scriptRefreshKey={scriptRefreshKey} />
+              </div>
+            ))
+          ) : (
+            normalizedAdvQuery && (
+              <p className="text-muted-foreground text-xs">No advanced flags match &ldquo;{advQuery.trim()}&rdquo;.</p>
+            )
+          )}
+          {ws?.vendor.supports_preflight && <PreflightControl ws={ws} />}
+        </CollapsibleCard>
       )}
     </>
   )

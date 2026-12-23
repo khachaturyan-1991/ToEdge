@@ -1,10 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { ChevronDown, ExternalLink, Sparkles, Square, Terminal } from "lucide-react"
+import { Activity, ExternalLink, Sparkles, Square, Terminal } from "lucide-react"
 import { Link } from "react-router"
 import { toast } from "sonner"
 
+import { CollapsibleCard, CollapsiblePill } from "@/components/collapsible-card"
 import { LogViewer } from "@/components/log-viewer"
-import { StatusIndicator } from "@/components/status-indicator"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -95,34 +95,37 @@ export function AnalyticsSection({
   const analyticsFields = fields.filter((f) => f.visible && f.type !== "analytics_panel")
 
   return (
-    <Collapsible defaultOpen={snap.is_running} className="group/analytics">
-      <CollapsibleTrigger className="hover:bg-muted/40 focus-visible:bg-muted/40 flex w-full items-center gap-3 px-5 py-4 text-left transition-colors outline-none">
-        <span className="flex-1 text-sm font-medium">Layer noise & sensitivity analysis</span>
-        {snap.is_running ? (
-          <StatusIndicator tone="info">Analyzing</StatusIndicator>
+    <CollapsibleCard
+      icon={<Activity className="size-4" aria-hidden />}
+      title="Layer noise & sensitivity analysis"
+      subtitle="Per-layer quantization noise and layer sensitivity evaluation"
+      accent={snap.is_stale ? "warning" : "default"}
+      defaultOpen={snap.is_running}
+      badges={
+        snap.is_running ? (
+          <CollapsiblePill tone="info">Analyzing</CollapsiblePill>
         ) : snap.is_stale ? (
-          <StatusIndicator tone="warning">Stale</StatusIndicator>
+          <>
+            <CollapsiblePill tone="warning">Stale</CollapsiblePill>
+            <CollapsiblePill tone="neutral">Rerun recommended</CollapsiblePill>
+          </>
         ) : snap.report_exists ? (
-          <StatusIndicator tone="success">Report ready</StatusIndicator>
+          <CollapsiblePill tone="success">Report ready</CollapsiblePill>
         ) : (
-          <StatusIndicator tone="neutral">Not run</StatusIndicator>
-        )}
-        <ChevronDown
-          className="text-muted-foreground size-4 transition-transform group-data-[state=open]/analytics:rotate-180"
-          aria-hidden
+          <CollapsiblePill tone="neutral">Not run</CollapsiblePill>
+        )
+      }
+    >
+      <p className="text-muted-foreground text-xs">{formatSampleStatus(summary)}</p>
+      {analyticsFields.length > 0 && (
+        <FieldGrid
+          slug={slug}
+          fields={analyticsFields}
+          disabled={disabled || snap.is_running}
+          onChange={onChange}
+          scriptRefreshKey=""
         />
-      </CollapsibleTrigger>
-      <CollapsibleContent className="space-y-4 px-5 pb-5">
-        <p className="text-muted-foreground text-xs">{formatSampleStatus(summary)}</p>
-        {analyticsFields.length > 0 && (
-          <FieldGrid
-            slug={slug}
-            fields={analyticsFields}
-            disabled={disabled || snap.is_running}
-            onChange={onChange}
-            scriptRefreshKey=""
-          />
-        )}
+      )}
         <div className="space-y-3">
         {!snap.analytics_image_ready && (
           <Alert>
@@ -250,7 +253,6 @@ export function AnalyticsSection({
           </Collapsible>
         )}
         </div>
-      </CollapsibleContent>
-    </Collapsible>
+    </CollapsibleCard>
   )
 }

@@ -1,14 +1,14 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { ArrowLeft, ChevronDown, Download, Upload } from "lucide-react"
+import { ArrowLeft, Download, Image as ImageIcon, Upload } from "lucide-react"
 import { useCallback, useRef } from "react"
 import { Link, useParams } from "react-router"
 import { toast } from "sonner"
 
+import { CollapsibleCard, CollapsiblePill } from "@/components/collapsible-card"
 import { PageHeader } from "@/components/page-header"
 import { Panel, Section } from "@/components/section"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
@@ -233,51 +233,72 @@ function WorkspaceContent({ ws }: { ws: Workspace }) {
       )}
 
       <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
-        <Panel>
-          {ws.vendor.uses_local_calibration ? (
-            <div className="grid grid-cols-1 divide-y lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:divide-x lg:divide-y-0">
+        <div className="space-y-4">
+          <Panel>
+            {ws.vendor.uses_local_calibration ? (
+              <div className="grid grid-cols-1 divide-y lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:divide-x lg:divide-y-0">
+                <ModelSection ws={ws} disabled={locked} />
+                <CalibrationSection ws={ws} disabled={locked} />
+              </div>
+            ) : (
               <ModelSection ws={ws} disabled={locked} />
-              <CalibrationSection ws={ws} disabled={locked} />
-            </div>
-          ) : (
-            <ModelSection ws={ws} disabled={locked} />
-          )}
-          {targetFields.length > 0 && (
-            <Section title="Target" meta={<ModifiedCount fields={targetFields} />}>
-              <FieldGrid
-                slug={ws.vendor.slug}
-                fields={targetFields}
-                disabled={locked}
-                onChange={onFieldChange}
-                scriptRefreshKey=""
-              />
-            </Section>
-          )}
-          {preprocessingFields.length > 0 && (
-            <Collapsible defaultOpen={false} className="group/prep">
-              <CollapsibleTrigger className="hover:bg-muted/40 focus-visible:bg-muted/40 flex w-full items-center gap-3 px-5 py-4 text-left transition-colors outline-none">
-                <span className="flex-1 text-sm font-medium">Image Preprocessing</span>
-                {preprocessingFields.some((f) => f.modified) ? (
-                  <ModifiedCount fields={preprocessingFields} />
-                ) : (
-                  <span className="text-muted-foreground text-xs">Defaults</span>
-                )}
-                <ChevronDown
-                  className="text-muted-foreground size-4 transition-transform group-data-[state=open]/prep:rotate-180"
-                  aria-hidden
-                />
-              </CollapsibleTrigger>
-              <CollapsibleContent className="space-y-4 px-5 pb-5">
+            )}
+            {targetFields.length > 0 && (
+              <Section title="Target" meta={<ModifiedCount fields={targetFields} />}>
                 <FieldGrid
                   slug={ws.vendor.slug}
-                  fields={preprocessingFields}
+                  fields={targetFields}
                   disabled={locked}
                   onChange={onFieldChange}
                   scriptRefreshKey=""
                 />
-                {ws.vendor.uses_local_calibration && <PreprocessingPreview ws={ws} />}
-              </CollapsibleContent>
-            </Collapsible>
+              </Section>
+            )}
+            {outputFields.length > 0 && (
+              <Section title="Output" meta={<ModifiedCount fields={outputFields} />}>
+                <FieldGrid
+                  slug={ws.vendor.slug}
+                  fields={outputFields}
+                  disabled={locked}
+                  onChange={onFieldChange}
+                  scriptRefreshKey=""
+                />
+              </Section>
+            )}
+          </Panel>
+          {preprocessingFields.length > 0 && (
+            <CollapsibleCard
+              icon={<ImageIcon className="size-4" aria-hidden />}
+              title="Image Preprocessing"
+              subtitle={
+                [
+                  preprocessingFields.find((f) => f.key.endsWith("resize_strategy"))?.value,
+                  preprocessingFields.find((f) => f.key.endsWith("color_format"))?.value,
+                  ws.fields.find((f) => f.key === "calibration.normalization.preset")?.value,
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || "Resize, color format, and normalization settings"
+              }
+              badges={
+                (() => {
+                  const modCount = preprocessingFields.filter((f) => f.modified).length
+                  return modCount > 0 ? (
+                    <CollapsiblePill tone="highlight">{modCount} changed from default</CollapsiblePill>
+                  ) : (
+                    <CollapsiblePill tone="neutral">Defaults</CollapsiblePill>
+                  )
+                })()
+              }
+            >
+              <FieldGrid
+                slug={ws.vendor.slug}
+                fields={preprocessingFields}
+                disabled={locked}
+                onChange={onFieldChange}
+                scriptRefreshKey=""
+              />
+              {ws.vendor.uses_local_calibration && <PreprocessingPreview ws={ws} />}
+            </CollapsibleCard>
           )}
           <AnalyticsSection
             ws={ws}
@@ -293,18 +314,7 @@ function WorkspaceContent({ ws }: { ws: Workspace }) {
             disabled={locked}
             onChange={onFieldChange}
           />
-          {outputFields.length > 0 && (
-            <Section title="Output" meta={<ModifiedCount fields={outputFields} />}>
-              <FieldGrid
-                slug={ws.vendor.slug}
-                fields={outputFields}
-                disabled={locked}
-                onChange={onFieldChange}
-                scriptRefreshKey=""
-              />
-            </Section>
-          )}
-        </Panel>
+        </div>
 
         <div className="contents xl:sticky xl:top-18 xl:block xl:space-y-4">
           <div className="order-first xl:order-none">
