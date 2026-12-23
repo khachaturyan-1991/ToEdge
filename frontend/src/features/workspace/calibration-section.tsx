@@ -8,6 +8,7 @@ import { StatusIndicator } from "@/components/status-indicator"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
 import { Spinner } from "@/components/ui/spinner"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { queryKeys } from "@/hooks/queries"
 import { api, errorMessage } from "@/lib/api"
 import type { Workspace } from "@/lib/types"
@@ -139,7 +140,7 @@ export function CalibrationSection({ ws, disabled }: { ws: Workspace; disabled: 
   return (
     <Section
       title="Calibration data"
-      description={uploaded ? "PNG or JPEG images used for quantization." : ws.calibration.summary}
+      description={uploaded ? "Calibration set for quantization" : ws.calibration.summary}
       meta={
         uploaded ? (
           <StatusIndicator tone="success">Uploaded</StatusIndicator>
@@ -191,6 +192,29 @@ export function CalibrationSection({ ws, disabled }: { ws: Workspace; disabled: 
       </div>
 
       {busy && <Progress value={Math.round((progress ?? 0) * 100)} className="h-1" aria-label="Upload progress" />}
+
+      {uploaded && (
+        <div className="overflow-x-auto rounded-md border">
+          <Table>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead className="h-8 text-xs">Mean (RGB)</TableHead>
+                <TableHead className="h-8 text-xs">Std (RGB)</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              <TableRow className="hover:bg-transparent">
+                <TableCell className="font-mono text-xs tabular-nums">
+                  {ws.calibration.stats ? ws.calibration.stats.mean_rgb.map((v) => v.toFixed(1)).join(", ") : "—"}
+                </TableCell>
+                <TableCell className="font-mono text-xs tabular-nums">
+                  {ws.calibration.stats ? ws.calibration.stats.std_rgb.map((v) => v.toFixed(1)).join(", ") : "—"}
+                </TableCell>
+              </TableRow>
+            </TableBody>
+          </Table>
+        </div>
+      )}
     </Section>
   )
 }

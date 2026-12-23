@@ -16,7 +16,7 @@ export function Section({
 }) {
   return (
     <section className={cn("space-y-4 p-5", className)}>
-      <header className="flex items-start justify-between gap-4">
+      <header className="flex items-start justify-between gap-4 lg:min-h-11">
         <div className="min-w-0 space-y-1">
           <h2 className="text-sm font-medium">{title}</h2>
           {description && <p className="text-muted-foreground text-sm">{description}</p>}

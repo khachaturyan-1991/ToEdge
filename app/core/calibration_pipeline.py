@@ -22,6 +22,73 @@ CalibrationFormat = Literal["individual_nchw_float", "individual_nhwc_float", "s
 CalibrationSource = Literal["uploaded", "synthetic", "none"]
 InputLayout = Literal["NCHW", "NHWC"]
 CALIBRATION_SPEC_FILENAME = ".calibration_spec.json"
+CALIBRATION_STATS_FILENAME = ".calibration_stats.json"
+
+
+def compute_and_save_calibration_stats(cal_dir: Path) -> dict[str, list[float]] | None:
+    """Compute per-channel RGB mean/std (0–255 scale, 1 decimal) for uploaded images and persist them."""
+    images_dir = cal_dir / "images"
+    stats_path = cal_dir / CALIBRATION_STATS_FILENAME
+    image_paths = sorted(
+        p for p in images_dir.iterdir() if p.is_file() and p.suffix.lower() in ALLOWED_IMAGE_EXTS
+    ) if images_dir.is_dir() else []
+
+    if not image_paths:
+        stats_path.unlink(missing_ok=True)
+        return None
+
+    sum_c = np.zeros(3, dtype=np.float64)
+    sum_sq_c = np.zeros(3, dtype=np.float64)
+    pixel_count = 0
+
+    for img_path in image_paths:
+        with Image.open(img_path) as img:
+            arr = np.asarray(img.convert("RGB"), dtype=np.float64)
+        flat = arr.reshape(-1, 3)
+        sum_c += flat.sum(axis=0)
+        sum_sq_c += np.square(flat).sum(axis=0)
+        pixel_count += flat.shape[0]
+
+    if pixel_count <= 0:
+        stats_path.unlink(missing_ok=True)
+        return None
+
+    mean = sum_c / pixel_count
+    var = np.maximum(sum_sq_c / pixel_count - mean * mean, 0.0)
+    std = np.sqrt(var)
+    stats = {
+        "mean_rgb": [round(float(x), 1) for x in mean],
+        "std_rgb": [round(float(x), 1) for x in std],
+    }
+    stats_path.write_text(json.dumps(stats, indent=2), encoding="utf-8")
+    return stats
+
+
+def load_calibration_stats(cal_dir: Path) -> dict[str, list[float]] | None:
+    """Load persisted calibration RGB stats without recomputing from images."""
+    stats_path = cal_dir / CALIBRATION_STATS_FILENAME
+    if not stats_path.is_file():
+        return None
+    try:
+        data = json.loads(stats_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    mean_rgb = data.get("mean_rgb")
+    std_rgb = data.get("std_rgb")
+    if (
+        isinstance(mean_rgb, list)
+        and isinstance(std_rgb, list)
+        and len(mean_rgb) == 3
+        and len(std_rgb) == 3
+        and all(isinstance(v, (int, float)) for v in (*mean_rgb, *std_rgb))
+    ):
+        return {
+            "mean_rgb": [float(v) for v in mean_rgb],
+            "std_rgb": [float(v) for v in std_rgb],
+        }
+    return None
 DEFAULT_SYNTHETIC_SAMPLES = 32
 SYNTHETIC_CALIBRATION_BADGE = "Synthetic calibration — accuracy degraded"
 

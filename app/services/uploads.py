@@ -212,6 +212,9 @@ def publish_calibration(ws: Workspace, staging_dir: Path) -> int:
     backup_dir = dest_dir.parent / f".calibration_backup_{uuid4().hex}"
     try:
         processed = adapter.prepare_calibration(ws.config, staging_dir)
+        from app.core.calibration_pipeline import compute_and_save_calibration_stats
+
+        compute_and_save_calibration_stats(staging_dir)
         if dest_dir.exists():
             dest_dir.rename(backup_dir)
         try:
@@ -233,11 +236,16 @@ def publish_calibration(ws: Workspace, staging_dir: Path) -> int:
 
 def calibration_status(ws: Workspace) -> dict:
     """Describe the uploaded calibration set (or that synthetic data will be generated)."""
-    from app.core.calibration_pipeline import detect_calibration_source
+    from app.core.calibration_pipeline import detect_calibration_source, load_calibration_stats
 
     adapter = ws.adapter
     if not adapter.uses_local_calibration:
-        return {"source": "not_required", "summary": "This vendor does not use local calibration data.", "image_count": 0}
+        return {
+            "source": "not_required",
+            "summary": "This vendor does not use local calibration data.",
+            "image_count": 0,
+            "stats": None,
+        }
     cal_dir = adapter.cmon_dir / "calibration"
     source = detect_calibration_source(cal_dir)
     images = [p for p in (cal_dir / "images").glob("*") if p.suffix.lower() in ALLOWED_IMAGE_EXTS] if (cal_dir / "images").is_dir() else []
@@ -250,4 +258,5 @@ def calibration_status(ws: Workspace) -> dict:
             summary = f"{len(list(cal_dir.glob('*.npy')))} .npy file(s) in calibration/."
     else:
         summary = "No calibration images uploaded. Synthetic calibration data will be generated, which is fine for smoke tests only."
-    return {"source": source or "none", "summary": summary, "image_count": len(images)}
+    stats = load_calibration_stats(cal_dir) if source == "uploaded" and images else None
+    return {"source": source or "none", "summary": summary, "image_count": len(images), "stats": stats}

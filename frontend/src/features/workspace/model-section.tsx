@@ -46,13 +46,6 @@ export function ModelSection({ ws, disabled }: { ws: Workspace; disabled: boolea
 
   return (
     <Section title="Model" description="input onnx model">
-      <div className="flex items-center gap-2">
-        <Switch id="simplify" size="sm" checked={simplify} onCheckedChange={setSimplify} disabled={disabled} />
-        <Label htmlFor="simplify" className="text-muted-foreground text-xs font-normal">
-          Use simplified onnx
-        </Label>
-      </div>
-
       <div className="flex flex-wrap items-center gap-3">
         <Button
           type="button"
@@ -113,6 +106,13 @@ export function ModelSection({ ws, disabled }: { ws: Workspace; disabled: boolea
       )}
 
       {ws.model.error && <p className="text-destructive text-sm">{ws.model.error}</p>}
+
+      <div className="flex items-center gap-2">
+        <Switch id="simplify" size="sm" checked={simplify} onCheckedChange={setSimplify} disabled={disabled} />
+        <Label htmlFor="simplify" className="text-muted-foreground text-xs font-normal">
+          Use simplified onnx
+        </Label>
+      </div>
     </Section>
   )
 }

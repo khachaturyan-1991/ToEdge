@@ -88,7 +88,12 @@ export type Workspace = {
   sdk: { version: string; options: string[]; installed: string[]; image: string; notice: string | null }
   load_warning: string | null
   model: { path: string | null; inputs: TensorInput[]; error: string | null }
-  calibration: { source: string; summary: string; image_count: number }
+  calibration: {
+    source: string
+    summary: string
+    image_count: number
+    stats?: { mean_rgb: number[]; std_rgb: number[] } | null
+  }
   fields: ConfigField[]
   advanced_modified: number
   readiness: { ready: boolean; reason: string | null }
