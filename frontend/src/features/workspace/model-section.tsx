@@ -45,7 +45,7 @@ export function ModelSection({ ws, disabled }: { ws: Workspace; disabled: boolea
   const busy = progress != null
 
   return (
-    <Section title="Model" description="A self-contained .onnx file. Inputs are read from the graph.">
+    <Section title="Model" description="input onnx model">
       <div className="flex items-center gap-2">
         <Switch id="simplify" size="sm" checked={simplify} onCheckedChange={setSimplify} disabled={disabled} />
         <Label htmlFor="simplify" className="text-muted-foreground text-xs font-normal">
@@ -58,6 +58,11 @@ export function ModelSection({ ws, disabled }: { ws: Workspace; disabled: boolea
           type="button"
           size="sm"
           variant={needsModel ? "default" : "outline"}
+          className={
+            needsModel
+              ? undefined
+              : "border-primary/30 bg-primary/12 text-primary hover:bg-primary/20 hover:text-primary dark:border-primary/35 dark:bg-primary/15 dark:hover:bg-primary/25"
+          }
           disabled={disabled || busy}
           onClick={() => inputRef.current?.click()}
         >

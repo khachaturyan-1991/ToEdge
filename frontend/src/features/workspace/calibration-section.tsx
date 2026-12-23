@@ -182,14 +182,9 @@ export function CalibrationSection({ ws, disabled }: { ws: Workspace; disabled: 
         {!hasValidModel ? (
           <span className="text-muted-foreground text-xs">Load a model first</span>
         ) : uploaded ? (
-          (() => {
-            const { uploaded: uploadedCount, used, limit } = calibrationCounts(ws)
-            return (
-              <span className="text-xs tabular-nums">
-                {uploadedCount} {uploadedCount === 1 ? "image" : "images"} uploaded · {used} used (limit {limit})
-              </span>
-            )
-          })()
+          <span className="text-xs tabular-nums">
+            {ws.calibration.image_count} {ws.calibration.image_count === 1 ? "image" : "images"}
+          </span>
         ) : (
           <span className="text-muted-foreground text-xs">Synthetic fallback (no images uploaded)</span>
         )}
