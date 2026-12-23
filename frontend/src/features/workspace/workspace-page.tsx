@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { ArrowLeft, ChevronDown, Download, Upload } from "lucide-react"
-import { useRef } from "react"
+import { useCallback, useRef } from "react"
 import { Link, useParams } from "react-router"
 import { toast } from "sonner"
 
@@ -21,6 +21,7 @@ import { CalibrationSection, PreprocessingPreview } from "./calibration-section"
 import { ConfigSections, FieldGrid, ModifiedCount } from "./config-sections"
 import { ExportPanel } from "./export-panel"
 import { ModelSection } from "./model-section"
+import { PendingSavesProvider, usePendingSaves } from "./pending-saves"
 
 export function WorkspacePage() {
   const { slug = "" } = useParams()
@@ -48,6 +49,19 @@ const HEADER_TARGET_KEYS = new Set(["target.soc", "hardware.hw_arch", "target.np
 
 function WorkspaceView({ ws }: { ws: Workspace }) {
   const update = useUpdateField(ws.vendor.slug)
+  const mutateField = useCallback(
+    (key: string, value: unknown) => update.mutateAsync({ key, value }),
+    [update],
+  )
+  return (
+    <PendingSavesProvider mutateField={mutateField}>
+      <WorkspaceContent ws={ws} />
+    </PendingSavesProvider>
+  )
+}
+
+function WorkspaceContent({ ws }: { ws: Workspace }) {
+  const { saving, saveField: onFieldChange } = usePendingSaves()
   const queryClient = useQueryClient()
   const recipeInputRef = useRef<HTMLInputElement>(null)
   const locked = ws.busy
@@ -85,7 +99,6 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
   const configFields = remainingFields.filter(
     (f) => !isTargetField(f) && !isPreprocessingField(f) && !isAnalyticsField(f) && !isOutputField(f),
   )
-  const onFieldChange = (key: string, value: unknown) => update.mutate({ key, value })
 
   return (
     <div className="space-y-8">
@@ -105,7 +118,7 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
               {targetField && (
                 <Select
                   value={String(targetField.value ?? targetField.default ?? "")}
-                  onValueChange={(v) => update.mutate({ key: targetField.key, value: v })}
+                  onValueChange={(v) => onFieldChange(targetField.key, v)}
                   disabled={locked || (targetField.options?.length ?? 0) < 2}
                 >
                   <SelectTrigger
@@ -130,7 +143,7 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
               {runtimeProfileField && (
                 <Select
                   value={String(runtimeProfileField.value ?? runtimeProfileField.default ?? "")}
-                  onValueChange={(v) => update.mutate({ key: runtimeProfileField.key, value: v })}
+                  onValueChange={(v) => onFieldChange(runtimeProfileField.key, v)}
                   disabled={locked || (runtimeProfileField.options?.length ?? 0) < 2}
                 >
                   <SelectTrigger
@@ -159,7 +172,7 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-muted-foreground mr-1 flex items-center gap-2 text-xs" aria-live="polite">
-              {update.isPending ? (
+              {saving ? (
                 <>
                   <Spinner className="size-3" /> Saving
                 </>

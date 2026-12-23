@@ -1,5 +1,5 @@
-import { ChevronDown, RotateCcw } from "lucide-react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { ChevronDown, RotateCcw, Search, X } from "lucide-react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { Section } from "@/components/section"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -12,6 +12,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import type { ConfigField, Workspace } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
+import { usePendingSaves } from "./pending-saves"
 import { PreflightControl } from "./preflight-section"
 import { ScriptFileControl } from "./script-section"
 
@@ -44,6 +45,23 @@ export function ConfigSections({
   )
   const basic = groupBySection(shown.filter((f) => !f.advanced))
   const advanced = groupBySection(shown.filter((f) => f.advanced))
+  const [advQuery, setAdvQuery] = useState("")
+  const normalizedAdvQuery = advQuery.trim().toLowerCase()
+  const filteredAdvanced = !normalizedAdvQuery
+    ? advanced
+    : advanced
+        .map(([section, sectionFields]) => {
+          const matchesSection = section.toLowerCase().includes(normalizedAdvQuery)
+          if (matchesSection) return [section, sectionFields] as [string, ConfigField[]]
+          const matched = sectionFields.filter(
+            (f) =>
+              f.label.toLowerCase().includes(normalizedAdvQuery) ||
+              f.key.toLowerCase().includes(normalizedAdvQuery) ||
+              (f.help ?? "").toLowerCase().includes(normalizedAdvQuery),
+          )
+          return [section, matched] as [string, ConfigField[]]
+        })
+        .filter(([, sectionFields]) => sectionFields.length > 0)
   const scriptRefreshKey = JSON.stringify(
     fields
       .filter((f) => f.key.startsWith("optimize."))
@@ -70,13 +88,42 @@ export function ConfigSections({
               aria-hidden
             />
           </CollapsibleTrigger>
-          <CollapsibleContent className="space-y-8 px-5 pb-6">
-            {advanced.map(([section, sectionFields]) => (
-              <div key={section} className="space-y-4">
-                <h3 className="text-muted-foreground text-xs font-medium">{section}</h3>
-                <FieldGrid slug={slug} fields={sectionFields} disabled={disabled} onChange={onChange} scriptRefreshKey={scriptRefreshKey} />
+          <CollapsibleContent className="space-y-6 px-5 pb-6">
+            {advanced.length > 0 && (
+              <div className="relative">
+                <Search className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2" aria-hidden />
+                <Input
+                  type="search"
+                  value={advQuery}
+                  onChange={(e) => setAdvQuery(e.target.value)}
+                  placeholder="Filter advanced flags by label, key, or help…"
+                  aria-label="Filter advanced vendor flags"
+                  className="h-8 pr-8 pl-8 text-xs"
+                />
+                {advQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setAdvQuery("")}
+                    aria-label="Clear filter"
+                    className="text-muted-foreground hover:text-foreground absolute top-1/2 right-2 -translate-y-1/2 p-0.5"
+                  >
+                    <X className="size-3.5" aria-hidden />
+                  </button>
+                )}
               </div>
-            ))}
+            )}
+            {filteredAdvanced.length > 0 ? (
+              filteredAdvanced.map(([section, sectionFields]) => (
+                <div key={section} className="space-y-4">
+                  <h3 className="text-muted-foreground text-xs font-medium">{section}</h3>
+                  <FieldGrid slug={slug} fields={sectionFields} disabled={disabled} onChange={onChange} scriptRefreshKey={scriptRefreshKey} />
+                </div>
+              ))
+            ) : (
+              normalizedAdvQuery && (
+                <p className="text-muted-foreground text-xs">No advanced flags match &ldquo;{advQuery.trim()}&rdquo;.</p>
+              )
+            )}
             {ws?.vendor.supports_preflight && <PreflightControl ws={ws} />}
           </CollapsibleContent>
         </Collapsible>
@@ -250,29 +297,55 @@ const SAVE_DELAY_MS = 500
 
 /** Text/number input that saves after typing pauses or on blur, and follows server-side changes otherwise. */
 function TextControl({ id, field, disabled, onChange, numeric }: { id: string; field: ConfigField; disabled: boolean; onChange: OnChange; numeric?: boolean }) {
+  const { registerFlusher } = usePendingSaves()
   const serverText = toText(field.value)
   const [text, setText] = useState(serverText)
   const [editing, setEditing] = useState(false)
   const [lastServerText, setLastServerText] = useState(serverText)
   const timer = useRef<number | undefined>(undefined)
+  const latestTextRef = useRef(serverText)
+  const editingRef = useRef(false)
+  const serverTextRef = useRef(serverText)
 
   // Follow server-side changes (e.g. dependent field updates) unless the user is mid-edit.
   if (serverText !== lastServerText) {
     setLastServerText(serverText)
     if (!editing) setText(serverText)
   }
+
+  useEffect(() => {
+    serverTextRef.current = serverText
+    if (!editingRef.current) {
+      latestTextRef.current = serverText
+    }
+  }, [serverText])
+
   useEffect(() => () => window.clearTimeout(timer.current), [])
 
-  const commit = (next: string) => {
-    window.clearTimeout(timer.current)
-    setEditing(false)
-    if (next === serverText) return
-    if (numeric) {
-      const n = Number(next)
-      if (next.trim() === "" || Number.isNaN(n)) return
-      onChange(field.key, n)
-    } else onChange(field.key, next)
-  }
+  const commit = useCallback(
+    (next: string): boolean => {
+      window.clearTimeout(timer.current)
+      editingRef.current = false
+      setEditing(false)
+      if (next === serverTextRef.current) return true
+      if (numeric) {
+        const n = Number(next)
+        if (next.trim() === "" || Number.isNaN(n)) return false
+        onChange(field.key, n)
+      } else {
+        onChange(field.key, next)
+      }
+      return true
+    },
+    [field.key, numeric, onChange],
+  )
+
+  useEffect(() => {
+    return registerFlusher(field.key, () => {
+      if (!editingRef.current) return true
+      return commit(latestTextRef.current)
+    })
+  }, [commit, field.key, registerFlusher])
 
   return (
     <Input
@@ -287,12 +360,14 @@ function TextControl({ id, field, disabled, onChange, numeric }: { id: string; f
       aria-invalid={field.warning ? true : undefined}
       onChange={(e) => {
         const next = e.target.value
+        latestTextRef.current = next
+        editingRef.current = true
         setText(next)
         setEditing(true)
         window.clearTimeout(timer.current)
         timer.current = window.setTimeout(() => commit(next), SAVE_DELAY_MS)
       }}
-      onBlur={() => editing && commit(text)}
+      onBlur={() => editingRef.current && commit(latestTextRef.current)}
     />
   )
 }

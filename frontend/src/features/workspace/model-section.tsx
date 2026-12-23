@@ -41,21 +41,28 @@ export function ModelSection({ ws, disabled }: { ws: Workspace; disabled: boolea
   })
 
   const fileName = ws.model.path?.split("/").pop()
+  const needsModel = !fileName || Boolean(ws.model.error)
   const busy = progress != null
 
   return (
     <Section title="Model" description="A self-contained .onnx file. Inputs are read from the graph.">
+      <div className="flex items-center gap-2">
+        <Switch id="simplify" size="sm" checked={simplify} onCheckedChange={setSimplify} disabled={disabled} />
+        <Label htmlFor="simplify" className="text-muted-foreground text-xs font-normal">
+          Use simplified onnx
+        </Label>
+      </div>
+
       <div className="flex flex-wrap items-center gap-3">
         <Button
           type="button"
           size="sm"
-          variant="outline"
-          className="border-primary/30 bg-primary/12 text-primary hover:bg-primary/20 hover:text-primary dark:border-primary/35 dark:bg-primary/15 dark:hover:bg-primary/25"
+          variant={needsModel ? "default" : "outline"}
           disabled={disabled || busy}
           onClick={() => inputRef.current?.click()}
         >
           {busy && <Spinner />}
-          {busy ? "Uploading…" : fileName ? "Replace" : "Load"}
+          {busy ? "Uploading…" : fileName ? "Replace" : "Upload ONNX"}
         </Button>
         <input
           ref={inputRef}
@@ -101,13 +108,6 @@ export function ModelSection({ ws, disabled }: { ws: Workspace; disabled: boolea
       )}
 
       {ws.model.error && <p className="text-destructive text-sm">{ws.model.error}</p>}
-
-      <div className="flex items-center gap-2">
-        <Switch id="simplify" size="sm" checked={simplify} onCheckedChange={setSimplify} disabled={disabled} />
-        <Label htmlFor="simplify" className="text-muted-foreground text-xs font-normal">
-          Use simplified onnx
-        </Label>
-      </div>
     </Section>
   )
 }

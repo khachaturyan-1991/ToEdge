@@ -1,5 +1,6 @@
-import { Check, ChevronDown, Minus, Play, Square, X } from "lucide-react"
-import { useEffect } from "react"
+import { useQueryClient } from "@tanstack/react-query"
+import { Check, ChevronDown, Download, Minus, Play, Square, X } from "lucide-react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Link } from "react-router"
 
 import { LogViewer } from "@/components/log-viewer"
@@ -11,7 +12,7 @@ import { Kbd, KbdGroup } from "@/components/ui/kbd"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
-import { useCancelExport, useExportStatus, useStartExport, useUpdateField } from "@/hooks/queries"
+import { queryKeys, useCancelExport, useExportStatus, useStartExport } from "@/hooks/queries"
 import { useNow } from "@/hooks/use-now"
 import { useRunParam } from "@/hooks/use-run-param"
 import { api } from "@/lib/api"
@@ -20,6 +21,9 @@ import { MOD_KEY } from "@/lib/keyboard"
 import { runStatusLabel, runStatusTone } from "@/lib/status"
 import type { ExportMetrics, Workspace } from "@/lib/types"
 import { cn } from "@/lib/utils"
+
+import { calibrationCounts } from "./calibration-section"
+import { usePendingSaves } from "./pending-saves"
 
 type CheckState = "ok" | "missing" | "warn"
 
@@ -35,10 +39,11 @@ function readinessChecks(ws: Workspace): { label: string; state: CheckState; det
   ]
   if (ws.vendor.uses_local_calibration) {
     const uploaded = ws.calibration.source === "uploaded"
+    const { uploaded: count, used } = calibrationCounts(ws)
     checks.push({
       label: "Calibration",
       state: uploaded ? "ok" : "warn",
-      detail: uploaded ? `${ws.calibration.image_count} images` : "Synthetic",
+      detail: uploaded ? `${count} uploaded · ${used} used` : "Synthetic",
     })
   }
   return checks
@@ -52,13 +57,19 @@ const CHECK_ICON = {
 
 export function ExportPanel({ ws }: { ws: Workspace }) {
   const slug = ws.vendor.slug
+  const queryClient = useQueryClient()
+  const { saveField, flushAndWait } = usePendingSaves()
   const { data: run = ws.export } = useExportStatus(slug, ws.export)
   const start = useStartExport(slug)
   const cancel = useCancelExport(slug)
-  const update = useUpdateField(slug)
+  const [starting, setStarting] = useState(false)
+  const startGuardRef = useRef(false)
   const running = run.status === "running"
   const finished = ["completed", "failed", "cancelled", "unknown"].includes(run.status)
+  const hasDownload = run.status === "completed" && Boolean(run.run_id)
   const canStart = ws.readiness.ready && !ws.busy && !running
+  const exportIsPrimary = canStart && !hasDownload && !run.orphaned
+  const exportBusy = starting || start.isPending
   const { openRun } = useRunParam()
   const now = useNow(running)
   const elapsed = run.started_at ? (run.finished_at ?? (running ? now : null)) : null
@@ -73,26 +84,44 @@ export function ExportPanel({ ws }: { ws: Workspace }) {
   const sdkRepo = ws.sdk.image.includes(":") ? ws.sdk.image.slice(0, ws.sdk.image.lastIndexOf(":")) : ws.sdk.image
   const sdkDetail = runtimeProfileField ? `${sdkRepo}:${activeSdkVersion}` : ws.sdk.image
 
-  // Cmd/Ctrl+Enter starts the export from anywhere in the workspace.
+  const handleStartExport = useCallback(async () => {
+    if (startGuardRef.current || !canStart || start.isPending) return
+    startGuardRef.current = true
+    setStarting(true)
+    try {
+      const saved = await flushAndWait()
+      if (!saved) return
+      const latest = queryClient.getQueryData<Workspace>(queryKeys.workspace(slug))
+      if (latest && (!latest.readiness.ready || latest.busy)) return
+      start.mutate()
+    } finally {
+      startGuardRef.current = false
+      setStarting(false)
+    }
+  }, [canStart, flushAndWait, queryClient, slug, start])
+
+  // Cmd/Ctrl+Enter starts the export from anywhere in the workspace after flushing pending saves.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && canStart && !start.isPending) {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && canStart && !exportBusy) {
         e.preventDefault()
-        start.mutate()
+        void handleStartExport()
       }
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [canStart, start])
+  }, [canStart, exportBusy, handleStartExport])
 
   return (
     <Panel>
       <div className="flex items-center justify-between gap-3 px-5 py-4">
         <h2 className="text-sm font-medium">Export</h2>
-        <StatusIndicator tone={runStatusTone(run.status)}>
-          {runStatusLabel(run.status)}
-          {duration && <span className="text-foreground font-mono tabular-nums">{running ? duration : `in ${duration}`}</span>}
-        </StatusIndicator>
+        {run.status !== "idle" && (
+          <StatusIndicator tone={runStatusTone(run.status)}>
+            {runStatusLabel(run.status)}
+            {duration && <span className="text-foreground font-mono tabular-nums">{running ? duration : `in ${duration}`}</span>}
+          </StatusIndicator>
+        )}
       </div>
 
       <ul className="space-y-2 px-5 py-4 text-sm">
@@ -111,8 +140,8 @@ export function ExportPanel({ ws }: { ws: Workspace }) {
           {showSdkSelector ? (
             <Select
               value={ws.sdk.version}
-              onValueChange={(v) => update.mutate({ key: "docker_version", value: v })}
-              disabled={ws.busy || running || update.isPending}
+              onValueChange={(v) => saveField("docker_version", v)}
+              disabled={ws.busy || running || exportBusy}
             >
               <SelectTrigger aria-label="SDK used for this export" className="ml-auto h-7 w-auto min-w-28 font-mono text-xs">
                 <SelectValue />
@@ -143,17 +172,42 @@ export function ExportPanel({ ws }: { ws: Workspace }) {
           </Alert>
         )}
 
+        {hasDownload && run.run_id && (
+          <Button asChild className="w-full">
+            <a href={api.downloadUrl(run.run_id)} download>
+              <Download /> Download model
+            </a>
+          </Button>
+        )}
+
         {running || run.orphaned ? (
           <Button variant="outline" className="w-full" onClick={() => cancel.mutate()} disabled={cancel.isPending}>
             {cancel.isPending ? <Spinner /> : <Square />} Cancel export
           </Button>
         ) : (
-          <Button className="w-full" disabled={!canStart || start.isPending} onClick={() => start.mutate()}>
-            {start.isPending ? <Spinner /> : <Play />} Export
+          <Button
+            variant={exportIsPrimary ? "default" : "outline"}
+            className="w-full"
+            disabled={!canStart || exportBusy}
+            onClick={() => void handleStartExport()}
+          >
+            {exportBusy ? <Spinner /> : <Play />} Export
             {canStart && (
               <KbdGroup className="ml-auto opacity-70">
-                <Kbd className="bg-primary-foreground/15 text-primary-foreground">{MOD_KEY}</Kbd>
-                <Kbd className="bg-primary-foreground/15 text-primary-foreground">↵</Kbd>
+                <Kbd
+                  className={
+                    exportIsPrimary ? "bg-primary-foreground/15 text-primary-foreground" : "bg-muted text-muted-foreground"
+                  }
+                >
+                  {MOD_KEY}
+                </Kbd>
+                <Kbd
+                  className={
+                    exportIsPrimary ? "bg-primary-foreground/15 text-primary-foreground" : "bg-muted text-muted-foreground"
+                  }
+                >
+                  ↵
+                </Kbd>
               </KbdGroup>
             )}
           </Button>
@@ -172,7 +226,7 @@ export function ExportPanel({ ws }: { ws: Workspace }) {
           </div>
         )}
 
-        {!running && !ws.readiness.ready && ws.readiness.reason && (
+        {!running && !ws.readiness.ready && ws.readiness.reason && ws.model.path && !ws.model.error && (
           <p className="text-muted-foreground text-xs">{ws.readiness.reason}</p>
         )}
 
@@ -195,13 +249,6 @@ export function ExportPanel({ ws }: { ws: Workspace }) {
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
             {run.run_id && run.status === "completed" && (
               <>
-                <a
-                  href={api.downloadUrl(run.run_id)}
-                  download
-                  className="text-foreground font-medium underline-offset-4 hover:underline"
-                >
-                  Download model
-                </a>
                 <a
                   href={api.historyRecipeUrl(run.run_id)}
                   download

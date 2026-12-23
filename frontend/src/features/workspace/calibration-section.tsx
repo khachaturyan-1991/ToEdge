@@ -14,6 +14,16 @@ import type { Workspace } from "@/lib/types"
 
 const IMAGE_EXT = /\.(png|jpe?g)$/i
 
+/** Uploaded calibration count, effective sample count used, and configured sample limit. */
+export function calibrationCounts(ws: Workspace): { uploaded: number; used: number; limit: number } {
+  const numSamplesField = ws.fields.find((f) => f.key === "calibration.num_samples")
+  const defaultMax = ws.vendor.slug === "hailo" ? 1024 : 100
+  const rawLimit = numSamplesField ? Number(numSamplesField.value ?? numSamplesField.default ?? defaultMax) : defaultMax
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : defaultMax
+  const uploaded = ws.calibration.image_count
+  return { uploaded, used: Math.min(uploaded, limit), limit }
+}
+
 export function PreprocessingPreview({ ws }: { ws: Workspace }) {
   const slug = ws.vendor.slug
   const [sampleIndex, setSampleIndex] = useState(0)
@@ -172,9 +182,14 @@ export function CalibrationSection({ ws, disabled }: { ws: Workspace; disabled: 
         {!hasValidModel ? (
           <span className="text-muted-foreground text-xs">Load a model first</span>
         ) : uploaded ? (
-          <span className="text-xs tabular-nums">
-            {ws.calibration.image_count} {ws.calibration.image_count === 1 ? "image" : "images"}
-          </span>
+          (() => {
+            const { uploaded: uploadedCount, used, limit } = calibrationCounts(ws)
+            return (
+              <span className="text-xs tabular-nums">
+                {uploadedCount} {uploadedCount === 1 ? "image" : "images"} uploaded · {used} used (limit {limit})
+              </span>
+            )
+          })()
         ) : (
           <span className="text-muted-foreground text-xs">Synthetic fallback (no images uploaded)</span>
         )}
