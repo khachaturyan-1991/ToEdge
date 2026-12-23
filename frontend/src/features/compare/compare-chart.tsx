@@ -2,6 +2,8 @@ import { Bar, BarChart, Cell, LabelList, XAxis, YAxis } from "recharts"
 
 import { ChartContainer, ChartTooltip } from "@/components/ui/chart"
 
+import { useIsMobile } from "@/hooks/use-mobile"
+
 import { provenanceConfig } from "./constants"
 
 export type CompareDatum = {
@@ -18,6 +20,8 @@ const BAR_SIZE = 20
 
 /** One measure across runs as horizontal bars from a shared zero baseline, value at each tip. */
 export function CompareChart({ data, format }: { data: CompareDatum[]; format: (n: number) => string }) {
+  // Labels wrap onto a second line, so they may be longer than one line fits.
+  const [labelWidth, maxChars] = useIsMobile() ? [120, 26] : [190, 44]
   return (
     <ChartContainer
       config={provenanceConfig}
@@ -29,10 +33,10 @@ export function CompareChart({ data, format }: { data: CompareDatum[]; format: (
         <YAxis
           type="category"
           dataKey="label"
-          width={150}
+          width={labelWidth}
           tickLine={false}
           axisLine={false}
-          tickFormatter={(v: string) => (v.length > 24 ? `${v.slice(0, 23)}…` : v)}
+          tickFormatter={(v: string) => (v.length > maxChars ? `${v.slice(0, maxChars - 1)}…` : v)}
         />
         <XAxis type="number" hide domain={[0, "dataMax"]} />
         <ChartTooltip cursor={{ fill: "var(--muted)", opacity: 0.5 }} content={<CompareTooltip format={format} />} />
@@ -77,7 +81,7 @@ function CompareTooltip({
   const d = payload?.[0]?.payload
   if (!active || !d) return null
   return (
-    <div className="border-border/50 bg-background grid min-w-40 gap-1 rounded-lg border px-2.5 py-1.5 text-xs shadow-xl">
+    <div className="bg-popover text-popover-foreground ring-foreground/10 grid min-w-40 gap-1 rounded-lg px-2.5 py-1.5 text-xs shadow-xl ring-1">
       <p className="font-medium">{d.label}</p>
       <p className="text-muted-foreground font-mono">{d.model}</p>
       <p className="flex items-center gap-2">

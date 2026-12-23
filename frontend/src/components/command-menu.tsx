@@ -4,6 +4,7 @@ import { useEffect } from "react"
 import { useNavigate } from "react-router"
 
 import { StatusIndicator } from "@/components/status-indicator"
+import { TargetIcon } from "@/components/target-icon"
 import { Button } from "@/components/ui/button"
 import {
   Command,
@@ -78,6 +79,7 @@ export function CommandMenu({ open, onOpenChange }: { open: boolean; onOpenChang
                 value={`target ${v.title} ${v.name} ${v.slug}`}
                 onSelect={() => run(() => navigate(v.ready ? `/vendors/${v.slug}` : `/sdks#${v.slug}`))}
               >
+                <TargetIcon slug={v.slug} />
                 <span className="flex-1 truncate">{v.title}</span>
                 {v.busy ? (
                   <StatusIndicator tone="info">Running</StatusIndicator>
@@ -132,7 +134,6 @@ export function CommandMenuTrigger({ onOpen }: { onOpen: () => void }) {
     <>
       <Button
         variant="outline"
-        size="sm"
         onClick={onOpen}
         className="text-muted-foreground hidden w-64 justify-start gap-2 font-normal md:inline-flex"
       >

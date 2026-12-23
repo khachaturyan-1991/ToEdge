@@ -17,7 +17,11 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      '/api': process.env.TOEDGE_API_URL ?? 'http://127.0.0.1:8080',
+      '/api': {
+        target: process.env.TOEDGE_API_URL ?? 'http://127.0.0.1:8080',
+        // Keep the browser's Host header: the API refuses writes whose Origin does not match it.
+        changeOrigin: false,
+      },
     },
   },
 })

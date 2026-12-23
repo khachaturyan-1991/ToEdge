@@ -3,7 +3,7 @@ import { RefreshCw } from "lucide-react"
 import { useState } from "react"
 
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
+import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item"
 import { Spinner } from "@/components/ui/spinner"
 import { api, errorMessage } from "@/lib/api"
 import type { PreflightResult, Workspace } from "@/lib/types"
@@ -49,39 +49,30 @@ export function PreflightControl({ ws }: { ws: Workspace }) {
   }
 
   return (
-    <div className="space-y-2">
-      <h3 className="text-muted-foreground text-xs font-medium">Environment</h3>
-      <div className="flex flex-wrap items-center gap-2">
+    <Item variant="muted">
+      <ItemContent className="min-w-48">
+        <ItemTitle>Environment</ItemTitle>
+        <ItemDescription className="line-clamp-none text-xs" aria-live="polite">
+          {summaryText}
+        </ItemDescription>
+        {eff?.differs && (
+          <p className="text-warning text-xs">
+            Effective optimization level: {eff.effective_optimization_level} (requested {eff.requested_optimization_level},{" "}
+            {eff.execution_mode.toUpperCase()}){eff.reasons.length ? ` — ${eff.reasons.join(" ")}` : ""}
+          </p>
+        )}
+      </ItemContent>
+      <ItemActions>
         <Button
           type="button"
-          size="sm"
           variant="outline"
           disabled={!sdkInstalled || busy}
-          onClick={() => {
-            if (!triggered) {
-              setTriggered(true)
-            } else {
-              setRefreshCount((c) => c + 1)
-            }
-          }}
+          onClick={() => (triggered ? setRefreshCount((c) => c + 1) : setTriggered(true))}
         >
-          {busy ? <Spinner /> : <RefreshCw className="size-3.5" aria-hidden />}
+          {busy ? <Spinner /> : <RefreshCw />}
           {pf ? "Refresh" : "Check environment"}
         </Button>
-        <Input
-          readOnly
-          value={summaryText}
-          aria-label="Environment preflight summary"
-          className="min-w-64 flex-1 font-mono text-xs"
-        />
-      </div>
-      {eff?.differs && (
-        <p className="text-xs text-yellow-700 dark:text-yellow-400">
-          Effective optimization level: {eff.effective_optimization_level} (requested {eff.requested_optimization_level},{" "}
-          {eff.execution_mode.toUpperCase()})
-          {eff.reasons.length ? ` — ${eff.reasons.join(" ")}` : ""}
-        </p>
-      )}
-    </div>
+      </ItemActions>
+    </Item>
   )
 }

@@ -1,17 +1,14 @@
 import { ChevronRight } from "lucide-react"
 import { Link } from "react-router"
 
-import { Panel } from "@/components/section"
-import { StatusIndicator } from "@/components/status-indicator"
+import { TargetIcon } from "@/components/target-icon"
+import { Card } from "@/components/ui/card"
+import { Item, ItemActions, ItemContent, ItemDescription, ItemFooter, ItemMedia, ItemTitle } from "@/components/ui/item"
+import { Progress } from "@/components/ui/progress"
 import { useExportStatuses } from "@/hooks/queries"
 import { useNow } from "@/hooks/use-now"
-import { formatDuration } from "@/lib/format"
-import type { ExportSnapshot, SdkStatus, VendorSummary } from "@/lib/types"
-
-function lastLine(text: string | null | undefined): string {
-  const lines = (text ?? "").split("\n").map((l) => l.trim()).filter(Boolean)
-  return lines.at(-1) ?? ""
-}
+import { formatDuration, lastLine } from "@/lib/format"
+import type { SdkStatus, VendorSummary } from "@/lib/types"
 
 /** Exports and SDK builds running right now, with elapsed time and their latest log line. Hidden when idle. */
 export function InProgress({ vendors, sdks }: { vendors: VendorSummary[]; sdks: SdkStatus[] }) {
@@ -23,53 +20,70 @@ export function InProgress({ vendors, sdks }: { vendors: VendorSummary[]; sdks: 
   if (!busy.length && !builds.length) return null
 
   return (
-    <section className="space-y-3">
-      <h2 className="text-sm font-medium">In progress</h2>
-      <Panel>
-        {busy.map((vendor, i) => (
-          <ExportRow key={vendor.slug} vendor={vendor} snapshot={statuses[i]?.data} now={now} />
-        ))}
-        {builds.map((sdk) => (
-          <Link
-            key={sdk.slug}
-            to={`/sdks#${sdk.slug}`}
-            className="group hover:bg-muted/50 grid grid-cols-[minmax(0,1fr)_1rem] items-center gap-4 px-5 py-3.5 transition-colors"
-          >
-            <div className="min-w-0 space-y-1">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <StatusIndicator tone="info">Building SDK</StatusIndicator>
-                <span className="text-sm font-medium">{sdk.title}</span>
-                <span className="text-muted-foreground font-mono text-xs">{sdk.build?.tag}</span>
-              </div>
-              <p className="text-muted-foreground truncate font-mono text-xs">{lastLine(sdk.build?.logs) || "Starting…"}</p>
-            </div>
-            <ChevronRight className="text-muted-foreground size-4" aria-hidden />
-          </Link>
-        ))}
-      </Panel>
+    <section aria-label="In progress" className="space-y-3">
+      {busy.map((vendor, i) => {
+        const snapshot = statuses[i]?.data
+        return (
+          <JobCard
+            key={vendor.slug}
+            to={`/vendors/${vendor.slug}`}
+            slug={vendor.slug}
+            title={`Exporting ${snapshot?.model_name ?? "model"} for ${vendor.title}`}
+            detail={
+              snapshot?.orphaned
+                ? "Reconnecting to a run started before the app restarted…"
+                : lastLine(snapshot?.logs) || "Starting…"
+            }
+            elapsed={snapshot?.started_at ? formatDuration(now - snapshot.started_at) : undefined}
+          />
+        )
+      })}
+      {builds.map((sdk) => (
+        <JobCard
+          key={sdk.slug}
+          to={`/sdks#${sdk.slug}`}
+          slug={sdk.slug}
+          title={`Building SDK ${sdk.build?.tag ?? sdk.title}`}
+          detail={lastLine(sdk.build?.logs) || "Starting…"}
+        />
+      ))}
     </section>
   )
 }
 
-function ExportRow({ vendor, snapshot, now }: { vendor: VendorSummary; snapshot?: ExportSnapshot; now: number }) {
-  const started = snapshot?.started_at
+function JobCard({
+  to,
+  slug,
+  title,
+  detail,
+  elapsed,
+}: {
+  to: string
+  slug: string
+  title: string
+  detail: string
+  elapsed?: string
+}) {
   return (
-    <Link
-      to={`/vendors/${vendor.slug}`}
-      className="group hover:bg-muted/50 grid grid-cols-[minmax(0,1fr)_auto_1rem] items-center gap-4 px-5 py-3.5 transition-colors"
-    >
-      <div className="min-w-0 space-y-1">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <StatusIndicator tone="info">Exporting</StatusIndicator>
-          <span className="text-sm font-medium">{vendor.title}</span>
-          {snapshot?.model_name && <span className="text-muted-foreground font-mono text-xs">{snapshot.model_name}</span>}
-        </div>
-        <p className="text-muted-foreground truncate font-mono text-xs">
-          {snapshot?.orphaned ? "Reconnecting to a run started before the app restarted…" : lastLine(snapshot?.logs) || "Starting…"}
-        </p>
-      </div>
-      <span className="font-mono text-sm tabular-nums">{started ? formatDuration(now - started) : ""}</span>
-      <ChevronRight className="text-muted-foreground size-4" aria-hidden />
-    </Link>
+    <Card className="py-0">
+      <Item asChild className="rounded-xl px-5 py-4">
+        <Link to={to}>
+          <ItemMedia variant="tile" className="bg-primary/10 text-primary-text">
+            <TargetIcon slug={slug} />
+          </ItemMedia>
+          <ItemContent className="min-w-0">
+            <ItemTitle>{title}</ItemTitle>
+            <ItemDescription className="line-clamp-1 font-mono text-xs">{detail}</ItemDescription>
+          </ItemContent>
+          <ItemActions>
+            {elapsed && <span className="font-heading text-xl font-light tabular-nums">{elapsed}</span>}
+            <ChevronRight className="text-muted-foreground size-4" aria-hidden />
+          </ItemActions>
+          <ItemFooter>
+            <Progress aria-label={title} />
+          </ItemFooter>
+        </Link>
+      </Item>
+    </Card>
   )
 }

@@ -1,39 +1,49 @@
-import { useId, useRef, useState } from "react"
+import { useId, useState } from "react"
 
-import { Button } from "@/components/ui/button"
+import { FileButton } from "@/components/file-button"
+import type { Button } from "@/components/ui/button"
+import { Item, ItemActions, ItemContent, ItemDescription, ItemFooter, ItemMedia, ItemTitle } from "@/components/ui/item"
 import { Progress } from "@/components/ui/progress"
 import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/utils"
 
 type FileDropProps = {
   accept?: string
-  multiple?: boolean
   /** Lets the user pick a whole folder (images for calibration). */
   directory?: boolean
   disabled?: boolean
+  icon?: React.ReactNode
   title: string
-  hint?: string
+  hint?: React.ReactNode
   /** Label of the browse button. */
-  action?: string
+  action: string
+  actionVariant?: React.ComponentProps<typeof Button>["variant"]
+  /** Upload progress from 0 to 1; null when idle. */
   progress?: number | null
   onFiles: (files: File[]) => void
 }
 
-/** A compact drop row: drag files onto it, or use the button. Shows upload progress inline. */
-export function FileDrop({ accept, multiple, directory, disabled, title, hint, action, progress, onFiles }: FileDropProps) {
-  const inputRef = useRef<HTMLInputElement>(null)
+/** A drop zone row: drag files onto it, or use the button. Shows upload progress inline. */
+export function FileDrop({
+  accept,
+  directory,
+  disabled,
+  icon,
+  title,
+  hint,
+  action,
+  actionVariant = "outline",
+  progress,
+  onFiles,
+}: FileDropProps) {
   const [dragging, setDragging] = useState(false)
   const hintId = useId()
   const busy = progress != null
   const inactive = disabled || busy
 
-  const pick = (list: FileList | null) => {
-    const files = Array.from(list ?? [])
-    if (files.length) onFiles(files)
-  }
-
   return (
-    <div
+    <Item
+      variant="outline"
       onDragOver={(e) => {
         e.preventDefault()
         if (!inactive) setDragging(true)
@@ -42,46 +52,38 @@ export function FileDrop({ accept, multiple, directory, disabled, title, hint, a
       onDrop={(e) => {
         e.preventDefault()
         setDragging(false)
-        if (!inactive) pick(e.dataTransfer.files)
+        const files = Array.from(e.dataTransfer.files)
+        if (!inactive && files.length) onFiles(files)
       }}
-      className={cn(
-        "flex items-center gap-4 rounded-md border border-dashed px-4 py-3 transition-colors",
-        dragging && "border-foreground/40 bg-muted/60",
-        disabled && "opacity-60",
-      )}
+      className={cn("border-input border-dashed", dragging && "border-primary bg-primary/5")}
     >
-      <div className="min-w-0 flex-1">
-        <p className="text-sm break-words">{title}</p>
+      {icon && <ItemMedia variant="tile">{icon}</ItemMedia>}
+      <ItemContent className="min-w-32">
+        <ItemTitle className="line-clamp-2 break-all">{title}</ItemTitle>
         {hint && (
-          <p id={hintId} className="text-muted-foreground text-xs">
+          <ItemDescription id={hintId} className="text-xs">
             {hint}
-          </p>
+          </ItemDescription>
         )}
-        {busy && <Progress value={Math.round((progress ?? 0) * 100)} className="mt-2 h-1" aria-label="Upload progress" />}
-      </div>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        disabled={inactive}
-        aria-describedby={hint ? hintId : undefined}
-        onClick={() => inputRef.current?.click()}
-      >
-        {busy && <Spinner />}
-        {action ?? (directory ? "Choose folder" : "Choose file")}
-      </Button>
-      <input
-        ref={inputRef}
-        type="file"
-        className="hidden"
-        accept={accept}
-        multiple={multiple || directory}
-        {...(directory ? { webkitdirectory: "", directory: "" } : {})}
-        onChange={(e) => {
-          pick(e.target.files)
-          e.target.value = ""
-        }}
-      />
-    </div>
+      </ItemContent>
+      <ItemActions>
+        <FileButton
+          accept={accept}
+          directory={directory}
+          variant={actionVariant}
+          disabled={inactive}
+          aria-describedby={hint ? hintId : undefined}
+          onFiles={onFiles}
+        >
+          {busy && <Spinner />}
+          {busy ? "Uploading…" : action}
+        </FileButton>
+      </ItemActions>
+      {busy && (
+        <ItemFooter>
+          <Progress value={Math.round(progress * 100)} aria-label="Upload progress" />
+        </ItemFooter>
+      )}
+    </Item>
   )
 }

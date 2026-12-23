@@ -8,6 +8,7 @@ export const queryKeys = {
   vendors: ["vendors"] as const,
   workspace: (slug: string) => ["workspace", slug] as const,
   exportStatus: (slug: string) => ["export", slug] as const,
+  analytics: (slug: string) => ["analytics", slug] as const,
   history: (vendor: string, q: string) => ["history", vendor, q] as const,
   run: (runId: string) => ["history", "run", runId] as const,
   sdks: ["sdks"] as const,
@@ -26,6 +27,17 @@ export function useVendors() {
 
 export function useWorkspace(slug: string) {
   return useQuery({ queryKey: queryKeys.workspace(slug), queryFn: () => api.workspace(slug) })
+}
+
+/** Layer-noise analysis of a workspace, polled while it runs. */
+export function useAnalytics(ws: Workspace) {
+  const slug = ws.vendor.slug
+  return useQuery({
+    queryKey: queryKeys.analytics(slug),
+    queryFn: () => api.analytics(slug),
+    enabled: ws.vendor.supports_analytics,
+    refetchInterval: (query) => (query.state.data?.is_running ? 1500 : false),
+  })
 }
 
 /** Export status query, polled every second while a run is active; shared by every view that shows it. */
