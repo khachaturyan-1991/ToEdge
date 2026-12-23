@@ -235,7 +235,7 @@ function WorkspaceContent({ ws }: { ws: Workspace }) {
       <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
         <Panel>
           {ws.vendor.uses_local_calibration ? (
-            <div className="grid grid-cols-1 divide-y lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:divide-x lg:divide-y-0">
+            <div className="grid grid-cols-1 divide-y lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:divide-x lg:divide-y-0">
               <ModelSection ws={ws} disabled={locked} />
               <CalibrationSection ws={ws} disabled={locked} />
             </div>
