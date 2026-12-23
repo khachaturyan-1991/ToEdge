@@ -14,7 +14,7 @@ function NotFound() {
       </EmptyHeader>
       <EmptyContent>
         <Button asChild>
-          <Link to="/">Back to overview</Link>
+          <Link to="/">Back to targets</Link>
         </Button>
       </EmptyContent>
     </Empty>
@@ -26,7 +26,7 @@ const router = createBrowserRouter(
     {
       element: <AppLayout />,
       children: [
-        { index: true, element: <OverviewPage />, handle: { crumb: "Main" } },
+        { index: true, element: <OverviewPage />, handle: { crumb: "Targets" } },
         // Secondary pages load on demand to keep the first paint small.
         {
           path: "vendors/:slug",
@@ -36,7 +36,7 @@ const router = createBrowserRouter(
         {
           path: "sdks",
           lazy: () => import("@/features/sdks/sdks-page").then((m) => ({ Component: m.SdksPage })),
-          handle: { crumb: "Install SDKs" },
+          handle: { crumb: "Manage SDKs" },
         },
         {
           path: "compare",

@@ -129,7 +129,7 @@ export function AnalyticsSection({
             <AlertDescription className="text-xs">
               Requires {snap.requirement_label} —{" "}
               <Link to="/sdks" className="text-foreground underline underline-offset-4">
-                Install SDKs
+                Manage SDKs
               </Link>
               .
             </AlertDescription>

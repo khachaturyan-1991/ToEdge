@@ -9,8 +9,9 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Kbd, KbdGroup } from "@/components/ui/kbd"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
-import { useCancelExport, useExportStatus, useStartExport } from "@/hooks/queries"
+import { useCancelExport, useExportStatus, useStartExport, useUpdateField } from "@/hooks/queries"
 import { useNow } from "@/hooks/use-now"
 import { useRunParam } from "@/hooks/use-run-param"
 import { api } from "@/lib/api"
@@ -40,11 +41,6 @@ function readinessChecks(ws: Workspace): { label: string; state: CheckState; det
       detail: uploaded ? `${ws.calibration.image_count} images` : "Synthetic",
     })
   }
-  checks.push({
-    label: "SDK image",
-    state: ws.sdk.installed.includes(ws.sdk.version) ? "ok" : "missing",
-    detail: ws.sdk.image,
-  })
   return checks
 }
 
@@ -59,6 +55,7 @@ export function ExportPanel({ ws }: { ws: Workspace }) {
   const { data: run = ws.export } = useExportStatus(slug, ws.export)
   const start = useStartExport(slug)
   const cancel = useCancelExport(slug)
+  const update = useUpdateField(slug)
   const running = run.status === "running"
   const finished = ["completed", "failed", "cancelled", "unknown"].includes(run.status)
   const canStart = ws.readiness.ready && !ws.busy && !running
@@ -67,6 +64,14 @@ export function ExportPanel({ ws }: { ws: Workspace }) {
   const elapsed = run.started_at ? (run.finished_at ?? (running ? now : null)) : null
   const duration = run.started_at && elapsed ? formatDuration(elapsed - run.started_at) : null
   const stage = running ? lastLogLine(run.logs) : ""
+  const runtimeProfileField = ws.fields.find((f) => f.visible && f.key === "target.runtime_profile")
+  const activeSdkVersion = runtimeProfileField
+    ? String(runtimeProfileField.value ?? runtimeProfileField.default ?? ws.sdk.version)
+    : ws.sdk.version
+  const sdkInstalled = ws.sdk.installed.includes(activeSdkVersion)
+  const showSdkSelector = ws.sdk.installed.length > 1 && !runtimeProfileField
+  const sdkRepo = ws.sdk.image.includes(":") ? ws.sdk.image.slice(0, ws.sdk.image.lastIndexOf(":")) : ws.sdk.image
+  const sdkDetail = runtimeProfileField ? `${sdkRepo}:${activeSdkVersion}` : ws.sdk.image
 
   // Cmd/Ctrl+Enter starts the export from anywhere in the workspace.
   useEffect(() => {
@@ -100,6 +105,32 @@ export function ExportPanel({ ws }: { ws: Workspace }) {
             </span>
           </li>
         ))}
+        <li className="flex items-center gap-2.5">
+          {CHECK_ICON[sdkInstalled ? "ok" : "missing"]}
+          <span className={cn(!sdkInstalled ? "text-foreground" : "text-muted-foreground")}>SDK used for this export</span>
+          {showSdkSelector ? (
+            <Select
+              value={ws.sdk.version}
+              onValueChange={(v) => update.mutate({ key: "docker_version", value: v })}
+              disabled={ws.busy || running || update.isPending}
+            >
+              <SelectTrigger aria-label="SDK used for this export" className="ml-auto h-7 w-auto min-w-28 font-mono text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {ws.sdk.installed.map((ver) => (
+                  <SelectItem key={ver} value={ver} className="font-mono text-xs">
+                    {ver}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : (
+            <span className="text-muted-foreground ml-auto max-w-[60%] truncate font-mono text-xs" title={sdkDetail}>
+              {sdkDetail}
+            </span>
+          )}
+        </li>
       </ul>
 
       <div className="space-y-3 px-5 py-4">

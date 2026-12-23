@@ -102,6 +102,7 @@ export type HistoryRow = {
   vendor_slug: string
   vendor_name: string
   original_model_name: string
+  model_sha256?: string | null
   io_details: string
   settings_summary: string
   status: string

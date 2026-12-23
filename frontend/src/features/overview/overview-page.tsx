@@ -4,6 +4,7 @@ import { Link } from "react-router"
 import { PageHeader } from "@/components/page-header"
 import { Panel } from "@/components/section"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { useHistory, useSdks, useVendors } from "@/hooks/queries"
 import { errorMessage } from "@/lib/api"
@@ -11,7 +12,6 @@ import type { HistoryRow } from "@/lib/types"
 
 import { InProgress } from "./in-progress"
 import { RecentRuns } from "./recent-runs"
-import { StatTiles } from "./stat-tiles"
 import { VendorList } from "./vendor-list"
 
 export function OverviewPage() {
@@ -28,7 +28,14 @@ export function OverviewPage() {
   return (
     <div className="space-y-10">
       <PageHeader
-        title="Main"
+        title="Choose a target"
+        titleAddon={
+          !vendorsQuery.isPending && vendors.length > 0 ? (
+            <Badge variant="secondary" className="font-mono text-xs font-normal tabular-nums">
+              {readyCount} of {vendors.length} ready
+            </Badge>
+          ) : undefined
+        }
         description="Compile ONNX models for edge accelerators. Every toolchain runs locally in its own container."
         actions={
           <Button variant="outline" size="sm" asChild>
@@ -51,14 +58,12 @@ export function OverviewPage() {
             <p>
               Build at least one vendor SDK image before converting.{" "}
               <Link to="/sdks" className="text-foreground font-medium underline underline-offset-4">
-                Open SDKs
+                Manage SDKs
               </Link>
             </p>
           </AlertDescription>
         </Alert>
       )}
-
-      <StatTiles vendors={vendors} runs={runs ?? []} />
 
       <InProgress vendors={vendors} sdks={sdkOverview?.sdks ?? []} />
 

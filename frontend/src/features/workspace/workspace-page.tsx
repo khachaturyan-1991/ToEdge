@@ -35,7 +35,7 @@ export function WorkspacePage() {
           <p>
             {errorMessage(error)}{" "}
             <Link to="/" className="underline underline-offset-4">
-              Back to vendors
+              Back to targets
             </Link>
           </p>
         </AlertDescription>
@@ -95,7 +95,7 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
             to="/"
             className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-xs transition-colors"
           >
-            <ArrowLeft className="size-3" aria-hidden /> Main
+            <ArrowLeft className="size-3" aria-hidden /> Targets
           </Link>
         }
         title={ws.vendor.title}
@@ -202,7 +202,7 @@ function WorkspaceView({ ws }: { ws: Workspace }) {
           <AlertDescription>
             {ws.sdk.notice}{" "}
             <Link to={`/sdks#${ws.vendor.slug}`} className="text-foreground underline underline-offset-4">
-              Open SDKs
+              Manage SDKs
             </Link>
           </AlertDescription>
         </Alert>

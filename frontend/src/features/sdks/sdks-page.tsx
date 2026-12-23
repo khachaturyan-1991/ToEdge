@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { ChevronDown, Hammer, KeyRound, Square, X } from "lucide-react"
 import { useEffect, useState } from "react"
-import { useLocation } from "react-router"
+import { Link, useLocation } from "react-router"
 import { toast } from "sonner"
 
 import { FileDrop } from "@/components/file-drop"
@@ -30,13 +30,15 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
-import { queryKeys, useSdks } from "@/hooks/queries"
+import { queryKeys, useSdks, useVendors } from "@/hooks/queries"
 import { api, errorMessage } from "@/lib/api"
 import type { SdkStatus } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 export function SdksPage() {
   const { data, isPending, error } = useSdks()
+  const { data: vendors } = useVendors()
+  const vendorSlugs = new Set((vendors ?? []).filter((v) => v.enabled).map((v) => v.slug))
   const { hash } = useLocation()
   const focus = hash.replace("#", "")
 
@@ -47,7 +49,7 @@ export function SdksPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Install SDKs"
+        title="Manage SDKs"
         description="Each vendor toolchain is a local Docker image. Licensed packages you upload stay on this machine."
         actions={
           data?.environment.free_disk_gb != null && (
@@ -74,7 +76,14 @@ export function SdksPage() {
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         {isPending
           ? Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-64 rounded-xl" />)
-          : data?.sdks.map((sdk) => <SdkCard key={sdk.slug} sdk={sdk} highlighted={sdk.slug === focus} />)}
+          : data?.sdks.map((sdk) => (
+              <SdkCard
+                key={sdk.slug}
+                sdk={sdk}
+                highlighted={sdk.slug === focus}
+                hasWorkspace={vendorSlugs.has(sdk.slug)}
+              />
+            ))}
       </div>
     </div>
   )
@@ -93,7 +102,15 @@ function useSdkMutation<T>(fn: (arg: T) => Promise<unknown>, success?: (arg: T) 
   })
 }
 
-function SdkCard({ sdk, highlighted }: { sdk: SdkStatus; highlighted: boolean }) {
+function SdkCard({
+  sdk,
+  highlighted,
+  hasWorkspace,
+}: {
+  sdk: SdkStatus
+  highlighted: boolean
+  hasWorkspace: boolean
+}) {
   const [progress, setProgress] = useState<number | null>(null)
   const versions = sdk.available_versions ?? []
   const [selectedVersion, setSelectedVersion] = useState<string>(sdk.default_version ?? versions[0] ?? "")
@@ -192,20 +209,39 @@ function SdkCard({ sdk, highlighted }: { sdk: SdkStatus; highlighted: boolean })
       </CardContent>
 
       <CardFooter className="mt-auto flex flex-wrap items-center justify-between gap-2">
-        {building ? (
-          <Button variant="outline" size="sm" onClick={() => cancel.mutate(undefined)} disabled={cancel.isPending}>
-            <Square /> Cancel build
-          </Button>
-        ) : (
-          <Button
-            size="sm"
-            onClick={() => build.mutate(versions.length > 0 ? selectedVersion : undefined)}
-            disabled={!targetBuildTag || build.isPending}
-          >
-            {build.isPending ? <Spinner /> : <Hammer />}
-            {targetBuildTag ? `Build ${targetBuildTag}` : "Build"}
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {building ? (
+            <Button variant="outline" size="sm" onClick={() => cancel.mutate(undefined)} disabled={cancel.isPending}>
+              <Square /> Cancel build
+            </Button>
+          ) : sdk.ready ? (
+            <>
+              {hasWorkspace && (
+                <Button size="sm" asChild>
+                  <Link to={`/vendors/${sdk.slug}`}>Open {sdk.title} workspace</Link>
+                </Button>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => build.mutate(versions.length > 0 ? selectedVersion : undefined)}
+                disabled={!targetBuildTag || build.isPending}
+              >
+                {build.isPending ? <Spinner /> : <Hammer />}
+                {targetBuildTag ? `Rebuild ${targetBuildTag}` : "Rebuild"}
+              </Button>
+            </>
+          ) : (
+            <Button
+              size="sm"
+              onClick={() => build.mutate(versions.length > 0 ? selectedVersion : undefined)}
+              disabled={!targetBuildTag || build.isPending}
+            >
+              {build.isPending ? <Spinner /> : <Hammer />}
+              {targetBuildTag ? `Build ${targetBuildTag}` : "Build"}
+            </Button>
+          )}
+        </div>
         {sdk.installed_versions.length > 1 && !building && (
           <RemoveAllButton repo={sdk.repo} onConfirm={() => remove.mutate("all")} />
         )}

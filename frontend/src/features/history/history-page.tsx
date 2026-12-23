@@ -41,6 +41,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useHistory, useVendors } from "@/hooks/queries"
 import { useRunParam } from "@/hooks/use-run-param"
 import { MAX_COMPARE } from "@/features/compare/constants"
+import { StatTiles } from "@/features/overview/stat-tiles"
 import { api, errorMessage } from "@/lib/api"
 import { formatDateTime, formatFps, formatLatency, metricSourceLabel } from "@/lib/format"
 import type { HistoryRow } from "@/lib/types"
@@ -178,7 +179,9 @@ export function HistoryPage() {
   const [search, setSearch] = useState("")
   const q = useDebounced(search, 300)
   const { data: rows, isPending } = useHistory(vendor, q)
+  const { data: allRuns } = useHistory("all", "")
   const { data: vendors } = useVendors()
+  const enabledVendors = useMemo(() => (vendors ?? []).filter((v) => v.enabled), [vendors])
   const [sorting, setSorting] = useState<SortingState>([{ id: "created_at", desc: true }])
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
 
@@ -199,6 +202,8 @@ export function HistoryPage() {
   return (
     <div className="space-y-6">
       <PageHeader title="History" description="Every export with its settings, performance and artifacts. Select a row for details." />
+
+      <StatTiles vendors={enabledVendors} runs={allRuns ?? []} />
 
       <div className="flex flex-col gap-3 sm:flex-row">
         <InputGroup className="sm:max-w-sm">
