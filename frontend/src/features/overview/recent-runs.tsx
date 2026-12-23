@@ -1,42 +1,70 @@
 import { StatusIndicator } from "@/components/status-indicator"
+import { TargetIcon } from "@/components/target-icon"
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { useRunParam } from "@/hooks/use-run-param"
 import { formatFps, formatLatency, formatRelative, isMeasured } from "@/lib/format"
 import { runStatusLabel, runStatusTone } from "@/lib/status"
 import type { HistoryRow } from "@/lib/types"
 
-/** Compact rows of the latest exports; each opens the run details. */
+/** The latest exports; each opens the run details. */
 export function RecentRuns({ runs }: { runs: HistoryRow[] }) {
   const { openRun } = useRunParam()
   if (!runs.length) {
-    return <p className="text-muted-foreground px-5 py-8 text-center text-sm">No exports yet. Open a target to convert your first model.</p>
+    return (
+      <Empty className="py-8">
+        <EmptyHeader>
+          <EmptyTitle>No exports yet</EmptyTitle>
+          <EmptyDescription>Open a target to convert your first model.</EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+    )
   }
   return (
-    <ul className="divide-y">
-      {runs.map((run) => {
-        const metrics = [formatFps(run.fps), formatLatency(run.latency_ms)].filter(Boolean).join(" · ")
-        return (
-          <li key={run.id}>
-            <button
-              type="button"
-              onClick={() => openRun(run.id)}
-              className="hover:bg-muted/50 focus-visible:bg-muted/50 grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-5 py-3 text-left transition-colors outline-none sm:grid-cols-[minmax(0,1fr)_9rem_minmax(0,12rem)_6rem]"
-            >
-              <span className="min-w-0">
-                <span className="block truncate font-mono text-[13px]">{run.original_model_name}</span>
-                <span className="text-muted-foreground block truncate text-xs">{run.vendor_name}</span>
-              </span>
-              <span className="justify-self-end sm:justify-self-start">
-                <StatusIndicator tone={runStatusTone(run.status)}>{runStatusLabel(run.status)}</StatusIndicator>
-              </span>
-              <span className="text-muted-foreground col-span-2 truncate font-mono text-xs tabular-nums sm:col-span-1">
-                {metrics || "—"}
-                {metrics && !isMeasured(run.metric_source) && run.metric_source && <span className="ml-1.5">(est.)</span>}
-              </span>
-              <span className="text-muted-foreground hidden text-right text-xs sm:block">{formatRelative(run.created_at)}</span>
-            </button>
-          </li>
-        )
-      })}
-    </ul>
+    <Table>
+      <TableHeader>
+        <TableRow className="hover:bg-transparent">
+          <TableHead>Model</TableHead>
+          <TableHead className="hidden md:table-cell">Status</TableHead>
+          <TableHead className="hidden pr-8 text-right xl:table-cell">Latency</TableHead>
+          <TableHead className="text-right">Throughput</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {runs.map((run) => (
+          <TableRow key={run.id} className="relative cursor-pointer" onClick={() => openRun(run.id)}>
+            <TableCell className="w-full max-w-0">
+              <div className="flex items-center gap-3">
+                <TargetIcon slug={run.vendor_slug} className="text-muted-foreground size-4 shrink-0" />
+                <div className="min-w-0">
+                  <button
+                    type="button"
+                    className="focus-visible:ring-ring block max-w-full cursor-pointer truncate rounded-sm font-medium outline-none focus-visible:ring-2"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      openRun(run.id)
+                    }}
+                  >
+                    {run.original_model_name}
+                  </button>
+                  <p className="text-muted-foreground truncate text-xs">
+                    {run.vendor_name} · {formatRelative(run.created_at)}
+                  </p>
+                </div>
+              </div>
+            </TableCell>
+            <TableCell className="hidden pr-8 md:table-cell">
+              <StatusIndicator tone={runStatusTone(run.status)}>{runStatusLabel(run.status)}</StatusIndicator>
+            </TableCell>
+            <TableCell className="text-muted-foreground hidden pr-8 text-right tabular-nums xl:table-cell">
+              {formatLatency(run.latency_ms) ?? "—"}
+            </TableCell>
+            <TableCell className="text-right tabular-nums">
+              {run.fps == null ? "—" : `${isMeasured(run.metric_source) ? "" : "≈ "}${formatFps(run.fps)}`}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
   )
 }

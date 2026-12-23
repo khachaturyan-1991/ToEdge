@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { ChevronDown, Hammer, KeyRound, Square, X } from "lucide-react"
+import { ArrowRight, ChevronDown, Hammer, HardDrive, KeyRound, Package, Square, X } from "lucide-react"
 import { useEffect, useState } from "react"
 import { Link, useLocation } from "react-router"
 import { toast } from "sonner"
@@ -8,6 +8,7 @@ import { FileDrop } from "@/components/file-drop"
 import { LogViewer } from "@/components/log-viewer"
 import { PageHeader } from "@/components/page-header"
 import { StatusIndicator } from "@/components/status-indicator"
+import { TargetIcon } from "@/components/target-icon"
 import { runStatusTone } from "@/lib/status"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import {
@@ -23,9 +24,9 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card } from "@/components/ui/card"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -47,15 +48,15 @@ export function SdksPage() {
   }, [focus, data])
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
         title="Manage SDKs"
         description="Each vendor toolchain is a local Docker image. Licensed packages you upload stay on this machine."
         actions={
           data?.environment.free_disk_gb != null && (
-            <span className="text-muted-foreground font-mono text-xs tabular-nums">
-              {data.environment.free_disk_gb} GB free
-            </span>
+            <Badge variant="secondary">
+              <HardDrive aria-hidden /> {data.environment.free_disk_gb} GB free
+            </Badge>
           )
         }
       />
@@ -73,18 +74,18 @@ export function SdksPage() {
         </Alert>
       )}
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+      <Card className="gap-0 divide-y py-0">
         {isPending
-          ? Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-64 rounded-xl" />)
+          ? Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="m-5 h-12" />)
           : data?.sdks.map((sdk) => (
-              <SdkCard
+              <SdkRow
                 key={sdk.slug}
                 sdk={sdk}
                 highlighted={sdk.slug === focus}
                 hasWorkspace={vendorSlugs.has(sdk.slug)}
               />
             ))}
-      </div>
+      </Card>
     </div>
   )
 }
@@ -102,7 +103,7 @@ function useSdkMutation<T>(fn: (arg: T) => Promise<unknown>, success?: (arg: T) 
   })
 }
 
-function SdkCard({
+function SdkRow({
   sdk,
   highlighted,
   hasWorkspace,
@@ -126,11 +127,23 @@ function SdkCard({
   const targetBuildTag = versions.length > 0 && selectedVersion ? `${sdk.repo}:${selectedVersion}` : sdk.next_build_tag
 
   return (
-    <Card id={`sdk-${sdk.slug}`} className={cn("scroll-mt-24 gap-5", highlighted && "ring-foreground/40")}>
-      <CardHeader>
-        <CardTitle>{sdk.title}</CardTitle>
-        <CardDescription>{sdk.subtitle}</CardDescription>
-        <CardAction>
+    <section
+      id={`sdk-${sdk.slug}`}
+      aria-label={sdk.title}
+      className={cn("scroll-mt-24 space-y-4 p-5", highlighted && "bg-primary/5")}
+    >
+      <div className="grid items-center gap-x-8 gap-y-4 md:grid-cols-2 xl:grid-cols-[minmax(13rem,1fr)_minmax(11rem,0.8fr)_minmax(20rem,1.6fr)_17rem]">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="bg-muted flex size-10 shrink-0 items-center justify-center rounded-full">
+            <TargetIcon slug={sdk.slug} className="size-4" />
+          </span>
+          <div className="min-w-0">
+            <h2 className="font-heading text-base leading-tight font-medium">{sdk.title}</h2>
+            <p className="text-muted-foreground text-xs">{sdk.subtitle}</p>
+          </div>
+        </div>
+
+        <div className="space-y-2">
           {building ? (
             <StatusIndicator tone="info">Building</StatusIndicator>
           ) : sdk.ready ? (
@@ -138,132 +151,111 @@ function SdkCard({
           ) : (
             <StatusIndicator tone="neutral">Not installed</StatusIndicator>
           )}
-        </CardAction>
-      </CardHeader>
-
-      <CardContent className="space-y-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-muted-foreground text-xs">Installed</span>
-          {sdk.installed_versions.length ? (
-            sdk.installed_versions.map((v) => (
-              <RemoveVersionBadge key={v} repo={sdk.repo} version={v} disabled={building} onRemove={() => remove.mutate(v)} />
-            ))
-          ) : (
-            <span className="text-muted-foreground text-xs">none</span>
+          {sdk.installed_versions.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {sdk.installed_versions.map((v) => (
+                <RemoveVersionBadge key={v} repo={sdk.repo} version={v} disabled={building} onRemove={() => remove.mutate(v)} />
+              ))}
+              {sdk.installed_versions.length > 1 && !building && (
+                <RemoveAllButton repo={sdk.repo} onConfirm={() => remove.mutate("all")} />
+              )}
+            </div>
           )}
         </div>
 
-        {versions.length > 0 && (
-          <Field>
-            <FieldLabel htmlFor={`sdk-ver-${sdk.slug}`}>SDK version</FieldLabel>
+        {/* What the next build uses: a version to pick, a licensed package or a token. */}
+        <div className="space-y-3">
+          {versions.length > 0 && (
             <Select value={selectedVersion} onValueChange={setSelectedVersion} disabled={building}>
-              <SelectTrigger id={`sdk-ver-${sdk.slug}`} className="w-full font-mono text-xs">
+              <SelectTrigger aria-label={`${sdk.title} version to build`} className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 {versions.map((v) => (
-                  <SelectItem key={v} value={v} className="font-mono text-xs">
-                    {v}
+                  <SelectItem key={v} value={v}>
+                    Version {v}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
-          </Field>
-        )}
-
-        {sdk.package.required && (
-          <Field>
-            <FieldLabel>Package (.{sdk.package.extension})</FieldLabel>
+          )}
+          {sdk.package.required && (
             <FileDrop
               accept={`.${sdk.package.extension}`}
               disabled={building}
               progress={progress}
-              title={sdk.package.detected ?? `Drop the ${sdk.title} .${sdk.package.extension} here`}
-              hint="The image version is read from the file name."
+              title={sdk.package.detected ?? `Drop the .${sdk.package.extension} package`}
+              icon={<Package aria-hidden />}
+              hint="The version is read from the file name"
               action={sdk.package.detected ? "Replace" : "Choose file"}
               onFiles={([file]) => uploadPackage.mutate(file)}
             />
-          </Field>
-        )}
+          )}
+          {sdk.supports_token && <TokenField slug={sdk.slug} disabled={!sdk.ready || building} />}
+        </div>
 
-        {sdk.supports_token && <TokenField slug={sdk.slug} disabled={!sdk.ready || building} />}
-
-        {sdk.build && (
-          <Collapsible defaultOpen={building || sdk.build.status === "failed"}>
-            <div className="flex items-center gap-2">
-              <CollapsibleTrigger asChild>
-                <Button variant="ghost" size="sm" className="text-muted-foreground group -ml-2 text-xs">
-                  Build log <ChevronDown className="transition-transform group-data-[state=open]:rotate-180" />
-                </Button>
-              </CollapsibleTrigger>
-              <StatusIndicator tone={runStatusTone(sdk.build.status)}>
-                <span className="font-mono">{sdk.build.tag}</span> {sdk.build.status}
-              </StatusIndicator>
-            </div>
-            <CollapsibleContent className="space-y-2 pt-2">
-              {sdk.build.error && <p className="text-destructive text-xs">{sdk.build.error}</p>}
-              <LogViewer text={sdk.build.logs} emptyText="Waiting for Docker…" />
-            </CollapsibleContent>
-          </Collapsible>
-        )}
-      </CardContent>
-
-      <CardFooter className="mt-auto flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 xl:justify-end">
           {building ? (
-            <Button variant="outline" size="sm" onClick={() => cancel.mutate(undefined)} disabled={cancel.isPending}>
+            <Button variant="outline" onClick={() => cancel.mutate(undefined)} disabled={cancel.isPending}>
               <Square /> Cancel build
             </Button>
-          ) : sdk.ready ? (
-            <>
-              {hasWorkspace && (
-                <Button size="sm" asChild>
-                  <Link to={`/vendors/${sdk.slug}`}>Open {sdk.title} workspace</Link>
-                </Button>
-              )}
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => build.mutate(versions.length > 0 ? selectedVersion : undefined)}
-                disabled={!targetBuildTag || build.isPending}
-              >
-                {build.isPending ? <Spinner /> : <Hammer />}
-                {targetBuildTag ? `Rebuild ${targetBuildTag}` : "Rebuild"}
-              </Button>
-            </>
           ) : (
             <Button
-              size="sm"
+              variant={sdk.ready ? "ghost" : "default"}
+              title={targetBuildTag ?? "Upload the package first"}
               onClick={() => build.mutate(versions.length > 0 ? selectedVersion : undefined)}
               disabled={!targetBuildTag || build.isPending}
             >
-              {build.isPending ? <Spinner /> : <Hammer />}
-              {targetBuildTag ? `Build ${targetBuildTag}` : "Build"}
+              {build.isPending ? <Spinner /> : <Hammer />} {sdk.ready ? "Rebuild" : "Build"}
+            </Button>
+          )}
+          {sdk.ready && !building && hasWorkspace && (
+            <Button variant="outline" asChild>
+              <Link to={`/vendors/${sdk.slug}`}>
+                Open workspace <ArrowRight />
+              </Link>
             </Button>
           )}
         </div>
-        {sdk.installed_versions.length > 1 && !building && (
-          <RemoveAllButton repo={sdk.repo} onConfirm={() => remove.mutate("all")} />
-        )}
-      </CardFooter>
-    </Card>
+      </div>
+
+      {sdk.build && (
+        <Collapsible defaultOpen={building || sdk.build.status === "failed"}>
+          <div className="flex items-center gap-2">
+            <CollapsibleTrigger asChild>
+              <Button variant="ghost" size="sm" className="text-muted-foreground group -ml-2 text-xs">
+                Build log <ChevronDown className="transition-transform group-data-[state=open]:rotate-180" />
+              </Button>
+            </CollapsibleTrigger>
+            <StatusIndicator tone={runStatusTone(sdk.build.status)}>
+              <span className="font-mono">{sdk.build.tag}</span> {sdk.build.status}
+            </StatusIndicator>
+          </div>
+          <CollapsibleContent className="space-y-2 pt-2">
+            {sdk.build.error && <FieldError>{sdk.build.error}</FieldError>}
+            <LogViewer text={sdk.build.logs} emptyText="Waiting for Docker…" />
+          </CollapsibleContent>
+        </Collapsible>
+      )}
+    </section>
   )
 }
 
 function RemoveVersionBadge({ repo, version, disabled, onRemove }: { repo: string; version: string; disabled: boolean; onRemove: () => void }) {
   return (
     <AlertDialog>
-      <Badge variant="outline" className="gap-1 pr-1 font-mono font-normal">
+      <Badge variant="outline" className="pr-1">
         {version}
         <AlertDialogTrigger asChild>
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            className="hover:text-destructive size-4 rounded-full"
             disabled={disabled}
-            className="text-muted-foreground hover:text-destructive rounded-sm p-0.5 disabled:opacity-50"
             aria-label={`Remove ${repo}:${version}`}
           >
-            <X className="size-3" />
-          </button>
+            <X />
+          </Button>
         </AlertDialogTrigger>
       </Badge>
       <AlertDialogContent>
@@ -288,8 +280,8 @@ function RemoveAllButton({ repo, onConfirm }: { repo: string; onConfirm: () => v
   return (
     <AlertDialog>
       <AlertDialogTrigger asChild>
-        <Button variant="ghost" size="sm" className="text-muted-foreground hover:text-destructive">
-          Remove all versions
+        <Button variant="ghost" size="xs" className="text-muted-foreground hover:text-destructive">
+          Remove all
         </Button>
       </AlertDialogTrigger>
       <AlertDialogContent>
@@ -320,7 +312,7 @@ function TokenField({ slug, disabled }: { slug: string; disabled: boolean }) {
   })
   return (
     <Field>
-      <FieldLabel htmlFor={`token-${slug}`}>Qualcomm AI Hub API token</FieldLabel>
+      <FieldLabel htmlFor={`token-${slug}`} className="sr-only">Qualcomm AI Hub API token</FieldLabel>
       <InputGroup>
         <InputGroupAddon>
           <KeyRound />
@@ -329,7 +321,7 @@ function TokenField({ slug, disabled }: { slug: string; disabled: boolean }) {
           id={`token-${slug}`}
           type="password"
           autoComplete="off"
-          placeholder={disabled ? "Install the image first" : "Paste your token"}
+          placeholder={disabled ? "API token (install the image first)" : "Paste your API token"}
           value={token}
           disabled={disabled}
           onChange={(e) => setToken(e.target.value)}
@@ -340,7 +332,7 @@ function TokenField({ slug, disabled }: { slug: string; disabled: boolean }) {
           </InputGroupButton>
         </InputGroupAddon>
       </InputGroup>
-      <FieldDescription>Only AI Hub uploads models to the cloud. The token is stored locally in a Docker volume.</FieldDescription>
+      <FieldDescription>AI Hub uploads models to the cloud. The token stays in a local Docker volume.</FieldDescription>
     </Field>
   )
 }

@@ -5,6 +5,11 @@ export function formatShape(input: TensorInput): string {
   return input.dynamic_batch ? `${shape} (dynamic batch → 1)` : shape
 }
 
+/** A measurement without its unit, for places that show the unit separately. */
+export function formatNumber(value: number, digits = 1): string {
+  return value.toLocaleString(undefined, { maximumFractionDigits: digits })
+}
+
 export function formatFps(fps: number | null | undefined): string | null {
   return fps == null ? null : `${fps.toLocaleString(undefined, { maximumFractionDigits: 1 })} FPS`
 }
@@ -61,6 +66,11 @@ export function formatRelative(iso: string, now = Date.now()): string {
     value /= size
   }
   return formatDateTime(iso)
+}
+
+/** The last non-empty line of a log, used as a one-line progress summary. */
+export function lastLine(text: string | null | undefined): string {
+  return (text ?? "").trimEnd().split("\n").at(-1)?.trim() ?? ""
 }
 
 /** Elapsed seconds as m:ss or h:mm:ss. */

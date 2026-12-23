@@ -31,7 +31,7 @@ const router = createBrowserRouter(
         {
           path: "vendors/:slug",
           lazy: () => import("@/features/workspace/workspace-page").then((m) => ({ Component: m.WorkspacePage })),
-          handle: { crumb: "Workspace" },
+          handle: { crumb: "Workspace", parent: { to: "/", label: "Targets" } },
         },
         {
           path: "sdks",
@@ -41,7 +41,7 @@ const router = createBrowserRouter(
         {
           path: "compare",
           lazy: () => import("@/features/compare/compare-page").then((m) => ({ Component: m.ComparePage })),
-          handle: { crumb: "Compare" },
+          handle: { crumb: "Compare", parent: { to: "/history", label: "History" } },
         },
         {
           path: "history",

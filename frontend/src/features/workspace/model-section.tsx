@@ -1,12 +1,11 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { useRef, useState } from "react"
+import { Box } from "lucide-react"
+import { useState } from "react"
 import { toast } from "sonner"
 
-import { Section } from "@/components/section"
-import { Button } from "@/components/ui/button"
-import { Label } from "@/components/ui/label"
-import { Progress } from "@/components/ui/progress"
-import { Spinner } from "@/components/ui/spinner"
+import { FileDrop } from "@/components/file-drop"
+import { SectionCard } from "@/components/section-card"
+import { Field, FieldContent, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { queryKeys } from "@/hooks/queries"
@@ -17,7 +16,6 @@ import type { Workspace } from "@/lib/types"
 export function ModelSection({ ws, disabled }: { ws: Workspace; disabled: boolean }) {
   const slug = ws.vendor.slug
   const queryClient = useQueryClient()
-  const inputRef = useRef<HTMLInputElement>(null)
   const [progress, setProgress] = useState<number | null>(null)
   const [simplify, setSimplify] = useState(false)
 
@@ -42,77 +40,54 @@ export function ModelSection({ ws, disabled }: { ws: Workspace; disabled: boolea
 
   const fileName = ws.model.path?.split("/").pop()
   const needsModel = !fileName || Boolean(ws.model.error)
-  const busy = progress != null
 
   return (
-    <Section title="Model" description="input onnx model">
-      <div className="flex flex-wrap items-center gap-3">
-        <Button
-          type="button"
-          size="sm"
-          variant={needsModel ? "default" : "outline"}
-          className={
-            needsModel
-              ? undefined
-              : "border-primary/30 bg-primary/12 text-primary hover:bg-primary/20 hover:text-primary dark:border-primary/35 dark:bg-primary/15 dark:hover:bg-primary/25"
-          }
-          disabled={disabled || busy}
-          onClick={() => inputRef.current?.click()}
-        >
-          {busy && <Spinner />}
-          {busy ? "Uploading…" : fileName ? "Replace" : "Upload ONNX"}
-        </Button>
-        <input
-          ref={inputRef}
-          type="file"
-          accept=".onnx"
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0]
-            e.currentTarget.value = ""
-            if (file) upload.mutate(file)
-          }}
-        />
-        {fileName ? (
-          <span className="font-mono text-xs break-all">{fileName}</span>
-        ) : (
-          <span className="text-muted-foreground text-xs">No model loaded</span>
-        )}
-      </div>
+    <SectionCard title="Model" description="The ONNX model to convert">
+      <FileDrop
+        icon={<Box aria-hidden />}
+        accept=".onnx"
+        disabled={disabled}
+        progress={progress}
+        title={fileName ?? "Drop an .onnx file"}
+        hint={fileName ? "Drop another to replace it" : "or pick one from disk"}
+        action={fileName ? "Replace" : "Browse"}
+        actionVariant={needsModel ? "default" : "soft"}
+        onFiles={([file]) => {
+          if (/\.onnx$/i.test(file.name)) upload.mutate(file)
+          else toast.error("Only .onnx models can be converted.")
+        }}
+      />
 
-      {busy && <Progress value={Math.round((progress ?? 0) * 100)} className="h-1" aria-label="Upload progress" />}
+      {ws.model.error && <FieldError>{ws.model.error}</FieldError>}
 
       {ws.model.inputs.length > 0 && (
-        <div className="overflow-x-auto rounded-md border">
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead className="h-8 text-xs">Input</TableHead>
-                <TableHead className="h-8 text-xs">Shape</TableHead>
-                <TableHead className="h-8 text-xs">Type</TableHead>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Input</TableHead>
+              <TableHead>Shape</TableHead>
+              <TableHead>Type</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody className="font-mono text-xs">
+            {ws.model.inputs.map((t) => (
+              <TableRow key={t.name}>
+                <TableCell>{t.name}</TableCell>
+                <TableCell className="tabular-nums">{formatShape(t)}</TableCell>
+                <TableCell className="text-muted-foreground">{t.dtype}</TableCell>
               </TableRow>
-            </TableHeader>
-            <TableBody>
-              {ws.model.inputs.map((t) => (
-                <TableRow key={t.name} className="hover:bg-transparent">
-                  <TableCell className="font-mono text-xs">{t.name}</TableCell>
-                  <TableCell className="font-mono text-xs tabular-nums">{formatShape(t)}</TableCell>
-                  <TableCell className="text-muted-foreground font-mono text-xs">{t.dtype}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
+            ))}
+          </TableBody>
+        </Table>
       )}
 
-      {ws.model.error && <p className="text-destructive text-sm">{ws.model.error}</p>}
-
-      <div className="flex items-center gap-2">
-        <Switch id="simplify" size="sm" checked={simplify} onCheckedChange={setSimplify} disabled={disabled} />
-        <Label htmlFor="simplify" className="text-muted-foreground text-xs font-normal">
-          Use simplified onnx
-        </Label>
-      </div>
-    </Section>
+      <Field orientation="horizontal">
+        <FieldContent>
+          <FieldLabel htmlFor="simplify">Simplify on upload</FieldLabel>
+          <FieldDescription>Applies to the next model you upload.</FieldDescription>
+        </FieldContent>
+        <Switch id="simplify" checked={simplify} onCheckedChange={setSimplify} disabled={disabled} />
+      </Field>
+    </SectionCard>
   )
 }

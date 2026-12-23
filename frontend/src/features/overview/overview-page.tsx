@@ -2,7 +2,7 @@ import { ArrowRight } from "lucide-react"
 import { Link } from "react-router"
 
 import { PageHeader } from "@/components/page-header"
-import { Panel } from "@/components/section"
+import { SectionCard } from "@/components/section-card"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -10,9 +10,10 @@ import { useHistory, useSdks, useVendors } from "@/hooks/queries"
 import { errorMessage } from "@/lib/api"
 import type { HistoryRow } from "@/lib/types"
 
+import { ActivityCard } from "./activity-card"
 import { InProgress } from "./in-progress"
 import { RecentRuns } from "./recent-runs"
-import { VendorList } from "./vendor-list"
+import { VendorGrid } from "./vendor-grid"
 
 export function OverviewPage() {
   const vendorsQuery = useVendors()
@@ -26,19 +27,19 @@ export function OverviewPage() {
   for (const run of runs ?? []) if (!lastRuns.has(run.vendor_slug)) lastRuns.set(run.vendor_slug, run)
 
   return (
-    <div className="space-y-10">
+    <div className="space-y-4">
       <PageHeader
         title="Choose a target"
         titleAddon={
           !vendorsQuery.isPending && vendors.length > 0 ? (
-            <Badge variant="secondary" className="font-mono text-xs font-normal tabular-nums">
+            <Badge variant="secondary">
               {readyCount} of {vendors.length} ready
             </Badge>
           ) : undefined
         }
         description="Compile ONNX models for edge accelerators. Every toolchain runs locally in its own container."
         actions={
-          <Button variant="outline" size="sm" asChild>
+          <Button variant="outline" asChild>
             <Link to="/sdks">Manage SDKs</Link>
           </Button>
         }
@@ -67,24 +68,24 @@ export function OverviewPage() {
 
       <InProgress vendors={vendors} sdks={sdkOverview?.sdks ?? []} />
 
-      <section className="space-y-3">
-        <h2 className="text-sm font-medium">Targets</h2>
-        <VendorList vendors={vendors} lastRuns={lastRuns} loading={vendorsQuery.isPending} />
-      </section>
+      <VendorGrid vendors={vendors} lastRuns={lastRuns} loading={vendorsQuery.isPending} />
 
-      <section className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-medium">Recent exports</h2>
-          <Button variant="ghost" size="sm" asChild className="text-muted-foreground -mr-2">
-            <Link to="/history">
-              All history <ArrowRight />
-            </Link>
-          </Button>
-        </div>
-        <Panel>
-          <RecentRuns runs={(runs ?? []).slice(0, 6)} />
-        </Panel>
-      </section>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <SectionCard
+          title="Recent exports"
+          className="lg:col-span-2"
+          action={
+            <Button variant="ghost" size="sm" asChild className="text-muted-foreground">
+              <Link to="/history">
+                See all <ArrowRight />
+              </Link>
+            </Button>
+          }
+        >
+          <RecentRuns runs={(runs ?? []).slice(0, 5)} />
+        </SectionCard>
+        <ActivityCard runs={runs ?? []} />
+      </div>
     </div>
   )
 }

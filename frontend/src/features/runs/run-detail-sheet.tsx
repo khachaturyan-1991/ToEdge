@@ -1,15 +1,17 @@
 import { Copy, Download } from "lucide-react"
 import { Link, useNavigate } from "react-router"
 
+import { PerformanceMetrics } from "@/components/metric"
 import { StatusIndicator } from "@/components/status-indicator"
 import { Button } from "@/components/ui/button"
+import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemTitle } from "@/components/ui/item"
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useHistory, useRunDetail } from "@/hooks/queries"
 import { useRunParam } from "@/hooks/use-run-param"
 import { api, errorMessage } from "@/lib/api"
 import { copyText } from "@/lib/clipboard"
-import { formatBytes, formatDateTime, formatFps, formatLatency, isMeasured } from "@/lib/format"
+import { formatBytes, formatDateTime, isMeasured } from "@/lib/format"
 import { runStatusLabel, runStatusTone } from "@/lib/status"
 import type { RunDetail } from "@/lib/types"
 
@@ -62,17 +64,14 @@ function RunDetailBody({ run }: { run: RunDetail }) {
         <Block title="Performance">
           {hasMetrics ? (
             <div className="space-y-3">
-              <dl className="bg-border grid grid-cols-2 gap-px overflow-hidden rounded-md border">
-                <Metric label="Throughput" value={formatFps(run.fps)} />
-                <Metric label="Latency" value={formatLatency(run.latency_ms)} />
-              </dl>
+              <PerformanceMetrics fps={run.fps} latencyMs={run.latency_ms} />
               {run.provenance.label && (
                 <StatusIndicator tone={isMeasured(run.metric_source) ? "success" : "neutral"}>
                   {run.provenance.label}
                 </StatusIndicator>
               )}
               {run.provenance.fallback_warning && (
-                <p className="text-xs text-yellow-700 dark:text-yellow-400">{run.provenance.fallback_warning}</p>
+                <p className="text-warning text-xs">{run.provenance.fallback_warning}</p>
               )}
               {run.provenance.scope_note && <p className="text-muted-foreground text-xs">{run.provenance.scope_note}</p>}
             </div>
@@ -98,43 +97,46 @@ function RunDetailBody({ run }: { run: RunDetail }) {
 
         <Block title={`Artifacts${run.artifacts.length ? ` (${run.artifacts.length})` : ""}`}>
           {run.artifacts.length ? (
-            <ul className="divide-y rounded-md border">
+            <ItemGroup className="gap-2 has-data-[size=sm]:gap-2">
               {run.artifacts.map((a) => (
-                <li key={a.filename} className="flex items-center gap-3 px-3 py-2.5">
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-mono text-xs">{a.filename}</p>
-                    <p className="text-muted-foreground font-mono text-[11px]">
+                <Item key={a.filename} role="listitem" size="sm" variant="muted" className="flex-nowrap">
+                  <ItemContent className="min-w-0">
+                    <ItemTitle className="block max-w-full truncate">{a.filename}</ItemTitle>
+                    <ItemDescription className="font-mono text-xs">
                       {a.size != null ? formatBytes(a.size) : "size unknown"}
                       {a.sha256 && <> · sha256 {a.sha256.slice(0, 12)}…</>}
                       {!a.available && " · not on disk"}
-                    </p>
-                  </div>
+                    </ItemDescription>
+                  </ItemContent>
                   {a.sha256 && (
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`Copy SHA-256 of ${a.filename}`}
-                      onClick={() => copyText(a.sha256 ?? "", "SHA-256 copied")}
-                    >
-                      <Copy />
-                    </Button>
+                    <ItemActions>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`Copy SHA-256 of ${a.filename}`}
+                        onClick={() => copyText(a.sha256 ?? "", "SHA-256 copied")}
+                      >
+                        <Copy />
+                      </Button>
+                    </ItemActions>
                   )}
-                </li>
+                </Item>
               ))}
-            </ul>
+            </ItemGroup>
           ) : (
             <p className="text-muted-foreground text-sm">This run produced no artifacts.</p>
           )}
         </Block>
 
         <Block title="Run ID">
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
+            className="text-muted-foreground -ml-2.5 font-mono"
             onClick={() => copyText(run.id, "Run ID copied")}
-            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-2 font-mono text-xs"
           >
-            {run.id} <Copy className="size-3" aria-hidden />
-          </button>
+            {run.id} <Copy />
+          </Button>
         </Block>
       </div>
 
@@ -176,14 +178,5 @@ function Block({ title, children }: { title: string; children: React.ReactNode }
       <h3 className="text-muted-foreground text-xs font-medium">{title}</h3>
       {children}
     </section>
-  )
-}
-
-function Metric({ label, value }: { label: string; value: string | null }) {
-  return (
-    <div className="bg-card px-3 py-2.5">
-      <dt className="text-muted-foreground text-xs">{label}</dt>
-      <dd className="font-mono text-lg font-medium tabular-nums">{value ?? "—"}</dd>
-    </div>
   )
 }

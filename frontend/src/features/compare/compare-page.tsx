@@ -2,10 +2,11 @@ import { X } from "lucide-react"
 import { Link, useSearchParams } from "react-router"
 
 import { PageHeader } from "@/components/page-header"
-import { Panel, Section } from "@/components/section"
+import { SectionCard } from "@/components/section-card"
 import { StatusIndicator } from "@/components/status-indicator"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import { Card } from "@/components/ui/card"
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -84,31 +85,30 @@ export function ComparePage() {
   const models = [...new Set(runs.map((r) => r.original_model_name))]
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        eyebrow={
-          <Link to="/history" className="text-muted-foreground hover:text-foreground text-xs">
-            ← History
-          </Link>
-        }
         title="Compare runs"
         description={`${runs.length} runs · ${models.length === 1 ? models[0] : `${models.length} models`}`}
       />
 
-      {mixed && (
-        <Alert>
-          <AlertTitle>Measured and estimated values are mixed</AlertTitle>
-          <AlertDescription>
-            {measuredCount} of {runs.length} runs were measured on hardware; the rest are compiler estimates, which can
-            differ a lot from real throughput. Compare measured with measured where you can.
-          </AlertDescription>
-        </Alert>
-      )}
-      {models.length > 1 && (
-        <Alert>
-          <AlertTitle>Different models</AlertTitle>
-          <AlertDescription>These runs convert {models.length} different models, so part of any difference comes from the model, not the target.</AlertDescription>
-        </Alert>
+      {(mixed || models.length > 1) && (
+        <div className="grid auto-cols-fr gap-4 lg:grid-flow-col">
+          {mixed && (
+            <Alert>
+              <AlertTitle>Measured and estimated values are mixed</AlertTitle>
+              <AlertDescription>
+                {measuredCount} of {runs.length} runs were measured on hardware; the rest are compiler estimates, which can
+                differ a lot from real throughput. Compare measured with measured where you can.
+              </AlertDescription>
+            </Alert>
+          )}
+          {models.length > 1 && (
+            <Alert>
+              <AlertTitle>Different models</AlertTitle>
+              <AlertDescription>These runs convert {models.length} different models, so part of any difference comes from the model, not the target.</AlertDescription>
+            </Alert>
+          )}
+        </div>
       )}
 
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
@@ -125,25 +125,21 @@ export function ComparePage() {
         <span className="text-muted-foreground">≈ marks an estimate</span>
       </div>
 
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-        <Panel>
-          <Section title="Throughput" description="Frames per second · higher is better">
-            <CompareChart data={runs.map((r) => toDatum(r, r.fps))} format={fps} />
-          </Section>
-        </Panel>
-        <Panel>
-          <Section title="Latency" description="Milliseconds per inference · lower is better">
-            <CompareChart data={runs.map((r) => toDatum(r, r.latency_ms))} format={ms} />
-          </Section>
-        </Panel>
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+        <SectionCard title="Throughput" description="Frames per second · higher is better">
+          <CompareChart data={runs.map((r) => toDatum(r, r.fps))} format={fps} />
+        </SectionCard>
+        <SectionCard title="Latency" description="Milliseconds per inference · lower is better">
+          <CompareChart data={runs.map((r) => toDatum(r, r.latency_ms))} format={ms} />
+        </SectionCard>
       </div>
 
-      <Panel className="overflow-hidden">
+      <Card className="px-3 py-2">
         <Table>
           <TableHeader>
             <TableRow>
               {["Run", "Model", "Throughput", "Latency", "Source", "Calibration", ""].map((h) => (
-                <TableHead key={h} className="text-muted-foreground h-9 text-xs">
+                <TableHead key={h}>
                   {h}
                 </TableHead>
               ))}
@@ -154,11 +150,11 @@ export function ComparePage() {
               <TableRow key={r.id} className="cursor-pointer" onClick={() => openRun(r.id)}>
                 <TableCell>
                   <div className="text-sm font-medium">{r.vendor_name}</div>
-                  <div className="text-muted-foreground font-mono text-xs">{formatDateTime(r.created_at)}</div>
+                  <div className="text-muted-foreground text-xs">{formatDateTime(r.created_at)}</div>
                 </TableCell>
-                <TableCell className="font-mono text-xs">{r.original_model_name}</TableCell>
-                <TableCell className="font-mono text-xs tabular-nums">{r.fps != null ? `${fps(r.fps)} FPS` : "—"}</TableCell>
-                <TableCell className="font-mono text-xs tabular-nums">{r.latency_ms != null ? ms(r.latency_ms) : "—"}</TableCell>
+                <TableCell>{r.original_model_name}</TableCell>
+                <TableCell className="tabular-nums">{r.fps != null ? `${fps(r.fps)} FPS` : "—"}</TableCell>
+                <TableCell className="tabular-nums">{r.latency_ms != null ? ms(r.latency_ms) : "—"}</TableCell>
                 <TableCell className="text-xs">{metricSourceLabel(r.metric_source) ?? "—"}</TableCell>
                 <TableCell>
                   {r.is_synthetic || r.calibration_source === "synthetic" ? (
@@ -186,7 +182,7 @@ export function ComparePage() {
             ))}
           </TableBody>
         </Table>
-      </Panel>
+      </Card>
     </div>
   )
 }

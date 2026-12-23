@@ -4,33 +4,37 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { Link } from "react-router"
 
 import { LogViewer } from "@/components/log-viewer"
-import { Panel } from "@/components/section"
+import { Metric, PerformanceMetrics } from "@/components/metric"
+import { SectionCard } from "@/components/section-card"
 import { StatusIndicator } from "@/components/status-indicator"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Kbd, KbdGroup } from "@/components/ui/kbd"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { Item, ItemActions, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item"
+import { Progress } from "@/components/ui/progress"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
 import { queryKeys, useCancelExport, useExportStatus, useStartExport } from "@/hooks/queries"
 import { useNow } from "@/hooks/use-now"
 import { useRunParam } from "@/hooks/use-run-param"
 import { api } from "@/lib/api"
-import { formatDuration, formatFps, formatLatency } from "@/lib/format"
+import { formatDuration, lastLine } from "@/lib/format"
 import { MOD_KEY } from "@/lib/keyboard"
 import { runStatusLabel, runStatusTone } from "@/lib/status"
-import type { ExportMetrics, Workspace } from "@/lib/types"
-import { cn } from "@/lib/utils"
+import type { ConfigField, ExportMetrics, Workspace } from "@/lib/types"
 
-import { calibrationCounts } from "./calibration-section"
+import { FieldGrid } from "./field-controls"
+import { calibrationCounts } from "./fields"
 import { usePendingSaves } from "./pending-saves"
 
-type CheckState = "ok" | "missing" | "warn"
+type Check = { label: string; state: "ok" | "missing" | "warn"; detail: string }
 
 /** What the export needs, derived from the workspace so the user sees every gap at once. */
-function readinessChecks(ws: Workspace): { label: string; state: CheckState; detail: string }[] {
+function readinessChecks(ws: Workspace): Check[] {
   const fileName = ws.model.path?.split("/").pop()
-  const checks: { label: string; state: CheckState; detail: string }[] = [
+  const checks: Check[] = [
     {
       label: "Model",
       state: fileName && !ws.model.error ? "ok" : "missing",
@@ -50,12 +54,22 @@ function readinessChecks(ws: Workspace): { label: string; state: CheckState; det
 }
 
 const CHECK_ICON = {
-  ok: <Check className="text-foreground size-3.5" aria-label="Ready" />,
-  missing: <X className="text-destructive size-3.5" aria-label="Missing" />,
-  warn: <Minus className="size-3.5 text-yellow-600 dark:text-yellow-500" aria-label="Optional" />,
+  ok: <Check className="text-success" aria-label="Ready" />,
+  missing: <X className="text-destructive" aria-label="Missing" />,
+  warn: <Minus className="text-warning" aria-label="Optional" />,
 }
 
-export function ExportPanel({ ws }: { ws: Workspace }) {
+/** Readiness, the export action and the state of the current or latest run. */
+export function ExportPanel({
+  ws,
+  outputFields,
+  className,
+}: {
+  ws: Workspace
+  /** Settings of the exported file, edited right where the export starts. */
+  outputFields: ConfigField[]
+  className?: string
+}) {
   const slug = ws.vendor.slug
   const queryClient = useQueryClient()
   const { saveField, flushAndWait } = usePendingSaves()
@@ -68,13 +82,12 @@ export function ExportPanel({ ws }: { ws: Workspace }) {
   const finished = ["completed", "failed", "cancelled", "unknown"].includes(run.status)
   const hasDownload = run.status === "completed" && Boolean(run.run_id)
   const canStart = ws.readiness.ready && !ws.busy && !running
-  const exportIsPrimary = canStart && !hasDownload && !run.orphaned
   const exportBusy = starting || start.isPending
   const { openRun } = useRunParam()
   const now = useNow(running)
   const elapsed = run.started_at ? (run.finished_at ?? (running ? now : null)) : null
   const duration = run.started_at && elapsed ? formatDuration(elapsed - run.started_at) : null
-  const stage = running ? lastLogLine(run.logs) : ""
+  const stage = running ? lastLine(run.logs) : ""
   const runtimeProfileField = ws.fields.find((f) => f.visible && f.key === "target.runtime_profile")
   const activeSdkVersion = runtimeProfileField
     ? String(runtimeProfileField.value ?? runtimeProfileField.default ?? ws.sdk.version)
@@ -113,205 +126,183 @@ export function ExportPanel({ ws }: { ws: Workspace }) {
   }, [canStart, exportBusy, handleStartExport])
 
   return (
-    <Panel>
-      <div className="flex items-center justify-between gap-3 px-5 py-4">
-        <h2 className="text-sm font-medium">Export</h2>
-        {run.status !== "idle" && (
-          <StatusIndicator tone={runStatusTone(run.status)}>
-            {runStatusLabel(run.status)}
-            {duration && <span className="text-foreground font-mono tabular-nums">{running ? duration : `in ${duration}`}</span>}
-          </StatusIndicator>
-        )}
-      </div>
-
-      <ul className="space-y-2 px-5 py-4 text-sm">
+    <SectionCard
+      title="Export"
+      className={className}
+      action={
+        run.status !== "idle" && (
+          <StatusIndicator tone={runStatusTone(run.status)}>{runStatusLabel(run.status)}</StatusIndicator>
+        )
+      }
+    >
+      <ItemGroup className="has-data-[size=xs]:gap-1">
         {readinessChecks(ws).map((c) => (
-          <li key={c.label} className="flex items-center gap-2.5">
-            {CHECK_ICON[c.state]}
-            <span className={cn(c.state === "missing" ? "text-foreground" : "text-muted-foreground")}>{c.label}</span>
-            <span className="text-muted-foreground ml-auto max-w-[60%] truncate font-mono text-xs" title={c.detail}>
-              {c.detail}
-            </span>
-          </li>
+          <CheckRow key={c.label} {...c} />
         ))}
-        <li className="flex items-center gap-2.5">
-          {CHECK_ICON[sdkInstalled ? "ok" : "missing"]}
-          <span className={cn(!sdkInstalled ? "text-foreground" : "text-muted-foreground")}>SDK used for this export</span>
-          {showSdkSelector ? (
+        <CheckRow label="SDK" state={sdkInstalled ? "ok" : "missing"} detail={sdkDetail}>
+          {showSdkSelector && (
             <Select
               value={ws.sdk.version}
               onValueChange={(v) => saveField("docker_version", v)}
               disabled={ws.busy || running || exportBusy}
             >
-              <SelectTrigger aria-label="SDK used for this export" className="ml-auto h-7 w-auto min-w-28 font-mono text-xs">
+              <SelectTrigger size="sm" aria-label="SDK version used for this export">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {ws.sdk.installed.map((ver) => (
-                  <SelectItem key={ver} value={ver} className="font-mono text-xs">
-                    {ver}
+                {ws.sdk.installed.map((version) => (
+                  <SelectItem key={version} value={version}>
+                    {version}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
-          ) : (
-            <span className="text-muted-foreground ml-auto max-w-[60%] truncate font-mono text-xs" title={sdkDetail}>
-              {sdkDetail}
-            </span>
           )}
-        </li>
-      </ul>
+        </CheckRow>
+      </ItemGroup>
 
-      <div className="space-y-3 px-5 py-4">
-        {run.orphaned && (
-          <Alert>
-            <AlertTitle>Run from a previous session</AlertTitle>
-            <AlertDescription>
-              Its worker was started before the app restarted. It is finalized when it exits, or you can cancel it.
-            </AlertDescription>
-          </Alert>
-        )}
+      {outputFields.length > 0 && (
+        <FieldGrid slug={slug} fields={outputFields} disabled={ws.busy} onChange={saveField} />
+      )}
 
+      {run.orphaned && (
+        <Alert>
+          <AlertTitle>Run from a previous session</AlertTitle>
+          <AlertDescription>
+            Its worker was started before the app restarted. It is finalized when it exits, or you can cancel it.
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {running && (
+        <div className="bg-muted/50 space-y-3 rounded-lg p-4">
+          <dl>
+            <Metric label="Elapsed" value={duration} />
+          </dl>
+          <Progress aria-label="Export running" />
+          {stage && (
+            <p className="text-muted-foreground truncate font-mono text-xs" title={stage}>
+              {stage}
+            </p>
+          )}
+        </div>
+      )}
+
+      {run.status === "completed" && <RunResult metrics={run.metrics} />}
+
+      {run.status !== "completed" && finished && run.error && (
+        <Alert variant="destructive">
+          <AlertTitle>{run.status === "cancelled" ? "Cancelled" : "Export failed"}</AlertTitle>
+          <AlertDescription className="break-words">{run.error}</AlertDescription>
+        </Alert>
+      )}
+
+      {(run.is_synthetic || run.calibration_source === "synthetic") && finished && (
+        <Badge variant="warning">Synthetic calibration — accuracy unvalidated</Badge>
+      )}
+
+      <div className="space-y-2">
         {hasDownload && run.run_id && (
-          <Button asChild className="w-full">
+          <Button asChild size="lg" className="w-full">
             <a href={api.downloadUrl(run.run_id)} download>
               <Download /> Download model
             </a>
           </Button>
         )}
-
         {running || run.orphaned ? (
-          <Button variant="outline" className="w-full" onClick={() => cancel.mutate()} disabled={cancel.isPending}>
+          <Button
+            variant="outline"
+            size="lg"
+            className="w-full"
+            onClick={() => cancel.mutate()}
+            disabled={cancel.isPending}
+          >
             {cancel.isPending ? <Spinner /> : <Square />} Cancel export
           </Button>
         ) : (
           <Button
-            variant={exportIsPrimary ? "default" : "outline"}
+            variant={hasDownload ? "outline" : "default"}
+            size="lg"
             className="w-full"
             disabled={!canStart || exportBusy}
             onClick={() => void handleStartExport()}
           >
-            {exportBusy ? <Spinner /> : <Play />} Export
+            {exportBusy ? <Spinner /> : <Play />} {hasDownload ? "Export again" : "Export"}
             {canStart && (
-              <KbdGroup className="ml-auto opacity-70">
-                <Kbd
-                  className={
-                    exportIsPrimary ? "bg-primary-foreground/15 text-primary-foreground" : "bg-muted text-muted-foreground"
-                  }
-                >
-                  {MOD_KEY}
-                </Kbd>
-                <Kbd
-                  className={
-                    exportIsPrimary ? "bg-primary-foreground/15 text-primary-foreground" : "bg-muted text-muted-foreground"
-                  }
-                >
-                  ↵
-                </Kbd>
+              <KbdGroup>
+                <Kbd className="bg-current/15 text-current">{MOD_KEY}</Kbd>
+                <Kbd className="bg-current/15 text-current">↵</Kbd>
               </KbdGroup>
             )}
           </Button>
         )}
-
-        {running && (
-          <div className="space-y-2">
-            <div className="bg-muted relative h-1 overflow-hidden rounded-full" role="progressbar" aria-label="Export running">
-              <div className="bg-foreground/70 animate-indeterminate absolute inset-y-0 w-1/3 rounded-full" />
-            </div>
-            {stage && (
-              <p className="text-muted-foreground truncate font-mono text-xs" title={stage}>
-                {stage}
-              </p>
-            )}
-          </div>
-        )}
-
-        {!running && !ws.readiness.ready && ws.readiness.reason && ws.model.path && !ws.model.error && (
-          <p className="text-muted-foreground text-xs">{ws.readiness.reason}</p>
-        )}
-
-        {run.status === "completed" && <RunResult metrics={run.metrics} />}
-
-        {run.status !== "completed" && finished && run.error && (
-          <Alert variant="destructive">
-            <AlertTitle>{run.status === "cancelled" ? "Cancelled" : "Export failed"}</AlertTitle>
-            <AlertDescription className="break-words">{run.error}</AlertDescription>
-          </Alert>
-        )}
-
-        {(run.is_synthetic || run.calibration_source === "synthetic") && finished && (
-          <StatusIndicator tone="warning">
-            Synthetic calibration — accuracy unvalidated
-          </StatusIndicator>
-        )}
-
-        {finished && (
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
-            {run.run_id && run.status === "completed" && (
-              <>
-                <a
-                  href={api.historyRecipeUrl(run.run_id)}
-                  download
-                  className="text-foreground font-medium underline-offset-4 hover:underline"
-                >
-                  Download recipe
-                </a>
-                <button
-                  type="button"
-                  onClick={() => openRun(run.run_id ?? "")}
-                  className="text-muted-foreground hover:text-foreground underline-offset-4 hover:underline"
-                >
-                  Run details & artifacts
-                </button>
-              </>
-            )}
-            <Link to={`/history?vendor=${slug}`} className="text-muted-foreground hover:text-foreground underline-offset-4 hover:underline">
-              All runs for this target
-            </Link>
-          </div>
+        {!running && !ws.readiness.ready && ws.readiness.reason && (
+          <p className="text-muted-foreground text-center text-xs">{ws.readiness.reason}</p>
         )}
       </div>
 
+      {finished && (
+        <div className="flex flex-wrap gap-1">
+          {run.run_id && run.status === "completed" && (
+            <>
+              <Button variant="ghost" size="sm" onClick={() => openRun(run.run_id ?? "")}>
+                Run details
+              </Button>
+              <Button asChild variant="ghost" size="sm">
+                <a href={api.historyRecipeUrl(run.run_id)} download>
+                  Recipe
+                </a>
+              </Button>
+            </>
+          )}
+          <Button asChild variant="ghost" size="sm">
+            <Link to={`/history?vendor=${slug}`}>All runs</Link>
+          </Button>
+        </div>
+      )}
+
       {(running || run.logs) && (
-        <Collapsible defaultOpen className="group/log">
-          <CollapsibleTrigger className="hover:bg-muted/40 text-muted-foreground flex w-full items-center justify-between px-5 py-3 text-xs font-medium transition-colors outline-none">
-            Worker log
-            <ChevronDown className="size-3.5 transition-transform group-data-[state=open]/log:rotate-180" aria-hidden />
+        <Collapsible defaultOpen>
+          <CollapsibleTrigger asChild>
+            <Button variant="ghost" size="sm" className="group/log text-muted-foreground w-full justify-between">
+              Worker log
+              <ChevronDown className="transition-transform group-data-[state=open]/log:rotate-180" />
+            </Button>
           </CollapsibleTrigger>
-          <CollapsibleContent className="px-5 pb-5">
+          <CollapsibleContent className="pt-2">
             <LogViewer text={run.logs} emptyText="Starting worker…" />
           </CollapsibleContent>
         </Collapsible>
       )}
-    </Panel>
+    </SectionCard>
   )
 }
 
-function lastLogLine(text: string | null | undefined): string {
-  const lines = (text ?? "").split("\n").map((l) => l.trim()).filter(Boolean)
-  return lines.at(-1) ?? ""
+/** One thing the export needs, with its state; `children` replace the detail text. */
+function CheckRow({ label, state, detail, children }: Check & { children?: React.ReactNode }) {
+  return (
+    <Item role="listitem" size="xs" className="min-h-9 flex-nowrap px-0 py-1">
+      <ItemMedia variant="icon">{CHECK_ICON[state]}</ItemMedia>
+      <ItemTitle className="flex-1">{label}</ItemTitle>
+      <ItemActions className="min-w-0">
+        {children || (
+          <span className="text-muted-foreground truncate text-xs" title={detail}>
+            {detail}
+          </span>
+        )}
+      </ItemActions>
+    </Item>
+  )
 }
 
 function RunResult({ metrics: m }: { metrics: ExportMetrics | null }) {
   if (!m || (m.fps == null && m.latency_ms == null)) return null
   return (
     <div className="space-y-2">
-      <dl className="bg-border grid grid-cols-2 gap-px overflow-hidden rounded-md border">
-        <Metric label="Throughput" value={formatFps(m.fps)} />
-        <Metric label="Latency" value={formatLatency(m.latency_ms)} />
-      </dl>
+      <PerformanceMetrics fps={m.fps} latencyMs={m.latency_ms} />
       {m.label && <p className="text-muted-foreground text-xs">{m.label}</p>}
-      {m.fallback_warning && <p className="text-xs text-yellow-700 dark:text-yellow-400">{m.fallback_warning}</p>}
+      {m.fallback_warning && <p className="text-warning text-xs">{m.fallback_warning}</p>}
       {m.scope_note && <p className="text-muted-foreground text-xs">{m.scope_note}</p>}
-    </div>
-  )
-}
-
-function Metric({ label, value }: { label: string; value: string | null }) {
-  return (
-    <div className="bg-card px-3 py-2.5">
-      <dt className="text-muted-foreground text-xs">{label}</dt>
-      <dd className="font-mono text-base font-medium tabular-nums">{value ?? "—"}</dd>
     </div>
   )
 }

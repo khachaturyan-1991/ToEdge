@@ -1,11 +1,13 @@
 import { useState } from "react"
 
-import type { HistoryRow, VendorSummary } from "@/lib/types"
+import { Metric } from "@/components/metric"
+import { Card } from "@/components/ui/card"
+import type { HistoryRow } from "@/lib/types"
 
 const DAY_MS = 86_400_000
 
-/** Headline summary numbers computed from verified workspace and history data. */
-export function StatTiles({ vendors, runs }: { vendors: VendorSummary[]; runs: HistoryRow[] }) {
+/** Headline summary numbers computed from the export history. */
+export function StatTiles({ runs }: { runs: HistoryRow[] }) {
   const [now] = useState(() => Date.now())
   const within = (days: number) => runs.filter((r) => now - new Date(r.created_at).getTime() < days * DAY_MS)
   const week = within(7)
@@ -16,7 +18,7 @@ export function StatTiles({ vendors, runs }: { vendors: VendorSummary[]; runs: H
     .map((r) => r.model_sha256!.trim())
 
   const tiles: { label: string; value: string; unit: string | null }[] = [
-    { label: "Targets ready", value: `${vendors.filter((v) => v.ready).length}`, unit: `of ${vendors.length}` },
+    { label: "All exports", value: `${runs.length}`, unit: null },
     { label: "Exports, last 7 days", value: `${week.length}`, unit: null },
     {
       label: "Success rate, last 30 days",
@@ -29,20 +31,12 @@ export function StatTiles({ vendors, runs }: { vendors: VendorSummary[]; runs: H
   }
 
   return (
-    <dl
-      className={`bg-border grid grid-cols-1 gap-px overflow-hidden rounded-lg border sm:grid-cols-3 ${
-        tiles.length === 4 ? "lg:grid-cols-4" : ""
-      }`}
-    >
-      {tiles.map((t) => (
-        <div key={t.label} className="bg-card space-y-1 px-5 py-4">
-          <dt className="text-muted-foreground text-xs">{t.label}</dt>
-          <dd className="flex items-baseline gap-1.5">
-            <span className="font-mono text-2xl font-medium tracking-tight tabular-nums">{t.value}</span>
-            {t.unit && <span className="text-muted-foreground text-xs">{t.unit}</span>}
-          </dd>
-        </div>
-      ))}
-    </dl>
+    <Card className="py-0">
+      <dl className="divide-border grid grid-cols-2 lg:auto-cols-fr lg:grid-flow-col lg:grid-cols-none lg:divide-x">
+        {tiles.map((t) => (
+          <Metric key={t.label} {...t} className="p-5" />
+        ))}
+      </dl>
+    </Card>
   )
 }

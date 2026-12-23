@@ -16,7 +16,16 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Workspace: per-setting "changed from default" markers with reset, export elapsed time and duration, current stage while running, and ⌘↵ / Ctrl+Enter to export.
 - API: `GET /api/v1/history/{run_id}`; workspace fields carry `default` and `modified`; export status carries `started_at`, `finished_at` and `model_name`.
 
+### Changed
+- New theme: neutral charcoal surfaces, soft corners and a single orange accent, with a matching light mode. Colors, radii and fonts are defined only in `frontend/src/index.css`.
+- New ToEdge logo: a joined T and E with a chip as the middle arm, used in the sidebar and as the browser icon.
+- Pages use the full window width. The sidebar collapses to icons, and nested pages show a breadcrumb.
+- Targets are cards that lead with the throughput of their latest export, above the recent exports and a chart of the last seven days.
+- Workspace: settings are grouped in tabs, with the preprocessing preview beside its settings and the output name next to the Export button. Models and calibration images can be dropped onto the page, and on/off settings are switches.
+- History can be sorted by model, throughput, latency and date. SDK management lists one toolchain per row.
+
 ### Fixed
+- Settings can be saved again when using `make web-dev`; the dev proxy no longer rewrites the `Host` header.
 - Installing an SDK version no longer deletes other installed versions of that SDK or force-removes running containers.
 - SDK image rebuilds wait for layer-noise analyses that use the image.
 - Runs still running when the UI restarted are finalized once their worker exits; cancelling an already-finished orphaned run records it in history instead of discarding it.

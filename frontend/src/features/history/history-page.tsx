@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
+  type Column,
   type ColumnDef,
   type RowSelectionState,
   type SortingState,
@@ -8,14 +9,14 @@ import {
   getSortedRowModel,
   useReactTable,
 } from "@tanstack/react-table"
-import { ArrowUpDown, Download, FileCode2, Search, X } from "lucide-react"
+import { ArrowDown, ArrowUp, ArrowUpDown, Download, FileCode2, Search, X } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import { useNavigate, useSearchParams } from "react-router"
 import { toast } from "sonner"
 
 import { PageHeader } from "@/components/page-header"
-import { Panel } from "@/components/section"
 import { StatusIndicator } from "@/components/status-indicator"
+import { TargetIcon } from "@/components/target-icon"
 import { runStatusLabel, runStatusTone } from "@/lib/status"
 import {
   AlertDialog,
@@ -28,12 +29,15 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Card } from "@/components/ui/card"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
-import { Label } from "@/components/ui/label"
+import { Field, FieldLabel } from "@/components/ui/field"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Separator } from "@/components/ui/separator"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -43,8 +47,9 @@ import { useRunParam } from "@/hooks/use-run-param"
 import { MAX_COMPARE } from "@/features/compare/constants"
 import { StatTiles } from "@/features/overview/stat-tiles"
 import { api, errorMessage } from "@/lib/api"
-import { formatDateTime, formatFps, formatLatency, metricSourceLabel } from "@/lib/format"
+import { formatDateTime, formatFps, formatLatency, formatRelative, metricSourceLabel } from "@/lib/format"
 import type { HistoryRow } from "@/lib/types"
+import { cn } from "@/lib/utils"
 
 function useDebounced<T>(value: T, ms: number): T {
   const [debounced, setDebounced] = useState(value)
@@ -53,6 +58,35 @@ function useDebounced<T>(value: T, ms: number): T {
     return () => window.clearTimeout(t)
   }, [value, ms])
   return debounced
+}
+
+/** Numbers and dates align right so their digits line up. */
+const isNumeric = (column: Column<HistoryRow>) =>
+  Boolean((column.columnDef.meta as { numeric?: boolean } | undefined)?.numeric)
+
+function SortHeader({ column, children }: { column: Column<HistoryRow>; children: React.ReactNode }) {
+  const sorted = column.getIsSorted()
+  const Icon = sorted === "asc" ? ArrowUp : sorted === "desc" ? ArrowDown : ArrowUpDown
+  return (
+    <Button
+      variant="ghost"
+      size="xs"
+      className={cn(isNumeric(column) ? "-mr-2" : "-ml-2", sorted && "text-foreground")}
+      onClick={() => column.toggleSorting(sorted ? sorted === "asc" : isNumeric(column))}
+    >
+      {children} <Icon className={cn(!sorted && "opacity-40")} />
+    </Button>
+  )
+}
+
+function MetricCell({ value, note }: { value: string | null; note?: string | null }) {
+  if (!value) return <span className="text-muted-foreground">—</span>
+  return (
+    <div className="tabular-nums">
+      <p className="font-medium">{value}</p>
+      {note && <p className="text-muted-foreground text-xs">{note}</p>}
+    </div>
+  )
 }
 
 const columns: ColumnDef<HistoryRow>[] = [
@@ -75,64 +109,77 @@ const columns: ColumnDef<HistoryRow>[] = [
     enableSorting: false,
   },
   {
-    accessorKey: "created_at",
-    header: ({ column }) => (
-      <Button variant="ghost" size="sm" className="-ml-2 h-7 px-2 text-xs" onClick={() => column.toggleSorting(column.getIsSorted() === "asc")}>
-        Date <ArrowUpDown />
-      </Button>
-    ),
-    cell: ({ getValue }) => <span className="font-mono text-xs whitespace-nowrap tabular-nums">{formatDateTime(getValue<string>())}</span>,
-  },
-  {
-    accessorKey: "vendor_name",
-    header: "Vendor",
-    cell: ({ getValue }) => <span className="text-sm">{getValue<string>()}</span>,
-  },
-  {
     accessorKey: "original_model_name",
-    header: "Model",
-    cell: ({ row }) => (
-      <div className="min-w-40">
-        <div className="font-medium">{row.original.original_model_name}</div>
-        <div className="text-muted-foreground max-w-56 truncate font-mono text-xs" title={row.original.io_details}>
-          {row.original.io_details}
+    header: ({ column }) => <SortHeader column={column}>Model</SortHeader>,
+    cell: ({ row: { original: run } }) => (
+      <div className="flex min-w-48 items-center gap-3">
+        <span className="bg-muted flex size-9 shrink-0 items-center justify-center rounded-full">
+          <TargetIcon slug={run.vendor_slug} className="size-4" />
+        </span>
+        <div className="min-w-0">
+          <p className="font-medium">{run.original_model_name}</p>
+          <p className="text-muted-foreground text-xs">{run.vendor_name}</p>
         </div>
-      </div>
-    ),
-  },
-  {
-    accessorKey: "settings_summary",
-    header: "Settings",
-    cell: ({ row }) => (
-      <div className="max-w-72 min-w-48 space-y-1 whitespace-normal">
-        <div className="font-mono text-xs break-words">{row.original.settings_summary}</div>
-        {(row.original.is_synthetic || row.original.calibration_source === "synthetic") && (
-          <StatusIndicator tone="warning" className="font-normal">
-            Synthetic calibration — accuracy unvalidated
-          </StatusIndicator>
-        )}
       </div>
     ),
   },
   {
     accessorKey: "status",
     header: "Status",
-    cell: ({ getValue }) => <StatusIndicator tone={runStatusTone(getValue<string>())}>{runStatusLabel(getValue<string>())}</StatusIndicator>,
+    cell: ({ row: { original: run } }) => (
+      <div className="flex items-center gap-2">
+        <StatusIndicator tone={runStatusTone(run.status)}>{runStatusLabel(run.status)}</StatusIndicator>
+        {(run.is_synthetic || run.calibration_source === "synthetic") && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Badge variant="warning" tabIndex={0}>
+                Synthetic
+              </Badge>
+            </TooltipTrigger>
+            <TooltipContent>Synthetic calibration — accuracy unvalidated</TooltipContent>
+          </Tooltip>
+        )}
+      </div>
+    ),
   },
   {
-    id: "performance",
-    header: "Performance",
-    cell: ({ row }) => {
-      const { fps, latency_ms, metric_source } = row.original
-      const parts = [formatFps(fps), formatLatency(latency_ms)].filter(Boolean)
-      if (!parts.length) return <span className="text-muted-foreground">—</span>
-      return (
-        <div>
-          <div className="font-mono text-xs whitespace-nowrap tabular-nums">{parts.join(" · ")}</div>
-          <div className="text-muted-foreground text-xs">{metricSourceLabel(metric_source)}</div>
-        </div>
-      )
-    },
+    accessorKey: "settings_summary",
+    header: "Input and settings",
+    cell: ({ row: { original: run } }) => (
+      <div className="max-w-md min-w-56 text-xs">
+        <p className="truncate" title={run.io_details}>
+          {run.io_details}
+        </p>
+        <p className="text-muted-foreground truncate" title={run.settings_summary}>
+          {run.settings_summary}
+        </p>
+      </div>
+    ),
+  },
+  {
+    accessorKey: "fps",
+    header: ({ column }) => <SortHeader column={column}>Throughput</SortHeader>,
+    meta: { numeric: true },
+    cell: ({ row: { original: run } }) => (
+      <MetricCell value={formatFps(run.fps)} note={metricSourceLabel(run.metric_source)} />
+    ),
+  },
+  {
+    accessorKey: "latency_ms",
+    header: ({ column }) => <SortHeader column={column}>Latency</SortHeader>,
+    meta: { numeric: true },
+    cell: ({ row }) => <MetricCell value={formatLatency(row.original.latency_ms)} />,
+  },
+  {
+    accessorKey: "created_at",
+    header: ({ column }) => <SortHeader column={column}>Date</SortHeader>,
+    meta: { numeric: true },
+    cell: ({ getValue }) => (
+      <div className="tabular-nums">
+        <p>{formatRelative(getValue<string>())}</p>
+        <p className="text-muted-foreground text-xs">{formatDateTime(getValue<string>())}</p>
+      </div>
+    ),
   },
   {
     id: "artifact",
@@ -181,7 +228,6 @@ export function HistoryPage() {
   const { data: rows, isPending } = useHistory(vendor, q)
   const { data: allRuns } = useHistory("all", "")
   const { data: vendors } = useVendors()
-  const enabledVendors = useMemo(() => (vendors ?? []).filter((v) => v.enabled), [vendors])
   const [sorting, setSorting] = useState<SortingState>([{ id: "created_at", desc: true }])
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
 
@@ -200,45 +246,44 @@ export function HistoryPage() {
   const { openRun } = useRunParam()
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader title="History" description="Every export with its settings, performance and artifacts. Select a row for details." />
 
-      <StatTiles vendors={enabledVendors} runs={allRuns ?? []} />
+      <StatTiles runs={allRuns ?? []} />
 
-      <div className="flex flex-col gap-3 sm:flex-row">
-        <InputGroup className="sm:max-w-sm">
-          <InputGroupAddon>
-            <Search />
-          </InputGroupAddon>
-          <InputGroupInput
-            placeholder="Search model, settings, artifact…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            aria-label="Search history"
-          />
-        </InputGroup>
-        <Select
-          value={vendor}
-          onValueChange={(v) => {
-            setRowSelection({})
-            setParams(v === "all" ? {} : { vendor: v })
-          }}
-        >
-          <SelectTrigger className="sm:w-56" aria-label="Filter by vendor">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All vendors</SelectItem>
-            {(vendors ?? []).map((v) => (
-              <SelectItem key={v.slug} value={v.slug}>
-                {v.title}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-
-      <Panel className="overflow-hidden">
+      <Card className="gap-0 py-0">
+        <div className="flex flex-col gap-3 border-b p-4 sm:flex-row">
+          <InputGroup className="sm:max-w-sm">
+            <InputGroupAddon>
+              <Search />
+            </InputGroupAddon>
+            <InputGroupInput
+              placeholder="Search model, settings, artifact…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label="Search history"
+            />
+          </InputGroup>
+          <Select
+            value={vendor}
+            onValueChange={(v) => {
+              setRowSelection({})
+              setParams(v === "all" ? {} : { vendor: v })
+            }}
+          >
+            <SelectTrigger className="sm:w-56" aria-label="Filter by vendor">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All vendors</SelectItem>
+              {(vendors ?? []).map((v) => (
+                <SelectItem key={v.slug} value={v.slug}>
+                  {v.title}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
         {isPending ? (
           <div className="space-y-2 p-4">
             {Array.from({ length: 5 }, (_, i) => (
@@ -248,19 +293,19 @@ export function HistoryPage() {
         ) : data.length === 0 ? (
           <Empty className="py-16">
             <EmptyHeader>
-              <EmptyTitle>No exports yet</EmptyTitle>
+              <EmptyTitle>{q || vendor !== "all" ? "No matching exports" : "No exports yet"}</EmptyTitle>
               <EmptyDescription>
-                {q || vendor !== "all" ? "Nothing matches these filters." : "Finished exports appear here with their artifacts."}
+                {q || vendor !== "all" ? "Try another search or target." : "Finished exports appear here with their artifacts."}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
         ) : (
-          <Table>
+          <Table className="[&_td:first-child]:pl-4 [&_td:last-child]:pr-4 [&_th:first-child]:pl-4 [&_th:last-child]:pr-4">
             <TableHeader>
               {table.getHeaderGroups().map((group) => (
                 <TableRow key={group.id}>
                   {group.headers.map((header) => (
-                    <TableHead key={header.id} className="text-muted-foreground h-9 text-xs">
+                    <TableHead key={header.id} className={cn(isNumeric(header.column) && "text-right")}>
                       {header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
                     </TableHead>
                   ))}
@@ -279,14 +324,16 @@ export function HistoryPage() {
                   }}
                 >
                   {row.getVisibleCells().map((cell) => (
-                    <TableCell key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</TableCell>
+                    <TableCell key={cell.id} className={cn("py-2.5", isNumeric(cell.column) && "text-right")}>
+                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                    </TableCell>
                   ))}
                 </TableRow>
               ))}
             </TableBody>
           </Table>
         )}
-      </Panel>
+      </Card>
 
       {selectedIds.length > 0 && <SelectionBar ids={selectedIds} onClear={() => setRowSelection({})} />}
     </div>
@@ -299,12 +346,12 @@ function SelectionBar({ ids, onClear }: { ids: string[]; onClear: () => void }) 
   const canCompare = ids.length >= 2 && ids.length <= MAX_COMPARE
   return (
     <div className="sticky bottom-4 z-20 flex justify-center">
-      <div className="bg-popover text-popover-foreground flex items-center gap-1 rounded-lg border p-1 pl-3 shadow-lg">
+      <div className="bg-popover text-popover-foreground ring-foreground/10 flex items-center gap-1 rounded-xl p-1.5 pl-4 shadow-lg ring-1">
         <span className="text-sm tabular-nums">{ids.length} selected</span>
         <Button variant="ghost" size="icon-sm" aria-label="Clear selection" onClick={onClear}>
           <X />
         </Button>
-        <span className="bg-border mx-1 h-5 w-px" aria-hidden />
+        <Separator orientation="vertical" className="mx-1 data-vertical:h-5 data-vertical:self-center" />
         <DeleteSelected ids={ids} onDone={onClear} />
         <Tooltip>
           <TooltipTrigger asChild>
@@ -348,10 +395,10 @@ function DeleteSelected({ ids, onDone }: { ids: string[]; onDone: () => void }) 
             cannot be undone.
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <div className="flex items-center gap-2">
+        <Field orientation="horizontal">
           <Switch id="delete-files" checked={deleteFiles} onCheckedChange={setDeleteFiles} />
-          <Label htmlFor="delete-files">Also delete artifact files</Label>
-        </div>
+          <FieldLabel htmlFor="delete-files">Also delete artifact files</FieldLabel>
+        </Field>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
           <AlertDialogAction variant="destructive" onClick={() => remove.mutate()}>
