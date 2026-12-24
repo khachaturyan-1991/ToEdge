@@ -48,12 +48,12 @@ export function PreprocessingPreview({ ws }: { ws: Workspace }) {
           </div>
         )}
       </header>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-2 items-stretch gap-3">
         <PreviewImage
           src={preview.original_data_uri}
           alt={`Original calibration sample ${original.filename}`}
           title={`Original — ${original.filename}`}
-          details={`${original.shape} · ${original.dtype} · range ${original.value_range}`}
+          lines={[original.shape, original.dtype, `range ${original.value_range}`]}
         />
         <PreviewImage
           src={preview.preprocessed_data_uri}
@@ -61,27 +61,33 @@ export function PreprocessingPreview({ ws }: { ws: Workspace }) {
           title={`Preprocessed — ${processed.resize_strategy.replace("_", " ")} · ${
             processed.color_format === "bgr" ? "BGR shown as RGB" : "RGB"
           }`}
-          details={[
-            processed.shape,
-            processed.dtype,
-            `display ${processed.value_range}`,
-            processed.tensor_value_range && `tensor ${processed.tensor_value_range}`,
-          ]
-            .filter(Boolean)
-            .join(" · ")}
+          lines={
+            [
+              processed.shape,
+              processed.dtype,
+              `display ${processed.value_range}`,
+              processed.tensor_value_range && `tensor ${processed.tensor_value_range}`,
+            ].filter(Boolean) as string[]
+          }
         />
       </div>
     </section>
   )
 }
 
-function PreviewImage({ src, alt, title, details }: { src: string; alt: string; title: string; details: string }) {
+function PreviewImage({ src, alt, title, lines }: { src: string; alt: string; title: string; lines: string[] }) {
   return (
-    <figure className="bg-muted/50 space-y-2 rounded-lg p-3">
-      <img src={src} alt={alt} className="max-h-52 w-full rounded-md object-contain" />
-      <figcaption className="space-y-0.5">
-        <p className="truncate text-xs font-medium">{title}</p>
-        <p className="text-muted-foreground font-mono text-xs">{details}</p>
+    <figure className="bg-muted/50 flex h-full w-full min-w-0 flex-col gap-2 rounded-lg p-3">
+      <div className="bg-background/60 flex aspect-square w-full items-center justify-center overflow-hidden rounded-md">
+        <img src={src} alt={alt} className="h-full w-full object-contain" />
+      </div>
+      <figcaption className="flex min-w-0 flex-col gap-0.5 [overflow-wrap:anywhere]">
+        <p className="text-xs font-medium">{title}</p>
+        {lines.map((line) => (
+          <span key={line} className="text-muted-foreground font-mono text-xs">
+            {line}
+          </span>
+        ))}
       </figcaption>
     </figure>
   )
