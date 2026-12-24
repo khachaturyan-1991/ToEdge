@@ -1625,5 +1625,184 @@ class HailoInputModificationsTests(unittest.TestCase):
             self.assertEqual(alls_file.read_text(encoding="utf-8"), original_alls)
 
 
+class HailoAdditionalAllsOptionsTests(unittest.TestCase):
+    def test_template_defaults(self):
+        adapter = HailoAdapter()
+        tpl = yaml.safe_load(adapter.config_template_path.read_text(encoding="utf-8"))
+        opt = tpl["optimize"]
+        self.assertEqual(opt["calibration_params"], {"calibset_size": 64, "batch_size": 8})
+        self.assertEqual(
+            opt["compression_params"],
+            {"auto_4bit_weights_ratio": 0.0, "auto_16bit_weights_ratio": 0.0},
+        )
+        self.assertEqual(opt["determinism"], {"enabled": False, "seed": 42})
+        self.assertEqual(tpl["compile"]["resources"], {"max_utilization": 0.75})
+
+    def test_validation_rules(self):
+        from app.vendors.hailo import (
+            validate_hailo_calibration_params,
+            validate_hailo_compression_params,
+            validate_hailo_determinism_config,
+            validate_hailo_resources_config,
+        )
+
+        # calibration_params
+        self.assertIsNone(validate_hailo_calibration_params({"calibset_size": 64, "batch_size": 8}))
+        for bad in (0, -1, True, 1.5):
+            self.assertIsNotNone(validate_hailo_calibration_params({"calibset_size": bad, "batch_size": 8}))
+            self.assertIsNotNone(validate_hailo_calibration_params({"calibset_size": 64, "batch_size": bad}))
+
+        # compression_params
+        self.assertIsNone(
+            validate_hailo_compression_params(
+                {"auto_4bit_weights_ratio": 0.25, "auto_16bit_weights_ratio": 0.0}
+            )
+        )
+        self.assertIsNone(
+            validate_hailo_compression_params(
+                {"auto_4bit_weights_ratio": 0.0, "auto_16bit_weights_ratio": 1.0},
+                hw_arch="hailo10h",
+            )
+        )
+        # Mutual exclusion
+        self.assertIsNotNone(
+            validate_hailo_compression_params(
+                {"auto_4bit_weights_ratio": 0.2, "auto_16bit_weights_ratio": 1.0}
+            )
+        )
+        # hailo15l blocks 16-bit
+        self.assertIsNotNone(
+            validate_hailo_compression_params(
+                {"auto_4bit_weights_ratio": 0.0, "auto_16bit_weights_ratio": 1.0},
+                hw_arch="hailo15l",
+            )
+        )
+        # Invalid 16-bit ratio
+        self.assertIsNotNone(
+            validate_hailo_compression_params(
+                {"auto_4bit_weights_ratio": 0.0, "auto_16bit_weights_ratio": 0.5}
+            )
+        )
+
+        # resources.max_utilization
+        self.assertIsNone(validate_hailo_resources_config({"max_utilization": 0.75}))
+        self.assertIsNone(validate_hailo_resources_config({"max_utilization": 1.0}))
+        for bad in (0.0, -0.2, 1.01, True, "abc"):
+            self.assertIsNotNone(validate_hailo_resources_config({"max_utilization": bad}))
+
+        # determinism
+        self.assertIsNone(validate_hailo_determinism_config({"enabled": False, "seed": -1}))
+        self.assertIsNone(validate_hailo_determinism_config({"enabled": True, "seed": 0}))
+        for bad in (-1, True, 3.5):
+            self.assertIsNotNone(validate_hailo_determinism_config({"enabled": True, "seed": bad}))
+
+    def test_patchers_parity_and_worker_e2e(self):
+        import numpy as np
+        from unittest.mock import MagicMock, patch
+        import converter as worker_conv
+        from app.vendors.hailo import (
+            patch_alls_calibration_params,
+            patch_alls_compression_params,
+            patch_alls_determinism,
+            reconcile_hailo_compile_script,
+        )
+
+        # Compression params omitted when both 0.0 and not in script
+        self.assertEqual(
+            patch_alls_compression_params(
+                "normalization1 = normalization([0, 0, 0], [255, 255, 255])",
+                {"auto_4bit_weights_ratio": 0.0, "auto_16bit_weights_ratio": 0.0},
+            ),
+            "normalization1 = normalization([0, 0, 0], [255, 255, 255])",
+        )
+        # Replaced in place when already present
+        existing_comp = "model_optimization_config(compression_params, auto_4bit_weights_ratio=0.5)"
+        self.assertEqual(
+            patch_alls_compression_params(
+                existing_comp,
+                {"auto_4bit_weights_ratio": 0.0, "auto_16bit_weights_ratio": 0.0},
+            ),
+            "model_optimization_config(compression_params, auto_4bit_weights_ratio=0, auto_16bit_weights_ratio=0)",
+        )
+
+        # Host/worker compile script parity
+        compile_cfg = {"compiler_optimization_level": "max", "resources": {"max_utilization": 0.8}}
+        host_comp = reconcile_hailo_compile_script("", compile_cfg)
+        worker_comp = worker_conv.reconcile_hailo_compile_script("", compile_cfg)
+        self.assertEqual(host_comp["compile_script"], worker_comp["compile_script"])
+        self.assertIn("resources_param(max_utilization=0.8)", host_comp["compile_script"])
+
+        # End-to-end mocked ClientRunner optimize + compile
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cmon = Path(tmpdir)
+            out_dir = cmon / "output"
+            cal_dir = cmon / "calibration"
+            out_dir.mkdir(parents=True)
+            cal_dir.mkdir(parents=True)
+            parsed_har = out_dir / "demo.parsed.har"
+            parsed_har.write_bytes(b"HAR")
+            opt_har = out_dir / "demo.optimized.har"
+            hef_file = out_dir / "demo.hef"
+            np.save(cal_dir / "data.npy", np.zeros((2, 32, 32, 3), dtype=np.uint8))
+            original_alls = "model_optimization_config(calibration, batch_size=2, calibset_size=16)\n"
+            alls_file = cmon / "model_script.alls"
+            alls_file.write_text(original_alls, encoding="utf-8")
+
+            cfg = {
+                "project": {"workdir": str(cmon)},
+                "hardware": {"hw_arch": "hailo10h"},
+                "calibration": {"directory": str(cal_dir)},
+                "inputs": {"calibration": {"mode": "npy", "path": str(cal_dir / "data.npy")}},
+                "output": {"directory": str(out_dir), "name": "demo"},
+                "optimize": {
+                    "model_script": str(alls_file),
+                    "normalization": {"mode": "ui", "preset": "zero_one"},
+                    "calibration_params": {"calibset_size": 128, "batch_size": 4},
+                    "compression_params": {"auto_4bit_weights_ratio": 0.25, "auto_16bit_weights_ratio": 0.0},
+                    "determinism": {"enabled": True, "seed": 7},
+                    "flavor": {"optimization_level": 2, "compression_level": 1},
+                },
+                "compile": compile_cfg,
+            }
+            cfg_file = cmon / "config.yaml"
+            cfg_file.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+            fake_runner = MagicMock()
+            fake_runner.get_hn_dict.return_value = {"layers": {}}
+            fake_runner.compile.return_value = b"HEF_BYTES"
+
+            with (
+                patch.object(worker_conv, "ClientRunner", return_value=fake_runner),
+                patch.object(
+                    worker_conv.Converter,
+                    "_extract_har_io",
+                    return_value=({"images": [1, 32, 32, 3]}, {"out": [1, 10]}),
+                ),
+                patch.object(worker_conv.Converter, "profile_har", return_value=(None, None)),
+            ):
+                conv = worker_conv.Converter(cfg_file)
+                conv.optimize_har(input_har_path=parsed_har, output_har_path=opt_har)
+                opt_har.write_bytes(b"OPT_HAR")
+                conv.compile_har(input_har_path=opt_har, output_hef_path=hef_file)
+
+            opt_script = fake_runner.load_model_script.call_args_list[0].args[0]
+            comp_script = fake_runner.load_model_script.call_args_list[1].args[0]
+
+            adapter = HailoAdapter()
+            with patch.object(HailoAdapter, "cmon_dir", new=cmon):
+                preview = adapter.build_effective_script(cfg)
+
+            self.assertEqual(opt_script, preview["effective_text"])
+            self.assertEqual(comp_script, preview["compile_script"])
+            self.assertIn("model_optimization_config(calibration, batch_size=4, calibset_size=128)", opt_script)
+            self.assertIn(
+                "model_optimization_config(compression_params, auto_4bit_weights_ratio=0.25, auto_16bit_weights_ratio=0)",
+                opt_script,
+            )
+            self.assertIn("set_seed(seed=7)", opt_script)
+            self.assertIn("resources_param(max_utilization=0.8)", comp_script)
+            self.assertEqual(alls_file.read_text(encoding="utf-8"), original_alls)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -749,6 +749,232 @@ def patch_alls_input_conversion(script_text: str, ic_cfg: dict | None) -> str:
     return f"{stripped}\n{stmt}" if stripped else stmt
 
 
+def _find_active_alls_moc(script_text: str, sub_section: str) -> tuple[int, int] | None:
+    """Find the (start, end) span of the first active `model_optimization_config(<sub_section>, ...)` call."""
+    if not script_text:
+        return None
+    target = "model_optimization_config"
+    n = len(script_text)
+    i = 0
+    quote: str | None = None
+    while i < n:
+        ch = script_text[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "#":
+            while i < n and script_text[i] != "\n":
+                i += 1
+            continue
+        if script_text.startswith(target, i):
+            prev_ch = script_text[i - 1] if i > 0 else ""
+            after_pos = i + len(target)
+            next_ch = script_text[after_pos] if after_pos < n else ""
+            if (prev_ch.isalnum() or prev_ch == "_") or (next_ch.isalnum() or next_ch == "_"):
+                i += 1
+                continue
+            j = after_pos
+            while j < n and script_text[j] in " \t":
+                j += 1
+            if j >= n or script_text[j] != "(":
+                i = after_pos
+                continue
+            open_idx = j
+            close_idx = _find_matching_paren(script_text, open_idx)
+            if close_idx < 0:
+                i = after_pos
+                continue
+            inner = _strip_alls_comments(script_text[open_idx + 1 : close_idx])
+            args = _split_top_level_args(inner, 0, len(inner))
+            if args and args[0][2].strip() == sub_section:
+                line_start = script_text.rfind("\n", 0, i) + 1
+                before = script_text[line_start:i]
+                stmt_start = line_start if _NORM_LHS_RE.match(before) else i
+                return stmt_start, close_idx + 1
+            i = close_idx + 1
+            continue
+        i += 1
+    return None
+
+
+def _validate_non_negative_int(raw: object, label: str) -> str | None:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, bool) or isinstance(raw, float):
+        return f"Hailo '{label}' must be an integer >= 0 (got {raw!r})."
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return f"Hailo '{label}' must be an integer >= 0 (got {raw!r})."
+    if not isinstance(raw, int) and str(raw).strip() != str(val):
+        return f"Hailo '{label}' must be an integer >= 0 (got {raw!r})."
+    if val < 0:
+        return f"Hailo '{label}' must be >= 0 (got {raw!r})."
+    return None
+
+
+def validate_hailo_calibration_params(calib_params: dict | None) -> str | None:
+    if calib_params is None:
+        return None
+    if not isinstance(calib_params, dict):
+        return "Hailo 'optimize.calibration_params' must be a YAML mapping (dict)."
+    for key in ("calibset_size", "batch_size"):
+        if calib_params.get(key) is not None and calib_params.get(key) != "":
+            err = _validate_positive_int_dim(calib_params.get(key), f"optimize.calibration_params.{key}")
+            if err:
+                return err
+    return None
+
+
+def validate_hailo_compression_params(
+    comp_params: dict | None,
+    *,
+    hw_arch: str = "",
+) -> str | None:
+    if comp_params is None:
+        return None
+    if not isinstance(comp_params, dict):
+        return "Hailo 'optimize.compression_params' must be a YAML mapping (dict)."
+    r4_raw = comp_params.get("auto_4bit_weights_ratio", 0.0)
+    r16_raw = comp_params.get("auto_16bit_weights_ratio", 0.0)
+    if r4_raw is None or r4_raw == "":
+        r4_raw = 0.0
+    if r16_raw is None or r16_raw == "":
+        r16_raw = 0.0
+    for raw, label in (
+        (r4_raw, "optimize.compression_params.auto_4bit_weights_ratio"),
+        (r16_raw, "optimize.compression_params.auto_16bit_weights_ratio"),
+    ):
+        if isinstance(raw, bool):
+            return f"Hailo '{label}' must be a float between 0.0 and 1.0."
+        try:
+            fval = float(raw)
+        except (TypeError, ValueError):
+            return f"Hailo '{label}' must be a float between 0.0 and 1.0."
+        if not math.isfinite(fval) or fval < 0.0 or fval > 1.0:
+            return f"Hailo '{label}' must be between 0.0 and 1.0 (got {raw!r})."
+    r4 = float(r4_raw)
+    r16 = float(r16_raw)
+    if r16 not in (0.0, 1.0):
+        return (
+            "Hailo 'optimize.compression_params.auto_16bit_weights_ratio' must be "
+            f"0.0 (Off) or 1.0 (Full 16-bit) (got {r16_raw!r})."
+        )
+    if r4 > 0.0 and r16 > 0.0:
+        return (
+            "Hailo DFC forbids combining auto_4bit_weights_ratio > 0 and "
+            "auto_16bit_weights_ratio > 0. Set one of them to 0.0."
+        )
+    if r16 == 1.0 and hw_arch.strip().lower() == "hailo15l":
+        return "Hailo-15L does not support full 16-bit weights (auto_16bit_weights_ratio=1.0)."
+    return None
+
+
+def validate_hailo_determinism_config(det_cfg: dict | None) -> str | None:
+    if det_cfg is None:
+        return None
+    if not isinstance(det_cfg, dict):
+        return "Hailo 'optimize.determinism' must be a YAML mapping (dict)."
+    raw_enabled = det_cfg.get("enabled")
+    if raw_enabled is not None and not isinstance(raw_enabled, bool):
+        return "Hailo 'optimize.determinism.enabled' must be a boolean."
+    if bool(raw_enabled):
+        return _validate_non_negative_int(det_cfg.get("seed"), "optimize.determinism.seed")
+    return None
+
+
+def validate_hailo_resources_config(res_cfg: dict | None) -> str | None:
+    if res_cfg is None:
+        return None
+    if not isinstance(res_cfg, dict):
+        return "Hailo 'compile.resources' must be a YAML mapping (dict)."
+    raw = res_cfg.get("max_utilization")
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, bool):
+        return "Hailo 'compile.resources.max_utilization' must be a float in (0.0, 1.0]."
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return "Hailo 'compile.resources.max_utilization' must be a float in (0.0, 1.0]."
+    if not math.isfinite(val) or val <= 0.0 or val > 1.0:
+        return f"Hailo 'compile.resources.max_utilization' must be in (0.0, 1.0] (got {raw!r})."
+    return None
+
+
+def patch_alls_calibration_params(script_text: str, calib_params: dict | None) -> str:
+    """Replace or append `model_optimization_config(calibration, batch_size=..., calibset_size=...)`."""
+    if not isinstance(calib_params, dict):
+        return script_text
+    err = validate_hailo_calibration_params(calib_params)
+    if err:
+        raise ValueError(err)
+    cs = int(calib_params.get("calibset_size") if calib_params.get("calibset_size") not in (None, "") else 64)
+    bs = int(calib_params.get("batch_size") if calib_params.get("batch_size") not in (None, "") else 8)
+    stmt = f"model_optimization_config(calibration, batch_size={bs}, calibset_size={cs})"
+    existing = _find_active_alls_moc(script_text or "", "calibration")
+    if existing is not None:
+        s_idx, e_idx = existing
+        return (script_text[:s_idx] + stmt + script_text[e_idx:]).strip()
+    stripped = (script_text or "").strip()
+    return f"{stripped}\n{stmt}" if stripped else stmt
+
+
+def patch_alls_compression_params(script_text: str, comp_params: dict | None) -> str:
+    """
+    Replace or append `model_optimization_config(compression_params, ...)`.
+    Only emits when at least one ratio is non-zero or the statement already exists in `script_text`.
+    """
+    if not isinstance(comp_params, dict):
+        return script_text
+    err = validate_hailo_compression_params(comp_params)
+    if err:
+        raise ValueError(err)
+    r4_raw = comp_params.get("auto_4bit_weights_ratio", 0.0)
+    r16_raw = comp_params.get("auto_16bit_weights_ratio", 0.0)
+    r4 = float(r4_raw if r4_raw not in (None, "") else 0.0)
+    r16 = float(r16_raw if r16_raw not in (None, "") else 0.0)
+    existing = _find_active_alls_moc(script_text or "", "compression_params")
+    if r4 == 0.0 and r16 == 0.0 and existing is None:
+        return script_text
+    stmt = (
+        "model_optimization_config(compression_params, "
+        f"auto_4bit_weights_ratio={r4:g}, auto_16bit_weights_ratio={r16:g})"
+    )
+    if existing is not None:
+        s_idx, e_idx = existing
+        return (script_text[:s_idx] + stmt + script_text[e_idx:]).strip()
+    stripped = (script_text or "").strip()
+    return f"{stripped}\n{stmt}" if stripped else stmt
+
+
+def patch_alls_determinism(script_text: str, det_cfg: dict | None) -> str:
+    """Replace or append `set_seed(seed=...)` when `optimize.determinism.enabled` is true."""
+    if not isinstance(det_cfg, dict) or not bool(det_cfg.get("enabled")):
+        return script_text
+    err = validate_hailo_determinism_config(det_cfg)
+    if err:
+        raise ValueError(err)
+    seed_raw = det_cfg.get("seed")
+    seed = int(seed_raw if seed_raw not in (None, "") else 42)
+    stmt = f"set_seed(seed={seed})"
+    existing = _find_active_alls_call(script_text or "", "set_seed")
+    if existing is not None:
+        s_idx, e_idx = existing
+        return (script_text[:s_idx] + stmt + script_text[e_idx:]).strip()
+    stripped = (script_text or "").strip()
+    return f"{stripped}\n{stmt}" if stripped else stmt
+
+
 HAILO_NMS_META_ARCHS: tuple[str, ...] = (
     "yolov8",
     "yolov5",
@@ -1012,6 +1238,22 @@ def reconcile_hailo_compile_script(
         performance_source = "ui_config"
     else:
         performance_source = "none"
+
+    resources_cfg = cfg.get("resources")
+    if isinstance(resources_cfg, dict) and resources_cfg.get("max_utilization") not in (None, ""):
+        res_err = validate_hailo_resources_config(resources_cfg)
+        if res_err:
+            raise ValueError(res_err)
+        max_util = float(resources_cfg["max_utilization"])
+        res_stmt = f"resources_param(max_utilization={max_util:g})"
+        replaced = False
+        for idx, line in enumerate(preserved_lines):
+            if re.match(r"^\s*resources_param\s*\(", line):
+                preserved_lines[idx] = res_stmt
+                replaced = True
+                break
+        if not replaced:
+            preserved_lines.append(res_stmt)
 
     compile_script = ("\n".join(preserved_lines) + "\n") if preserved_lines else ""
     return {
@@ -1489,6 +1731,99 @@ class HailoAdapter(VendorAdapter):
                 "icon": "speed",
             },
             {
+                "key": "compile.resources.max_utilization",
+                "label": "Max Resource Utilization",
+                "type": "number",
+                "min": 0.01,
+                "max": 1.0,
+                "step": 0.05,
+                "default": 0.75,
+                "required": False,
+                "advanced": True,
+                "help": "Resource utilization cap in (0.0, 1.0] (DFC default: 0.75).",
+                "section": "Compile",
+                "icon": "speed",
+            },
+            {
+                "key": "optimize.calibration_params.calibset_size",
+                "label": "Calibset Size",
+                "type": "number",
+                "min": 1,
+                "step": 1,
+                "default": 64,
+                "required": False,
+                "advanced": True,
+                "help": "Number of calibration images used per optimization step (DFC default: 64).",
+                "section": "Calibration Params",
+                "icon": "tune",
+            },
+            {
+                "key": "optimize.calibration_params.batch_size",
+                "label": "Calibration Batch Size",
+                "type": "number",
+                "min": 1,
+                "step": 1,
+                "default": 8,
+                "required": False,
+                "advanced": True,
+                "help": "Batch size for calibration optimization (DFC default: 8).",
+                "section": "Calibration Params",
+                "icon": "tune",
+            },
+            {
+                "key": "optimize.compression_params.auto_4bit_weights_ratio",
+                "label": "Auto 4-bit Weights Ratio",
+                "type": "number",
+                "min": 0.0,
+                "max": 1.0,
+                "step": 0.05,
+                "default": 0.0,
+                "required": False,
+                "advanced": True,
+                "help": "Fraction of weights compressed to 4-bit (0.0–1.0; cannot be combined with 16-bit ratio > 0).",
+                "section": "Compression Params",
+                "icon": "compress",
+            },
+            {
+                "key": "optimize.compression_params.auto_16bit_weights_ratio",
+                "label": "Auto 16-bit Weights Ratio",
+                "type": "select",
+                "options": [0.0, 1.0],
+                "option_labels": {0.0: "Off (0.0)", 1.0: "Full 16-bit (1.0)"},
+                "default": 0.0,
+                "required": False,
+                "advanced": True,
+                "help": "Global 16-bit weights ratio (requires 4-bit ratio == 0.0; unsupported on hailo15l).",
+                "section": "Compression Params",
+                "icon": "compress",
+            },
+            {
+                "key": "optimize.determinism.enabled",
+                "label": "Deterministic Optimization",
+                "type": "checkbox",
+                "default": False,
+                "optional": True,
+                "required": False,
+                "advanced": True,
+                "help": "Enables TF determinism; reduces optimization speed",
+                "section": "Determinism",
+                "icon": "tune",
+            },
+            {
+                "key": "optimize.determinism.seed",
+                "label": "Random Seed",
+                "type": "number",
+                "min": 0,
+                "step": 1,
+                "default": 42,
+                "required": False,
+                "advanced": True,
+                "visible_when": ("optimize.determinism.enabled", True),
+                "help": "Integer seed >= 0 passed to set_seed(seed=...) when determinism is enabled.",
+                "section": "Determinism",
+                "icon": "tune",
+            },
+            {
                 "key": "optimize.input_conversion.mode",
                 "label": "Input Conversion",
                 "type": "select",
@@ -1685,7 +2020,23 @@ class HailoAdapter(VendorAdapter):
                     f"Unsupported Hailo compiler_optimization_level '{comp_lvl}' "
                     "(expected '0', '1', '2', or 'max')."
                 )
+        if isinstance(compile_cfg, dict) and "resources" in compile_cfg:
+            res_err = validate_hailo_resources_config(compile_cfg.get("resources"))
+            if res_err:
+                return res_err
         opt_cfg = (config or {}).get("optimize") or {}
+        if isinstance(opt_cfg, dict) and "calibration_params" in opt_cfg:
+            cp_err = validate_hailo_calibration_params(opt_cfg.get("calibration_params"))
+            if cp_err:
+                return cp_err
+        if isinstance(opt_cfg, dict) and "compression_params" in opt_cfg:
+            comp_err = validate_hailo_compression_params(opt_cfg.get("compression_params"), hw_arch=hw_arch)
+            if comp_err:
+                return comp_err
+        if isinstance(opt_cfg, dict) and "determinism" in opt_cfg:
+            det_err = validate_hailo_determinism_config(opt_cfg.get("determinism"))
+            if det_err:
+                return det_err
         if isinstance(opt_cfg, dict) and "normalization" in opt_cfg:
             norm_cfg = opt_cfg.get("normalization")
             if isinstance(norm_cfg, dict) and norm_cfg.get("mode") is not None:
@@ -2148,6 +2499,15 @@ class HailoAdapter(VendorAdapter):
 
         if opt_cfg.get("layer_overrides"):
             base_script = patch_alls_layer_overrides(base_script, opt_cfg.get("layer_overrides"))
+
+        if opt_cfg.get("calibration_params"):
+            base_script = patch_alls_calibration_params(base_script, opt_cfg.get("calibration_params"))
+
+        if opt_cfg.get("compression_params"):
+            base_script = patch_alls_compression_params(base_script, opt_cfg.get("compression_params"))
+
+        if opt_cfg.get("determinism"):
+            base_script = patch_alls_determinism(base_script, opt_cfg.get("determinism"))
 
         if opt_cfg.get("nms"):
             base_script = patch_alls_nms_postprocess(base_script, opt_cfg.get("nms"))
