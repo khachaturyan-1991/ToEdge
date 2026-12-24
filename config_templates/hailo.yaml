@@ -37,6 +37,14 @@ outputs:
 
 optimize:
   model_script: model_script.alls
+  input_conversion:
+    mode: none
+  resize:
+    enabled: false
+    height: null
+    width: null
+    method: bilinear
+    engine: nn_core
   normalization:
     mode: ui
     preset: zero_one

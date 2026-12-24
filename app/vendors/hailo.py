@@ -517,6 +517,238 @@ def patch_alls_layer_overrides(script_text: str, overrides: list[str] | str | No
     return "\n".join(lines).strip()
 
 
+HAILO_INPUT_CONVERSION_MODES: tuple[str, ...] = (
+    "none",
+    "bgr_to_rgb",
+    "rgb_to_bgr",
+    "yuv_to_rgb",
+    "yuv_full_range_to_rgb",
+    "yuv709_to_rgb",
+    "yuv_to_bgr",
+    "nv12_to_rgb",
+    "yuy2_to_rgb",
+)
+
+HAILO_INPUT_CONVERSION_LABELS: dict[str, str] = {
+    "none": "None (RGB)",
+    **{m: m for m in HAILO_INPUT_CONVERSION_MODES if m != "none"},
+}
+
+HAILO_RESIZE_METHODS: tuple[str, ...] = ("bilinear", "nearest_neighbor")
+HAILO_RESIZE_ENGINES: tuple[str, ...] = ("nn_core", "cpu")
+
+
+def _find_active_alls_call(script_text: str, func_name: str) -> tuple[int, int] | None:
+    """Find the (start, end) span of the first active (non-commented) `func_name(...)` statement."""
+    if not script_text:
+        return None
+    n = len(script_text)
+    i = 0
+    quote: str | None = None
+    while i < n:
+        ch = script_text[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "#":
+            while i < n and script_text[i] != "\n":
+                i += 1
+            continue
+        if script_text.startswith(func_name, i):
+            prev_ch = script_text[i - 1] if i > 0 else ""
+            after_pos = i + len(func_name)
+            next_ch = script_text[after_pos] if after_pos < n else ""
+            if (prev_ch.isalnum() or prev_ch == "_") or (next_ch.isalnum() or next_ch == "_"):
+                i += 1
+                continue
+            j = after_pos
+            while j < n and script_text[j] in " \t":
+                j += 1
+            if j >= n or script_text[j] != "(":
+                i = after_pos
+                continue
+            open_idx = j
+            depth = 1
+            k = open_idx + 1
+            inner_quote: str | None = None
+            while k < n and depth > 0:
+                ck = script_text[k]
+                if inner_quote is not None:
+                    if ck == "\\" and k + 1 < n:
+                        k += 2
+                        continue
+                    if ck == inner_quote:
+                        inner_quote = None
+                    k += 1
+                    continue
+                if ck in ("'", '"'):
+                    inner_quote = ck
+                    k += 1
+                    continue
+                if ck == "#":
+                    while k < n and script_text[k] != "\n":
+                        k += 1
+                    continue
+                if ck == "(":
+                    depth += 1
+                elif ck == ")":
+                    depth -= 1
+                k += 1
+            if depth != 0:
+                i = after_pos
+                continue
+            close_idx = k - 1
+            line_start = script_text.rfind("\n", 0, i) + 1
+            before = script_text[line_start:i]
+            stmt_start = line_start if _NORM_LHS_RE.match(before) else i
+            return stmt_start, close_idx + 1
+        i += 1
+    return None
+
+
+def _validate_positive_int_dim(raw: object, label: str) -> str | None:
+    if raw is None or raw == "":
+        return f"Hailo '{label}' is required and must be a positive integer when resize is enabled."
+    if isinstance(raw, bool) or isinstance(raw, float):
+        return f"Hailo '{label}' must be a positive integer (got {raw!r})."
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return f"Hailo '{label}' must be a positive integer (got {raw!r})."
+    if not isinstance(raw, int) and str(raw).strip() != str(val):
+        return f"Hailo '{label}' must be a positive integer (got {raw!r})."
+    if val < 1:
+        return f"Hailo '{label}' must be >= 1 (got {raw!r})."
+    return None
+
+
+def validate_hailo_input_conversion_config(ic_cfg: dict | None) -> str | None:
+    """Validate optional Hailo `optimize.input_conversion` config."""
+    if ic_cfg is None:
+        return None
+    if not isinstance(ic_cfg, dict):
+        return "Hailo 'optimize.input_conversion' configuration must be a YAML mapping (dict)."
+    raw_mode = ic_cfg.get("mode")
+    mode = str(raw_mode if raw_mode is not None else "none").strip() or "none"
+    if mode not in HAILO_INPUT_CONVERSION_MODES:
+        return (
+            f"Unsupported Hailo input_conversion mode '{mode}' "
+            f"(expected one of: {', '.join(HAILO_INPUT_CONVERSION_MODES)})."
+        )
+    return None
+
+
+def validate_hailo_resize_config(resize_cfg: dict | None) -> str | None:
+    """Validate optional Hailo `optimize.resize` config."""
+    if resize_cfg is None:
+        return None
+    if not isinstance(resize_cfg, dict):
+        return "Hailo 'optimize.resize' configuration must be a YAML mapping (dict)."
+    raw_enabled = resize_cfg.get("enabled")
+    if raw_enabled is not None and not isinstance(raw_enabled, bool):
+        return "Hailo 'optimize.resize.enabled' must be a boolean."
+    if not bool(raw_enabled):
+        return None
+    for dim_key in ("height", "width"):
+        err = _validate_positive_int_dim(resize_cfg.get(dim_key), f"optimize.resize.{dim_key}")
+        if err:
+            return err
+    raw_method = resize_cfg.get("method")
+    method = str(raw_method if raw_method is not None else "bilinear").strip() or "bilinear"
+    if method not in HAILO_RESIZE_METHODS:
+        return (
+            f"Unsupported Hailo resize method '{method}' "
+            f"(expected one of: {', '.join(HAILO_RESIZE_METHODS)})."
+        )
+    raw_engine = resize_cfg.get("engine")
+    engine = str(raw_engine if raw_engine is not None else "nn_core").strip() or "nn_core"
+    if engine not in HAILO_RESIZE_ENGINES:
+        return (
+            f"Unsupported Hailo resize engine '{engine}' "
+            f"(expected one of: {', '.join(HAILO_RESIZE_ENGINES)})."
+        )
+    return None
+
+
+def _resolved_resize_hw(config: dict | None) -> tuple[int, int] | None:
+    resize_cfg = ((config or {}).get("optimize") or {}).get("resize")
+    if not isinstance(resize_cfg, dict) or not bool(resize_cfg.get("enabled")):
+        return None
+    if validate_hailo_resize_config(resize_cfg) is not None:
+        return None
+    return int(resize_cfg["height"]), int(resize_cfg["width"])
+
+
+def patch_alls_resize(script_text: str, resize_cfg: dict | None) -> str:
+    """
+    Statement-aware in-memory patcher for `resize(...)` calls in `.alls` scripts.
+    Places `resize1 = resize(...)` after `normalization(...)` and before `input_conversion(...)`
+    so Hailo DFC executes `input -> input_conversion -> resize -> normalization -> model`.
+    Kept in sync with `vendor_containers/hailo/cmon/app/converter.py`.
+    """
+    if not isinstance(resize_cfg, dict) or not bool(resize_cfg.get("enabled")):
+        return script_text
+    err = validate_hailo_resize_config(resize_cfg)
+    if err:
+        raise ValueError(err)
+
+    height = int(resize_cfg["height"])
+    width = int(resize_cfg["width"])
+    method = str(resize_cfg.get("method") or "bilinear").strip() or "bilinear"
+    engine = str(resize_cfg.get("engine") or "nn_core").strip() or "nn_core"
+    stmt = f"resize1 = resize(resize_shapes=[{height}, {width}], resize_method={method}, engine={engine})"
+
+    existing = _find_active_alls_call(script_text or "", "resize")
+    if existing is not None:
+        s_idx, e_idx = existing
+        return (script_text[:s_idx] + stmt + script_text[e_idx:]).strip()
+
+    ic_span = _find_active_alls_call(script_text or "", "input_conversion")
+    if ic_span is not None:
+        ic_start, _ = ic_span
+        before = script_text[:ic_start].rstrip("\n")
+        after = script_text[ic_start:]
+        return (f"{before}\n{stmt}\n{after}" if before else f"{stmt}\n{after}").strip()
+
+    stripped = (script_text or "").strip()
+    return f"{stripped}\n{stmt}" if stripped else stmt
+
+
+def patch_alls_input_conversion(script_text: str, ic_cfg: dict | None) -> str:
+    """
+    Statement-aware in-memory patcher for `input_conversion(...)` calls in `.alls` scripts.
+    Places `input_conversion1 = input_conversion(<mode>)` after `normalization(...)` and
+    `resize(...)` so Hailo DFC executes `input -> input_conversion -> resize -> normalization -> model`.
+    Kept in sync with `vendor_containers/hailo/cmon/app/converter.py`.
+    """
+    if not isinstance(ic_cfg, dict):
+        return script_text
+    err = validate_hailo_input_conversion_config(ic_cfg)
+    if err:
+        raise ValueError(err)
+    mode = str(ic_cfg.get("mode") or "none").strip() or "none"
+    if mode == "none":
+        return script_text
+
+    stmt = f"input_conversion1 = input_conversion({mode})"
+    existing = _find_active_alls_call(script_text or "", "input_conversion")
+    if existing is not None:
+        s_idx, e_idx = existing
+        return (script_text[:s_idx] + stmt + script_text[e_idx:]).strip()
+
+    stripped = (script_text or "").strip()
+    return f"{stripped}\n{stmt}" if stripped else stmt
+
+
 HAILO_NMS_META_ARCHS: tuple[str, ...] = (
     "yolov8",
     "yolov5",
@@ -1257,6 +1489,90 @@ class HailoAdapter(VendorAdapter):
                 "icon": "speed",
             },
             {
+                "key": "optimize.input_conversion.mode",
+                "label": "Input Conversion",
+                "type": "select",
+                "options": list(HAILO_INPUT_CONVERSION_MODES),
+                "option_labels": HAILO_INPUT_CONVERSION_LABELS,
+                "default": "none",
+                "optional": True,
+                "required": False,
+                "advanced": True,
+                "help": "Optional on-chip color-space conversion inserted immediately after the input layer.",
+                "section": "Input Modifications",
+                "icon": "tune",
+            },
+            {
+                "key": "optimize.resize.enabled",
+                "label": "Enable on-chip / CPU input resize",
+                "type": "checkbox",
+                "default": False,
+                "optional": True,
+                "required": False,
+                "advanced": True,
+                "help": "Insert a Hailo resize(...) layer before normalization; calibration data will use the configured height/width.",
+                "section": "Input Modifications",
+                "icon": "tune",
+            },
+            {
+                "key": "optimize.resize.height",
+                "label": "Resize Input Height",
+                "type": "number",
+                "min": 1,
+                "step": 1,
+                "default": None,
+                "optional": True,
+                "required": False,
+                "advanced": True,
+                "visible_when": ("optimize.resize.enabled", True),
+                "help": "Source input height before resize (positive integer).",
+                "section": "Input Modifications",
+                "icon": "tune",
+            },
+            {
+                "key": "optimize.resize.width",
+                "label": "Resize Input Width",
+                "type": "number",
+                "min": 1,
+                "step": 1,
+                "default": None,
+                "optional": True,
+                "required": False,
+                "advanced": True,
+                "visible_when": ("optimize.resize.enabled", True),
+                "help": "Source input width before resize (positive integer).",
+                "section": "Input Modifications",
+                "icon": "tune",
+            },
+            {
+                "key": "optimize.resize.method",
+                "label": "Resize Method",
+                "type": "select",
+                "options": list(HAILO_RESIZE_METHODS),
+                "default": "bilinear",
+                "optional": True,
+                "required": False,
+                "advanced": True,
+                "visible_when": ("optimize.resize.enabled", True),
+                "help": "Interpolation method for Hailo input resize.",
+                "section": "Input Modifications",
+                "icon": "tune",
+            },
+            {
+                "key": "optimize.resize.engine",
+                "label": "Resize Engine",
+                "type": "select",
+                "options": list(HAILO_RESIZE_ENGINES),
+                "default": "nn_core",
+                "optional": True,
+                "required": False,
+                "advanced": True,
+                "visible_when": ("optimize.resize.enabled", True),
+                "help": "Execution engine for Hailo input resize (nn_core or cpu).",
+                "section": "Input Modifications",
+                "icon": "tune",
+            },
+            {
                 "key": "optimize.nms.meta_arch",
                 "label": "NMS Meta Architecture",
                 "type": "select",
@@ -1454,6 +1770,14 @@ class HailoAdapter(VendorAdapter):
                 h15l_err = validate_hailo15l_script("\n".join(combined_parts), hw_arch=hw_arch)
                 if h15l_err:
                     return h15l_err
+        if isinstance(opt_cfg, dict) and "input_conversion" in opt_cfg:
+            ic_err = validate_hailo_input_conversion_config(opt_cfg.get("input_conversion"))
+            if ic_err:
+                return ic_err
+        if isinstance(opt_cfg, dict) and "resize" in opt_cfg:
+            resize_err = validate_hailo_resize_config(opt_cfg.get("resize"))
+            if resize_err:
+                return resize_err
         if isinstance(opt_cfg, dict) and "nms" in opt_cfg:
             nms_err = validate_hailo_nms_config(opt_cfg.get("nms"))
             if nms_err:
@@ -1549,7 +1873,40 @@ class HailoAdapter(VendorAdapter):
     def prepare_calibration(self, config: dict, dest_dir: Path | None = None) -> int:
         if isinstance(config.get("inputs"), dict) and isinstance(config["inputs"].get("calibration"), dict):
             config["inputs"]["calibration"]["path"] = "calibration/data.npy"
-        return super().prepare_calibration(config, dest_dir=dest_dir)
+        resize_hw = _resolved_resize_hw(config)
+        if resize_hw is None:
+            return super().prepare_calibration(config, dest_dir=dest_dir)
+        from app.core.calibration_pipeline import (
+            DEFAULT_PREPROCESSING_CONFIG,
+            generate_calibration_dataset,
+            resolve_target_hw_dtype_and_layout,
+        )
+
+        cal_dir = dest_dir or (self.cmon_dir / "calibration")
+        images_dir = cal_dir / "images"
+        _, _, dtype, layout = resolve_target_hw_dtype_and_layout(config, self.cmon_dir)
+        cal_cfg = (config or {}).get("calibration") or {}
+        prep_cfg = cal_cfg.get("preprocessing") if isinstance(cal_cfg, dict) else None
+        prep = prep_cfg if isinstance(prep_cfg, dict) else {}
+        norm_cfg = cal_cfg.get("normalization") if isinstance(cal_cfg, dict) else None
+        return generate_calibration_dataset(
+            images_dir=images_dir,
+            output_dir=cal_dir,
+            target_h=resize_hw[0],
+            target_w=resize_hw[1],
+            dtype=dtype,
+            fmt=self.calibration_format,
+            max_samples=self.max_calibration_samples,
+            overwrite=True,
+            layout=layout,
+            use_cache=True,
+            resize_strategy=str(prep.get("resize_strategy") or DEFAULT_PREPROCESSING_CONFIG["resize_strategy"]),
+            interpolation=str(prep.get("interpolation") or DEFAULT_PREPROCESSING_CONFIG["interpolation"]),
+            pad_value=int(prep["pad_value"]) if prep.get("pad_value") is not None else int(DEFAULT_PREPROCESSING_CONFIG["pad_value"]),
+            pad_position=str(prep.get("pad_position") or DEFAULT_PREPROCESSING_CONFIG["pad_position"]),
+            color_format=str(prep.get("color_format") or DEFAULT_PREPROCESSING_CONFIG["color_format"]),
+            normalization=norm_cfg if isinstance(norm_cfg, dict) else None,
+        )
 
     def prepare_synthetic_calibration(
         self,
@@ -1560,6 +1917,29 @@ class HailoAdapter(VendorAdapter):
     ) -> int:
         if isinstance(config.get("inputs"), dict) and isinstance(config["inputs"].get("calibration"), dict):
             config["inputs"]["calibration"]["path"] = "calibration/data.npy"
+        resize_hw = _resolved_resize_hw(config)
+        if resize_hw is not None and not inputs:
+            from app.core.model_inputs import extract_shape_hw_and_layout, inspect_inputs
+
+            model_cfg = (config or {}).get("model") or {}
+            raw_inputs = list(model_cfg["inputs"]) if model_cfg.get("inputs") else []
+            if not raw_inputs and model_cfg.get("path"):
+                model_file = resolve_cmon_path(self.cmon_dir, str(model_cfg["path"]))
+                raw_inputs = inspect_inputs(model_file)
+            if raw_inputs:
+                inp = dict(raw_inputs[0])
+                shape = list(inp.get("shape") or [])
+                try:
+                    _, _, layout = extract_shape_hw_and_layout(shape)
+                except ValueError:
+                    layout = "NCHW"
+                if len(shape) == 4:
+                    if layout == "NHWC":
+                        shape[1], shape[2] = resize_hw[0], resize_hw[1]
+                    else:
+                        shape[2], shape[3] = resize_hw[0], resize_hw[1]
+                    inp["shape"] = shape
+                    inputs = [inp, *raw_inputs[1:]]
         return super().prepare_synthetic_calibration(config, dest_dir=dest_dir, inputs=inputs, seed=seed)
 
     def docker_image(self) -> str:
@@ -1759,6 +2139,12 @@ class HailoAdapter(VendorAdapter):
         base_script = uploaded_text.strip()
         if "normalization" in opt_cfg and opt_cfg.get("normalization") is not None:
             base_script = patch_alls_normalization(base_script, opt_cfg.get("normalization"))
+
+        if opt_cfg.get("resize"):
+            base_script = patch_alls_resize(base_script, opt_cfg.get("resize"))
+
+        if opt_cfg.get("input_conversion"):
+            base_script = patch_alls_input_conversion(base_script, opt_cfg.get("input_conversion"))
 
         if opt_cfg.get("layer_overrides"):
             base_script = patch_alls_layer_overrides(base_script, opt_cfg.get("layer_overrides"))

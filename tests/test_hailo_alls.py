@@ -1395,5 +1395,235 @@ class HailoNmsClassesTests(unittest.TestCase):
         self.assertNotIn("nms_scores_th", preview_decode["effective_text"])
 
 
+class HailoInputModificationsTests(unittest.TestCase):
+    def test_fields_and_validation(self):
+        from app.vendors.hailo import (
+            HAILO_INPUT_CONVERSION_MODES,
+            validate_hailo_input_conversion_config,
+            validate_hailo_resize_config,
+        )
+
+        adapter = HailoAdapter()
+        fields = {f["key"]: f for f in adapter.config_fields}
+        for key in (
+            "optimize.input_conversion.mode",
+            "optimize.resize.enabled",
+            "optimize.resize.height",
+            "optimize.resize.width",
+            "optimize.resize.method",
+            "optimize.resize.engine",
+        ):
+            self.assertIn(key, fields)
+            self.assertTrue(fields[key]["advanced"])
+            self.assertEqual(fields[key]["section"], "Input Modifications")
+
+        self.assertEqual(fields["optimize.input_conversion.mode"]["options"], list(HAILO_INPUT_CONVERSION_MODES))
+        self.assertEqual(fields["optimize.resize.height"]["visible_when"], ("optimize.resize.enabled", True))
+        self.assertEqual(fields["optimize.resize.width"]["visible_when"], ("optimize.resize.enabled", True))
+
+        # Validation
+        self.assertIsNone(validate_hailo_input_conversion_config({"mode": "none"}))
+        self.assertIsNone(validate_hailo_input_conversion_config({"mode": "bgr_to_rgb"}))
+        self.assertIsNotNone(validate_hailo_input_conversion_config({"mode": "bogus"}))
+
+        self.assertIsNone(validate_hailo_resize_config({"enabled": False}))
+        self.assertIsNone(
+            validate_hailo_resize_config(
+                {"enabled": True, "height": 720, "width": 1280, "method": "bilinear", "engine": "nn_core"}
+            )
+        )
+        for bad_cfg in (
+            {"enabled": True, "height": None, "width": 640},
+            {"enabled": True, "height": 0, "width": 640},
+            {"enabled": True, "height": -1, "width": 640},
+            {"enabled": True, "height": True, "width": 640},
+            {"enabled": True, "height": 480.5, "width": 640},
+            {"enabled": True, "height": 480, "width": 0},
+            {"enabled": True, "height": 480, "width": 640, "method": "cubic"},
+            {"enabled": True, "height": 480, "width": 640, "engine": "gpu"},
+        ):
+            self.assertIsNotNone(validate_hailo_resize_config(bad_cfg), f"Expected error for {bad_cfg!r}")
+
+    def test_reverse_script_order_in_place_replace_and_parity(self):
+        from app.vendors.hailo import (
+            patch_alls_input_conversion,
+            patch_alls_normalization,
+            patch_alls_resize,
+        )
+        import converter as worker_conv
+
+        norm_cfg = {"mode": "ui", "preset": "zero_one"}
+        resize_cfg = {"enabled": True, "height": 720, "width": 1280, "method": "bilinear", "engine": "nn_core"}
+        ic_cfg = {"mode": "nv12_to_rgb"}
+
+        def _apply(script, norm_fn, res_fn, ic_fn):
+            s = norm_fn(script, norm_cfg)
+            s = res_fn(s, resize_cfg)
+            s = ic_fn(s, ic_cfg)
+            return s
+
+        host_out = _apply("", patch_alls_normalization, patch_alls_resize, patch_alls_input_conversion)
+        worker_out = _apply(
+            "",
+            worker_conv.patch_alls_normalization,
+            worker_conv.patch_alls_resize,
+            worker_conv.patch_alls_input_conversion,
+        )
+        self.assertEqual(host_out, worker_out)
+
+        norm_idx = host_out.index("normalization1 = normalization(")
+        resize_idx = host_out.index(
+            "resize1 = resize(resize_shapes=[720, 1280], resize_method=bilinear, engine=nn_core)"
+        )
+        ic_idx = host_out.index("input_conversion1 = input_conversion(nv12_to_rgb)")
+        self.assertLess(norm_idx, resize_idx)
+        self.assertLess(resize_idx, ic_idx)
+
+        # Disabled / none leaves existing script untouched
+        existing = (
+            "normalization1 = normalization([0, 0, 0], [255, 255, 255])\n"
+            "resize1 = resize(resize_shapes=[480, 640], resize_method=nearest_neighbor, engine=cpu)\n"
+            "input_conversion1 = input_conversion(bgr_to_rgb)"
+        )
+        self.assertEqual(patch_alls_resize(existing, {"enabled": False}), existing)
+        self.assertEqual(patch_alls_input_conversion(existing, {"mode": "none"}), existing)
+
+        # Enabled replaces in place without duplicating
+        replaced = patch_alls_resize(existing, resize_cfg)
+        replaced = patch_alls_input_conversion(replaced, ic_cfg)
+        self.assertEqual(replaced.count("resize("), 1)
+        self.assertEqual(replaced.count("input_conversion("), 1)
+        self.assertIn("resize_shapes=[720, 1280]", replaced)
+        self.assertIn("input_conversion(nv12_to_rgb)", replaced)
+
+        # build_effective_script matches worker ordering
+        adapter = HailoAdapter()
+        preview = adapter.build_effective_script(
+            {
+                "hardware": {"hw_arch": "hailo10h"},
+                "optimize": {
+                    "normalization": norm_cfg,
+                    "resize": resize_cfg,
+                    "input_conversion": ic_cfg,
+                    "flavor": {"optimization_level": 2, "compression_level": 1},
+                },
+            }
+        )
+        text = preview["effective_text"]
+        self.assertLess(text.index("normalization1"), text.index("resize1"))
+        self.assertLess(text.index("resize1"), text.index("input_conversion1"))
+
+    def test_prepare_calibration_overrides_hw_when_resize_enabled(self):
+        from unittest.mock import patch
+
+        adapter = HailoAdapter()
+        cfg = {
+            "hardware": {"hw_arch": "hailo10h"},
+            "model": {"path": "models/test.onnx", "inputs": [{"name": "images", "shape": [1, 3, 640, 640], "dtype": "float32"}]},
+            "calibration": {"directory": "calibration/", "preprocessing": {"resize_strategy": "letterbox"}},
+            "optimize": {
+                "resize": {"enabled": True, "height": 720, "width": 1280, "method": "bilinear", "engine": "nn_core"},
+            },
+        }
+        with (
+            patch(
+                "app.core.calibration_pipeline.resolve_target_hw_dtype_and_layout",
+                return_value=(640, 640, "float32", "NHWC"),
+            ),
+            patch("app.core.calibration_pipeline.generate_calibration_dataset", return_value=10) as mock_gen,
+        ):
+            count = adapter.prepare_calibration(cfg, dest_dir=Path("/tmp/fake_cal"))
+        self.assertEqual(count, 10)
+        self.assertEqual(mock_gen.call_args.kwargs["target_h"], 720)
+        self.assertEqual(mock_gen.call_args.kwargs["target_w"], 1280)
+
+    def test_worker_optimize_stage_wires_input_modifications_and_preserves_alls(self):
+        import numpy as np
+        import yaml
+        from unittest.mock import MagicMock, patch
+        import converter as worker_conv
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cmon = Path(tmpdir)
+            out_dir = cmon / "output"
+            cal_dir = cmon / "calibration"
+            out_dir.mkdir(parents=True)
+            cal_dir.mkdir(parents=True)
+
+            parsed_har = out_dir / "demo.parsed.har"
+            parsed_har.write_bytes(b"HAR")
+            opt_har = out_dir / "demo.optimized.har"
+
+            # Save resized calibration dataset (480x640, different from ONNX 640x640)
+            calib_arr = np.zeros((4, 480, 640, 3), dtype=np.uint8)
+            np.save(cal_dir / "data.npy", calib_arr)
+
+            original_alls = "model_optimization_config(calibration, batch_size=2)\n"
+            alls_file = cmon / "model_script.alls"
+            alls_file.write_text(original_alls, encoding="utf-8")
+
+            cfg = {
+                "project": {"workdir": str(cmon)},
+                "hardware": {"hw_arch": "hailo10h"},
+                "calibration": {"directory": str(cal_dir)},
+                "inputs": {"calibration": {"mode": "npy", "path": str(cal_dir / "data.npy")}},
+                "output": {"directory": str(out_dir), "name": "demo"},
+                "optimize": {
+                    "model_script": str(alls_file),
+                    "normalization": {"mode": "ui", "preset": "zero_one"},
+                    "input_conversion": {"mode": "bgr_to_rgb"},
+                    "resize": {
+                        "enabled": True,
+                        "height": 480,
+                        "width": 640,
+                        "method": "bilinear",
+                        "engine": "nn_core",
+                    },
+                    "flavor": {"optimization_level": 2, "compression_level": 1},
+                },
+            }
+            cfg_file = cmon / "config.yaml"
+            cfg_file.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+            fake_runner = MagicMock()
+            fake_runner.get_hn_dict.return_value = {"layers": {}}
+
+            with (
+                patch.object(worker_conv, "ClientRunner", return_value=fake_runner),
+                patch.object(
+                    worker_conv.Converter,
+                    "_extract_har_io",
+                    return_value=({"images": [1, 640, 640, 3]}, {"out": [1, 10]}),
+                ),
+            ):
+                conv = worker_conv.Converter(cfg_file)
+                conv.optimize_har(input_har_path=parsed_har, output_har_path=opt_har)
+
+            # Assert load_model_script received reverse-execution order
+            self.assertEqual(fake_runner.load_model_script.call_count, 1)
+            loaded_script = fake_runner.load_model_script.call_args.args[0]
+            norm_idx = loaded_script.index("normalization1 = normalization(")
+            resize_idx = loaded_script.index(
+                "resize1 = resize(resize_shapes=[480, 640], resize_method=bilinear, engine=nn_core)"
+            )
+            ic_idx = loaded_script.index("input_conversion1 = input_conversion(bgr_to_rgb)")
+            self.assertLess(norm_idx, resize_idx)
+            self.assertLess(resize_idx, ic_idx)
+
+            # Byte-for-byte parity with HailoAdapter.build_effective_script
+            adapter = HailoAdapter()
+            with patch.object(HailoAdapter, "cmon_dir", new=cmon):
+                preview = adapter.build_effective_script(cfg)
+            self.assertEqual(loaded_script, preview["effective_text"])
+
+            # Assert runner.optimize received the resized (4, 480, 640, 3) dataset
+            self.assertEqual(fake_runner.optimize.call_count, 1)
+            passed_ds = fake_runner.optimize.call_args.args[0]
+            self.assertEqual(passed_ds.shape, (4, 480, 640, 3))
+
+            # Assert .alls file on disk was NOT mutated
+            self.assertEqual(alls_file.read_text(encoding="utf-8"), original_alls)
+
+
 if __name__ == "__main__":
     unittest.main()

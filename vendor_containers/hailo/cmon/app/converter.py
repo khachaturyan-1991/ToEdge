@@ -723,6 +723,221 @@ COMPILE_STAGE_DIRECTIVES: tuple[str, ...] = (
 )
 
 
+HAILO_INPUT_CONVERSION_MODES: tuple[str, ...] = (
+    "none",
+    "bgr_to_rgb",
+    "rgb_to_bgr",
+    "yuv_to_rgb",
+    "yuv_full_range_to_rgb",
+    "yuv709_to_rgb",
+    "yuv_to_bgr",
+    "nv12_to_rgb",
+    "yuy2_to_rgb",
+)
+HAILO_RESIZE_METHODS: tuple[str, ...] = ("bilinear", "nearest_neighbor")
+HAILO_RESIZE_ENGINES: tuple[str, ...] = ("nn_core", "cpu")
+
+
+def _find_active_alls_call(script_text: str, func_name: str) -> tuple[int, int] | None:
+    """Find the (start, end) span of the first active (non-commented) `func_name(...)` statement."""
+    if not script_text:
+        return None
+    n = len(script_text)
+    i = 0
+    quote: str | None = None
+    while i < n:
+        ch = script_text[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "#":
+            while i < n and script_text[i] != "\n":
+                i += 1
+            continue
+        if script_text.startswith(func_name, i):
+            prev_ch = script_text[i - 1] if i > 0 else ""
+            after_pos = i + len(func_name)
+            next_ch = script_text[after_pos] if after_pos < n else ""
+            if (prev_ch.isalnum() or prev_ch == "_") or (next_ch.isalnum() or next_ch == "_"):
+                i += 1
+                continue
+            j = after_pos
+            while j < n and script_text[j] in " \t":
+                j += 1
+            if j >= n or script_text[j] != "(":
+                i = after_pos
+                continue
+            open_idx = j
+            depth = 1
+            k = open_idx + 1
+            inner_quote: str | None = None
+            while k < n and depth > 0:
+                ck = script_text[k]
+                if inner_quote is not None:
+                    if ck == "\\" and k + 1 < n:
+                        k += 2
+                        continue
+                    if ck == inner_quote:
+                        inner_quote = None
+                    k += 1
+                    continue
+                if ck in ("'", '"'):
+                    inner_quote = ck
+                    k += 1
+                    continue
+                if ck == "#":
+                    while k < n and script_text[k] != "\n":
+                        k += 1
+                    continue
+                if ck == "(":
+                    depth += 1
+                elif ck == ")":
+                    depth -= 1
+                k += 1
+            if depth != 0:
+                i = after_pos
+                continue
+            close_idx = k - 1
+            line_start = script_text.rfind("\n", 0, i) + 1
+            before = script_text[line_start:i]
+            stmt_start = line_start if _NORM_LHS_RE.match(before) else i
+            return stmt_start, close_idx + 1
+        i += 1
+    return None
+
+
+def _validate_positive_int_dim(raw: object, label: str) -> str | None:
+    if raw is None or raw == "":
+        return f"Hailo '{label}' is required and must be a positive integer when resize is enabled."
+    if isinstance(raw, bool) or isinstance(raw, float):
+        return f"Hailo '{label}' must be a positive integer (got {raw!r})."
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return f"Hailo '{label}' must be a positive integer (got {raw!r})."
+    if not isinstance(raw, int) and str(raw).strip() != str(val):
+        return f"Hailo '{label}' must be a positive integer (got {raw!r})."
+    if val < 1:
+        return f"Hailo '{label}' must be >= 1 (got {raw!r})."
+    return None
+
+
+def validate_hailo_input_conversion_config(ic_cfg: dict | None) -> str | None:
+    """Validate optional Hailo `optimize.input_conversion` config."""
+    if ic_cfg is None:
+        return None
+    if not isinstance(ic_cfg, dict):
+        return "Hailo 'optimize.input_conversion' configuration must be a YAML mapping (dict)."
+    raw_mode = ic_cfg.get("mode")
+    mode = str(raw_mode if raw_mode is not None else "none").strip() or "none"
+    if mode not in HAILO_INPUT_CONVERSION_MODES:
+        return (
+            f"Unsupported Hailo input_conversion mode '{mode}' "
+            f"(expected one of: {', '.join(HAILO_INPUT_CONVERSION_MODES)})."
+        )
+    return None
+
+
+def validate_hailo_resize_config(resize_cfg: dict | None) -> str | None:
+    """Validate optional Hailo `optimize.resize` config."""
+    if resize_cfg is None:
+        return None
+    if not isinstance(resize_cfg, dict):
+        return "Hailo 'optimize.resize' configuration must be a YAML mapping (dict)."
+    raw_enabled = resize_cfg.get("enabled")
+    if raw_enabled is not None and not isinstance(raw_enabled, bool):
+        return "Hailo 'optimize.resize.enabled' must be a boolean."
+    if not bool(raw_enabled):
+        return None
+    for dim_key in ("height", "width"):
+        err = _validate_positive_int_dim(resize_cfg.get(dim_key), f"optimize.resize.{dim_key}")
+        if err:
+            return err
+    raw_method = resize_cfg.get("method")
+    method = str(raw_method if raw_method is not None else "bilinear").strip() or "bilinear"
+    if method not in HAILO_RESIZE_METHODS:
+        return (
+            f"Unsupported Hailo resize method '{method}' "
+            f"(expected one of: {', '.join(HAILO_RESIZE_METHODS)})."
+        )
+    raw_engine = resize_cfg.get("engine")
+    engine = str(raw_engine if raw_engine is not None else "nn_core").strip() or "nn_core"
+    if engine not in HAILO_RESIZE_ENGINES:
+        return (
+            f"Unsupported Hailo resize engine '{engine}' "
+            f"(expected one of: {', '.join(HAILO_RESIZE_ENGINES)})."
+        )
+    return None
+
+
+def patch_alls_resize(script_text: str, resize_cfg: dict | None) -> str:
+    """
+    Statement-aware in-memory patcher for `resize(...)` calls in `.alls` scripts.
+    Places `resize1 = resize(...)` after `normalization(...)` and before `input_conversion(...)`
+    so Hailo DFC executes `input -> input_conversion -> resize -> normalization -> model`.
+    """
+    if not isinstance(resize_cfg, dict) or not bool(resize_cfg.get("enabled")):
+        return script_text
+    err = validate_hailo_resize_config(resize_cfg)
+    if err:
+        raise ValueError(err)
+
+    height = int(resize_cfg["height"])
+    width = int(resize_cfg["width"])
+    method = str(resize_cfg.get("method") or "bilinear").strip() or "bilinear"
+    engine = str(resize_cfg.get("engine") or "nn_core").strip() or "nn_core"
+    stmt = f"resize1 = resize(resize_shapes=[{height}, {width}], resize_method={method}, engine={engine})"
+
+    existing = _find_active_alls_call(script_text or "", "resize")
+    if existing is not None:
+        s_idx, e_idx = existing
+        return (script_text[:s_idx] + stmt + script_text[e_idx:]).strip()
+
+    ic_span = _find_active_alls_call(script_text or "", "input_conversion")
+    if ic_span is not None:
+        ic_start, _ = ic_span
+        before = script_text[:ic_start].rstrip("\n")
+        after = script_text[ic_start:]
+        return (f"{before}\n{stmt}\n{after}" if before else f"{stmt}\n{after}").strip()
+
+    stripped = (script_text or "").strip()
+    return f"{stripped}\n{stmt}" if stripped else stmt
+
+
+def patch_alls_input_conversion(script_text: str, ic_cfg: dict | None) -> str:
+    """
+    Statement-aware in-memory patcher for `input_conversion(...)` calls in `.alls` scripts.
+    Places `input_conversion1 = input_conversion(<mode>)` after `normalization(...)` and
+    `resize(...)` so Hailo DFC executes `input -> input_conversion -> resize -> normalization -> model`.
+    """
+    if not isinstance(ic_cfg, dict):
+        return script_text
+    err = validate_hailo_input_conversion_config(ic_cfg)
+    if err:
+        raise ValueError(err)
+    mode = str(ic_cfg.get("mode") or "none").strip() or "none"
+    if mode == "none":
+        return script_text
+
+    stmt = f"input_conversion1 = input_conversion({mode})"
+    existing = _find_active_alls_call(script_text or "", "input_conversion")
+    if existing is not None:
+        s_idx, e_idx = existing
+        return (script_text[:s_idx] + stmt + script_text[e_idx:]).strip()
+
+    stripped = (script_text or "").strip()
+    return f"{stripped}\n{stmt}" if stripped else stmt
+
+
 HAILO_NMS_META_ARCHS: tuple[str, ...] = (
     "yolov8",
     "yolov5",
@@ -2121,6 +2336,12 @@ class Converter:
 
         if "normalization" in opt_cfg and opt_cfg.get("normalization") is not None:
             base_script = patch_alls_normalization(base_script, opt_cfg.get("normalization"))
+
+        if opt_cfg.get("resize"):
+            base_script = patch_alls_resize(base_script, opt_cfg.get("resize"))
+
+        if opt_cfg.get("input_conversion"):
+            base_script = patch_alls_input_conversion(base_script, opt_cfg.get("input_conversion"))
 
         if opt_cfg.get("layer_overrides"):
             base_script = patch_alls_layer_overrides(base_script, opt_cfg.get("layer_overrides"))
