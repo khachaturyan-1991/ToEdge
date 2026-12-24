@@ -1763,6 +1763,9 @@ class HailoAdapter(VendorAdapter):
         if opt_cfg.get("layer_overrides"):
             base_script = patch_alls_layer_overrides(base_script, opt_cfg.get("layer_overrides"))
 
+        if opt_cfg.get("nms"):
+            base_script = patch_alls_nms_postprocess(base_script, opt_cfg.get("nms"))
+
         script_parts: list[str] = []
         if base_script:
             script_parts.append(base_script)

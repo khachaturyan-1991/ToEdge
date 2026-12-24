@@ -1359,6 +1359,41 @@ class HailoNmsClassesTests(unittest.TestCase):
                 self.assertIn("nms_postprocess(meta_arch=yolov8, engine=cpu)", out_empty)
                 self.assertNotIn("classes=", out_empty)
 
+    def test_build_effective_script_matches_worker_nms_output(self):
+        adapter = HailoAdapter()
+        cfg = {
+            "hardware": {"hw_arch": "hailo10h"},
+            "optimize": {
+                "normalization": {"mode": "ui", "preset": "zero_one"},
+                "flavor": {"optimization_level": 2, "compression_level": 1},
+                "nms": {
+                    "meta_arch": "yolov8",
+                    "bbox_decoding_only": False,
+                    "nms_scores_th": 0.2,
+                    "nms_iou_th": 0.7,
+                    "classes": 80,
+                },
+            },
+        }
+        preview = adapter.build_effective_script(cfg)
+        self.assertIsNotNone(preview)
+        expected_line = "nms_postprocess(meta_arch=yolov8, engine=cpu, nms_scores_th=0.2, nms_iou_th=0.7, classes=80)"
+        self.assertIn(expected_line, preview["effective_text"])
+
+        cfg["optimize"]["nms"] = {
+            "meta_arch": "yolov5",
+            "bbox_decoding_only": True,
+            "nms_scores_th": 0.2,
+            "nms_iou_th": 0.7,
+            "classes": 20,
+        }
+        preview_decode = adapter.build_effective_script(cfg)
+        self.assertIn(
+            "nms_postprocess(meta_arch=yolov5, engine=cpu, bbox_decoding_only=True, classes=20)",
+            preview_decode["effective_text"],
+        )
+        self.assertNotIn("nms_scores_th", preview_decode["effective_text"])
+
 
 if __name__ == "__main__":
     unittest.main()
