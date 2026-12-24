@@ -1421,7 +1421,12 @@ def reconcile_hailo_compile_script(
         performance_source = "none"
 
     resources_cfg = cfg.get("resources")
-    if isinstance(resources_cfg, dict) and resources_cfg.get("max_utilization") not in (None, ""):
+    is_perf_flow = ui_level in ("2", "max")
+    if is_perf_flow:
+        preserved_lines = [
+            line for line in preserved_lines if not re.match(r"^\s*resources_param\s*\(", line)
+        ]
+    elif isinstance(resources_cfg, dict) and resources_cfg.get("max_utilization") not in (None, ""):
         res_err = validate_hailo_resources_config(resources_cfg)
         if res_err:
             raise ValueError(res_err)

@@ -1636,7 +1636,7 @@ class HailoAdditionalAllsOptionsTests(unittest.TestCase):
             {"auto_4bit_weights_ratio": 0.0, "auto_16bit_weights_ratio": 0.0},
         )
         self.assertEqual(opt["determinism"], {"enabled": False, "seed": 42})
-        self.assertEqual(tpl["compile"]["resources"], {"max_utilization": 0.75})
+        self.assertEqual(tpl["compile"]["resources"], {"max_utilization": None})
 
     def test_validation_rules(self):
         from app.vendors.hailo import (
@@ -1725,8 +1725,39 @@ class HailoAdditionalAllsOptionsTests(unittest.TestCase):
             "model_optimization_config(compression_params, auto_4bit_weights_ratio=0, auto_16bit_weights_ratio=0)",
         )
 
-        # Host/worker compile script parity
-        compile_cfg = {"compiler_optimization_level": "max", "resources": {"max_utilization": 0.8}}
+        # Host/worker compile script parity & Performance Flow conflict handling
+        for level in ("0", "1"):
+            cfg_lvl = {"compiler_optimization_level": level, "resources": {"max_utilization": 0.8}}
+            h = reconcile_hailo_compile_script("", cfg_lvl)
+            w = worker_conv.reconcile_hailo_compile_script("", cfg_lvl)
+            self.assertEqual(h["compile_script"], w["compile_script"])
+            self.assertIn("resources_param(max_utilization=0.8)", h["compile_script"])
+
+        # Omitted when max_utilization is None
+        cfg_null = {"compiler_optimization_level": "1", "resources": {"max_utilization": None}}
+        self.assertNotIn("resources_param", reconcile_hailo_compile_script("", cfg_null)["compile_script"])
+
+        # Omitted (and conflicting line stripped) when compiler_optimization_level is 2 or max
+        script_with_res = "resources_param(max_utilization=0.75)\n"
+        adapter = HailoAdapter()
+        for perf_lvl in ("2", "max"):
+            cfg_perf = {"compiler_optimization_level": perf_lvl, "resources": {"max_utilization": 0.8}}
+            h_perf = reconcile_hailo_compile_script(script_with_res, cfg_perf)
+            w_perf = worker_conv.reconcile_hailo_compile_script(script_with_res, cfg_perf)
+            self.assertEqual(h_perf["compile_script"], w_perf["compile_script"])
+            self.assertNotIn("resources_param", h_perf["compile_script"])
+            err = adapter.config_error(
+                {
+                    "hardware": {"hw_arch": "hailo10h"},
+                    "model": {"path": "models/test.onnx"},
+                    "output": {"directory": "output/", "name": "model"},
+                    "compile": cfg_perf,
+                }
+            )
+            self.assertIsNotNone(err)
+            self.assertIn("Performance Flow", err)
+
+        compile_cfg = {"compiler_optimization_level": "1", "resources": {"max_utilization": 0.8}}
         host_comp = reconcile_hailo_compile_script("", compile_cfg)
         worker_comp = worker_conv.reconcile_hailo_compile_script("", compile_cfg)
         self.assertEqual(host_comp["compile_script"], worker_comp["compile_script"])

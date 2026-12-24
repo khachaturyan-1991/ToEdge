@@ -1240,7 +1240,12 @@ def reconcile_hailo_compile_script(
         performance_source = "none"
 
     resources_cfg = cfg.get("resources")
-    if isinstance(resources_cfg, dict) and resources_cfg.get("max_utilization") not in (None, ""):
+    is_perf_flow = ui_level in ("2", "max")
+    if is_perf_flow:
+        preserved_lines = [
+            line for line in preserved_lines if not re.match(r"^\s*resources_param\s*\(", line)
+        ]
+    elif isinstance(resources_cfg, dict) and resources_cfg.get("max_utilization") not in (None, ""):
         res_err = validate_hailo_resources_config(resources_cfg)
         if res_err:
             raise ValueError(res_err)
@@ -1737,10 +1742,12 @@ class HailoAdapter(VendorAdapter):
                 "min": 0.01,
                 "max": 1.0,
                 "step": 0.05,
-                "default": 0.75,
+                "default": None,
+                "optional": True,
                 "required": False,
                 "advanced": True,
-                "help": "Resource utilization cap in (0.0, 1.0] (DFC default: 0.75).",
+                "visible_when": ("compile.compiler_optimization_level", ("0", "1")),
+                "help": "Resource utilization cap in (0.0, 1.0]. Leave blank for Auto (Performance Flow level 2/max requires Auto).",
                 "section": "Compile",
                 "icon": "speed",
             },
@@ -2021,9 +2028,16 @@ class HailoAdapter(VendorAdapter):
                     "(expected '0', '1', '2', or 'max')."
                 )
         if isinstance(compile_cfg, dict) and "resources" in compile_cfg:
-            res_err = validate_hailo_resources_config(compile_cfg.get("resources"))
+            res_cfg = compile_cfg.get("resources")
+            res_err = validate_hailo_resources_config(res_cfg)
             if res_err:
                 return res_err
+            if (
+                isinstance(res_cfg, dict)
+                and res_cfg.get("max_utilization") not in (None, "")
+                and str(comp_lvl or "").strip() in ("2", "max")
+            ):
+                return "Performance Flow (level 2/max) requires automatic resource utilization."
         opt_cfg = (config or {}).get("optimize") or {}
         if isinstance(opt_cfg, dict) and "calibration_params" in opt_cfg:
             cp_err = validate_hailo_calibration_params(opt_cfg.get("calibration_params"))

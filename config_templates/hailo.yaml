@@ -73,7 +73,7 @@ optimize:
 compile:
   compiler_optimization_level: max
   resources:
-    max_utilization: 0.75
+    max_utilization: null
 
 analytics:
   data_count: 64
