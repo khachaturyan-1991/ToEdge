@@ -114,16 +114,31 @@ def _matches(actual: object, expected: object) -> bool:
     return actual == expected
 
 
-def is_field_visible(config: dict, fdef: dict) -> bool:
-    """Evaluate a field's `visible_when=(key, expected)` or list of rules against `config`."""
-    rule = fdef.get("visible_when")
+def _eval_rule(config: dict, rule: object, *, mode: str) -> bool:
     if isinstance(rule, (tuple, list)) and len(rule) == 2 and isinstance(rule[0], str):
         return _matches(get_nested(config, rule[0]), rule[1])
     if isinstance(rule, (tuple, list)) and all(
         isinstance(r, (tuple, list)) and len(r) == 2 and isinstance(r[0], str) for r in rule
     ):
-        return all(_matches(get_nested(config, r[0]), r[1]) for r in rule)
-    return True
+        checks = (_matches(get_nested(config, r[0]), r[1]) for r in rule)
+        return all(checks) if mode == "all" else any(checks)
+    return mode == "all"
+
+
+def is_field_visible(config: dict, fdef: dict) -> bool:
+    """Evaluate a field's `visible_when=(key, expected)` or list of rules (AND) against `config`."""
+    rule = fdef.get("visible_when")
+    if rule is None:
+        return True
+    return _eval_rule(config, rule, mode="all")
+
+
+def is_field_disabled(config: dict, fdef: dict) -> bool:
+    """Evaluate a field's `disabled_when=(key, expected)` or list of rules (OR) against `config`."""
+    rule = fdef.get("disabled_when")
+    if rule is None:
+        return False
+    return _eval_rule(config, rule, mode="any")
 
 
 def field_warning(config: dict, fdef: dict) -> str | None:
@@ -307,10 +322,12 @@ def serialize_fields(ws: Workspace) -> list[dict]:
             "step": fdef.get("step"),
             "level_labels": {str(k): str(v) for k, v in level_labels.items()},
             "accept": fdef.get("accept"),
+            "placeholder": fdef.get("placeholder"),
             "value": value,
             "default": default,
             "modified": ftype not in _NON_RESETTABLE_TYPES and not _same_value(value, default),
             "visible": is_field_visible(config, fdef),
+            "disabled": is_field_disabled(config, fdef),
             "warning": field_warning(config, fdef),
         }
         if ftype == "checkbox":

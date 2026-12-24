@@ -30,6 +30,7 @@ export type ConfigField = {
   step: number | null
   level_labels: Record<string, string>
   accept: string | null
+  placeholder?: string | null
   checked_value?: unknown
   unchecked_value?: unknown
   value: unknown
@@ -37,6 +38,7 @@ export type ConfigField = {
   default: unknown
   modified: boolean
   visible: boolean
+  disabled?: boolean
   warning: string | null
 }
 

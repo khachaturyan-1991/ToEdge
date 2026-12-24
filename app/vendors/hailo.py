@@ -517,6 +517,113 @@ def patch_alls_layer_overrides(script_text: str, overrides: list[str] | str | No
     return "\n".join(lines).strip()
 
 
+HAILO_NMS_META_ARCHS: tuple[str, ...] = (
+    "yolov8",
+    "yolov5",
+    "yolov5_seg",
+    "yolov6",
+    "yolox",
+    "ssd",
+    "centernet",
+    "damoyolo",
+)
+
+
+def _validate_nms_threshold(raw: object, label: str) -> str | None:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, bool):
+        return f"Hailo '{label}' must be a float between 0.0 and 1.0."
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return f"Hailo '{label}' must be a float between 0.0 and 1.0."
+    if not math.isfinite(val) or val < 0.0 or val > 1.0:
+        return f"Hailo '{label}' must be between 0.0 and 1.0 (got {raw!r})."
+    return None
+
+
+def validate_hailo_nms_config(nms_cfg: dict | None) -> str | None:
+    """Validate optional Hailo NMS post-processing config (`optimize.nms`)."""
+    if nms_cfg is None:
+        return None
+    if not isinstance(nms_cfg, dict):
+        return "Hailo 'optimize.nms' configuration must be a YAML mapping (dict)."
+    raw_arch = nms_cfg.get("meta_arch")
+    if raw_arch is not None and str(raw_arch).strip() != "":
+        meta_arch = str(raw_arch).strip()
+        if meta_arch not in HAILO_NMS_META_ARCHS:
+            return (
+                f"Unsupported Hailo NMS meta_arch '{meta_arch}' "
+                f"(expected one of: {', '.join(HAILO_NMS_META_ARCHS)})."
+            )
+    raw_decode = nms_cfg.get("bbox_decoding_only")
+    if raw_decode is not None and not isinstance(raw_decode, bool):
+        return "Hailo 'optimize.nms.bbox_decoding_only' must be a boolean."
+    if bool(raw_decode):
+        return None
+    for key in ("nms_scores_th", "nms_iou_th"):
+        err = _validate_nms_threshold(nms_cfg.get(key), f"optimize.nms.{key}")
+        if err:
+            return err
+    return None
+
+
+def build_nms_config_payload(nms_cfg: dict | None) -> dict[str, float] | None:
+    """Build optional `nms_config.json` threshold payload; omits values when unset or bbox_decoding_only=True."""
+    if not isinstance(nms_cfg, dict):
+        return None
+    meta_arch = str(nms_cfg.get("meta_arch") or "").strip()
+    if not meta_arch or bool(nms_cfg.get("bbox_decoding_only")):
+        return None
+    payload: dict[str, float] = {}
+    for key in ("nms_scores_th", "nms_iou_th"):
+        raw = nms_cfg.get(key)
+        if raw is not None and raw != "":
+            payload[key] = float(raw)
+    return payload or None
+
+
+def patch_alls_nms_postprocess(
+    script_text: str,
+    nms_cfg: dict | None,
+    *,
+    config_json_path: str | Path | None = None,
+) -> str:
+    """
+    Append `nms_postprocess(...)` when `optimize.nms.meta_arch` is set and no active
+    `nms_postprocess(...)` directive is already present. Kept in sync with `converter.py`.
+    """
+    if not isinstance(nms_cfg, dict):
+        return script_text
+    meta_arch = str(nms_cfg.get("meta_arch") or "").strip()
+    if not meta_arch:
+        return script_text
+    err = validate_hailo_nms_config(nms_cfg)
+    if err:
+        raise ValueError(err)
+
+    cleaned = _strip_alls_comments(script_text or "")
+    if re.search(r"\bnms_postprocess\s*\(", cleaned):
+        return script_text
+
+    bbox_decoding_only = bool(nms_cfg.get("bbox_decoding_only"))
+    if bbox_decoding_only:
+        line = f"nms_postprocess(meta_arch={meta_arch}, engine=cpu, bbox_decoding_only=True)"
+    elif config_json_path is not None:
+        line = f'nms_postprocess("{config_json_path}", meta_arch={meta_arch}, engine=cpu)'
+    else:
+        parts = [f"meta_arch={meta_arch}", "engine=cpu"]
+        for key in ("nms_scores_th", "nms_iou_th"):
+            raw = nms_cfg.get(key)
+            if raw is not None and raw != "":
+                parts.append(f"{key}={float(raw):g}")
+        line = f"nms_postprocess({', '.join(parts)})"
+
+    stripped = (script_text or "").strip()
+    return f"{stripped}\n{line}" if stripped else line
+
+
 COMPILE_STAGE_DIRECTIVES: tuple[str, ...] = (
     "allocator_param",
     "platform_param",
@@ -1120,6 +1227,76 @@ class HailoAdapter(VendorAdapter):
                 "section": "Compile",
                 "icon": "speed",
             },
+            {
+                "key": "optimize.nms.meta_arch",
+                "label": "NMS Meta Architecture",
+                "type": "select",
+                "options": ["", *HAILO_NMS_META_ARCHS],
+                "option_labels": {"": "None (Disabled)", **{a: a for a in HAILO_NMS_META_ARCHS}},
+                "default": "",
+                "optional": True,
+                "required": False,
+                "advanced": True,
+                "help": "Select the detector head architecture to enable Hailo NMS post-processing.",
+                "section": "NMS Post-Processing",
+                "icon": "tune",
+            },
+            {
+                "key": "optimize.nms.bbox_decoding_only",
+                "label": "BBox Decoding Only",
+                "type": "checkbox",
+                "default": False,
+                "optional": True,
+                "required": False,
+                "advanced": True,
+                "disabled_when": ("optimize.nms.meta_arch", ("", None)),
+                "on_change_updates": lambda val: (
+                    {"optimize.nms.nms_scores_th": None, "optimize.nms.nms_iou_th": None} if val else {}
+                ),
+                "help": "Decode bounding boxes only and skip NMS filtering (disables NMS threshold settings).",
+                "section": "NMS Post-Processing",
+                "icon": "tune",
+            },
+            {
+                "key": "optimize.nms.nms_scores_th",
+                "label": "NMS Score Threshold",
+                "type": "number",
+                "min": 0.0,
+                "max": 1.0,
+                "step": 0.01,
+                "placeholder": "0.2",
+                "default": None,
+                "optional": True,
+                "required": False,
+                "advanced": True,
+                "disabled_when": [
+                    ("optimize.nms.meta_arch", ("", None)),
+                    ("optimize.nms.bbox_decoding_only", True),
+                ],
+                "help": "Minimum confidence score to keep a detection (0.0–1.0).",
+                "section": "NMS Post-Processing",
+                "icon": "tune",
+            },
+            {
+                "key": "optimize.nms.nms_iou_th",
+                "label": "NMS IoU Threshold",
+                "type": "number",
+                "min": 0.0,
+                "max": 1.0,
+                "step": 0.01,
+                "placeholder": "0.7",
+                "default": None,
+                "optional": True,
+                "required": False,
+                "advanced": True,
+                "disabled_when": [
+                    ("optimize.nms.meta_arch", ("", None)),
+                    ("optimize.nms.bbox_decoding_only", True),
+                ],
+                "help": "Intersection-over-Union threshold for suppressing overlapping boxes (0.0–1.0).",
+                "section": "NMS Post-Processing",
+                "icon": "tune",
+            },
             *self.output_fields(),
         ]
 
@@ -1230,6 +1407,10 @@ class HailoAdapter(VendorAdapter):
                 h15l_err = validate_hailo15l_script("\n".join(combined_parts), hw_arch=hw_arch)
                 if h15l_err:
                     return h15l_err
+        if isinstance(opt_cfg, dict) and "nms" in opt_cfg:
+            nms_err = validate_hailo_nms_config(opt_cfg.get("nms"))
+            if nms_err:
+                return nms_err
         analytics_cfg = (config or {}).get("analytics")
         if analytics_cfg is not None:
             if not isinstance(analytics_cfg, dict):
@@ -1615,6 +1796,9 @@ class HailoAdapter(VendorAdapter):
             parts.append(
                 f"Opt {opt_lvl if opt_lvl is not None else 2} / Comp {comp_lvl if comp_lvl is not None else 1}"
             )
+        nms_arch = str(((cfg.get("optimize", {}) or {}).get("nms", {}) or {}).get("meta_arch") or "").strip()
+        if nms_arch:
+            parts.append(f"NMS {nms_arch}")
         return " · ".join(parts) if parts else "Default"
 
     def artifact_candidates(

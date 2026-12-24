@@ -39,8 +39,9 @@ export function FieldGrid({ fields, ...context }: { fields: ConfigField[] } & Co
 function ConfigFieldControl({ field, ...context }: { field: ConfigField } & ControlContext) {
   const id = `field-${field.key.replaceAll(".", "-")}`
   const { disabled, onChange } = context
+  const fieldDisabled = disabled || Boolean(field.disabled)
   const invalid = field.warning ? true : undefined
-  const reset = field.modified && <ResetButton field={field} disabled={disabled} onChange={onChange} />
+  const reset = field.modified && <ResetButton field={field} disabled={fieldDisabled} onChange={onChange} />
   const notes = (
     <>
       {field.help && <FieldDescription>{field.help}</FieldDescription>}
@@ -65,7 +66,7 @@ function ConfigFieldControl({ field, ...context }: { field: ConfigField } & Cont
         <Switch
           id={id}
           checked={field.value === checkedValue}
-          disabled={disabled}
+          disabled={fieldDisabled}
           onCheckedChange={(on) => onChange(field.key, on ? checkedValue : uncheckedValue)}
         />
       </Field>
@@ -81,7 +82,7 @@ function ConfigFieldControl({ field, ...context }: { field: ConfigField } & Cont
         </FieldLabel>
         {reset}
       </div>
-      <FieldInput id={id} field={field} {...context} />
+      <FieldInput id={id} field={field} {...context} disabled={fieldDisabled} />
       {notes}
     </Field>
   )
@@ -132,6 +133,7 @@ function TextControl({ id, field, disabled, onChange, numeric }: { id: string; f
   const serverText = fieldText(field.value)
   const [text, setText] = useState(serverText)
   const [editing, setEditing] = useState(false)
+  const [rangeError, setRangeError] = useState<string | null>(null)
   const [lastServerText, setLastServerText] = useState(serverText)
   const timer = useRef<number | undefined>(undefined)
   const latestTextRef = useRef(serverText)
@@ -141,7 +143,10 @@ function TextControl({ id, field, disabled, onChange, numeric }: { id: string; f
   // Follow server-side changes (e.g. dependent field updates) unless the user is mid-edit.
   if (serverText !== lastServerText) {
     setLastServerText(serverText)
-    if (!editing) setText(serverText)
+    if (!editing) {
+      setText(serverText)
+      setRangeError(null)
+    }
   }
 
   useEffect(() => {
@@ -156,17 +161,40 @@ function TextControl({ id, field, disabled, onChange, numeric }: { id: string; f
       window.clearTimeout(timer.current)
       editingRef.current = false
       setEditing(false)
-      if (next === serverTextRef.current) return true
+      if (next === serverTextRef.current) {
+        setRangeError(null)
+        return true
+      }
       if (numeric) {
+        if (next.trim() === "") {
+          if (!field.required) {
+            setRangeError(null)
+            onChange(field.key, null)
+            return true
+          }
+          setRangeError("Value is required.")
+          return false
+        }
         const n = Number(next)
-        if (next.trim() === "" || Number.isNaN(n)) return false
+        if (Number.isNaN(n)) {
+          setRangeError("Enter a valid number.")
+          return false
+        }
+        if ((field.min != null && n < field.min) || (field.max != null && n > field.max)) {
+          const minText = field.min ?? "-∞"
+          const maxText = field.max ?? "∞"
+          setRangeError(`Must be between ${minText} and ${maxText}.`)
+          return false
+        }
+        setRangeError(null)
         onChange(field.key, n)
       } else {
+        setRangeError(null)
         onChange(field.key, next)
       }
       return true
     },
-    [field.key, numeric, onChange],
+    [field.key, field.max, field.min, field.required, numeric, onChange],
   )
 
   // Leaving the tab mid-edit removes the input before it blurs, so save what was typed.
@@ -190,27 +218,35 @@ function TextControl({ id, field, disabled, onChange, numeric }: { id: string; f
   }, [commit, field.key, registerFlusher])
 
   return (
-    <Input
-      id={id}
-      type={numeric ? "number" : "text"}
-      inputMode={numeric ? "decimal" : undefined}
-      min={numeric && field.min != null ? field.min : undefined}
-      max={numeric && field.max != null ? field.max : undefined}
-      step={numeric ? (field.step ?? "any") : undefined}
-      value={text}
-      disabled={disabled}
-      aria-invalid={field.warning ? true : undefined}
-      onChange={(e) => {
-        const next = e.target.value
-        latestTextRef.current = next
-        editingRef.current = true
-        setText(next)
-        setEditing(true)
-        window.clearTimeout(timer.current)
-        timer.current = window.setTimeout(() => commit(next), SAVE_DELAY_MS)
-      }}
-      onBlur={() => editingRef.current && commit(latestTextRef.current)}
-    />
+    <div className="space-y-1.5">
+      <Input
+        id={id}
+        type={numeric ? "number" : "text"}
+        inputMode={numeric ? "decimal" : undefined}
+        min={numeric && field.min != null ? field.min : undefined}
+        max={numeric && field.max != null ? field.max : undefined}
+        step={numeric ? (field.step ?? "any") : undefined}
+        placeholder={field.placeholder ?? undefined}
+        value={text}
+        disabled={disabled}
+        aria-invalid={field.warning || rangeError ? true : undefined}
+        onChange={(e) => {
+          const next = e.target.value
+          latestTextRef.current = next
+          editingRef.current = true
+          setText(next)
+          setEditing(true)
+          window.clearTimeout(timer.current)
+          timer.current = window.setTimeout(() => commit(next), SAVE_DELAY_MS)
+        }}
+        onBlur={() => editingRef.current && commit(latestTextRef.current)}
+      />
+      {rangeError && (
+        <p role="alert" className="text-destructive text-xs">
+          {rangeError}
+        </p>
+      )}
+    </div>
   )
 }
 
@@ -227,7 +263,7 @@ export function SelectControl({
 } & Pick<React.ComponentProps<typeof SelectTrigger>, "id" | "className" | "title" | "aria-label">) {
   // Option values can be numbers or booleans; Radix Select needs strings, so key them by index.
   const keyed = useMemo(() => field.options.map((o, i) => ({ ...o, id: String(i) })), [field.options])
-  const current = keyed.find((o) => o.value === field.value)?.id
+  const current = keyed.find((o) => o.value === field.value || (o.value === "" && field.value == null))?.id
   return (
     <Select
       value={current}
