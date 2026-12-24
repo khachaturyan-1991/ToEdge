@@ -749,6 +749,22 @@ def _validate_nms_threshold(raw: object, label: str) -> str | None:
     return None
 
 
+def _validate_nms_classes(raw: object) -> str | None:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, bool) or isinstance(raw, float):
+        return f"Hailo 'optimize.nms.classes' must be an integer >= 1 (got {raw!r})."
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return f"Hailo 'optimize.nms.classes' must be an integer >= 1 (got {raw!r})."
+    if str(raw).strip() != str(val) and not isinstance(raw, int):
+        return f"Hailo 'optimize.nms.classes' must be an integer >= 1 (got {raw!r})."
+    if val < 1:
+        return f"Hailo 'optimize.nms.classes' must be >= 1 (got {raw!r})."
+    return None
+
+
 def validate_hailo_nms_config(nms_cfg: dict | None) -> str | None:
     """Validate optional Hailo NMS post-processing config (`optimize.nms`)."""
     if nms_cfg is None:
@@ -763,6 +779,9 @@ def validate_hailo_nms_config(nms_cfg: dict | None) -> str | None:
                 f"Unsupported Hailo NMS meta_arch '{meta_arch}' "
                 f"(expected one of: {', '.join(HAILO_NMS_META_ARCHS)})."
             )
+    classes_err = _validate_nms_classes(nms_cfg.get("classes"))
+    if classes_err:
+        return classes_err
     raw_decode = nms_cfg.get("bbox_decoding_only")
     if raw_decode is not None and not isinstance(raw_decode, bool):
         return "Hailo 'optimize.nms.bbox_decoding_only' must be a boolean."
@@ -814,16 +833,26 @@ def patch_alls_nms_postprocess(
         return script_text
 
     bbox_decoding_only = bool(nms_cfg.get("bbox_decoding_only"))
+    raw_classes = nms_cfg.get("classes")
+    classes_part = f"classes={int(raw_classes)}" if raw_classes is not None and raw_classes != "" else None
     if bbox_decoding_only:
-        line = f"nms_postprocess(meta_arch={meta_arch}, engine=cpu, bbox_decoding_only=True)"
+        parts = [f"meta_arch={meta_arch}", "engine=cpu", "bbox_decoding_only=True"]
+        if classes_part:
+            parts.append(classes_part)
+        line = f"nms_postprocess({', '.join(parts)})"
     elif config_json_path is not None:
-        line = f'nms_postprocess("{config_json_path}", meta_arch={meta_arch}, engine=cpu)'
+        parts = [f'"{config_json_path}"', f"meta_arch={meta_arch}", "engine=cpu"]
+        if classes_part:
+            parts.append(classes_part)
+        line = f"nms_postprocess({', '.join(parts)})"
     else:
         parts = [f"meta_arch={meta_arch}", "engine=cpu"]
         for key in ("nms_scores_th", "nms_iou_th"):
             raw = nms_cfg.get(key)
             if raw is not None and raw != "":
                 parts.append(f"{key}={float(raw):g}")
+        if classes_part:
+            parts.append(classes_part)
         line = f"nms_postprocess({', '.join(parts)})"
 
     stripped = (script_text or "").strip()

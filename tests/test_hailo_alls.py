@@ -1305,5 +1305,60 @@ class HailoAllsNormalizationTests(unittest.TestCase):
             self.assertIn("keeping HEF output intact", warn_out)
 
 
+class HailoNmsClassesTests(unittest.TestCase):
+    def test_classes_field_and_validation(self):
+        from app.vendors.hailo import validate_hailo_nms_config
+
+        adapter = HailoAdapter()
+        fields = {f["key"]: f for f in adapter.config_fields}
+        self.assertIn("optimize.nms.classes", fields)
+        cls_field = fields["optimize.nms.classes"]
+        self.assertEqual(cls_field["label"], "Classes")
+        self.assertTrue(cls_field["optional"])
+        self.assertIsNone(cls_field["default"])
+        self.assertEqual(
+            cls_field["disabled_when"],
+            fields["optimize.nms.nms_scores_th"]["disabled_when"],
+        )
+
+        # Valid: None, "", and integer >= 1
+        self.assertIsNone(validate_hailo_nms_config({"meta_arch": "yolov8", "classes": None}))
+        self.assertIsNone(validate_hailo_nms_config({"meta_arch": "yolov8", "classes": ""}))
+        self.assertIsNone(validate_hailo_nms_config({"meta_arch": "yolov8", "classes": 80}))
+        self.assertIsNone(validate_hailo_nms_config({"meta_arch": "yolov8", "classes": 1}))
+
+        # Invalid: bool, float, 0, negative
+        for bad in (True, False, 3.5, 0, -1, "abc"):
+            self.assertIsNotNone(
+                validate_hailo_nms_config({"meta_arch": "yolov8", "classes": bad}),
+                f"Expected error for classes={bad!r}",
+            )
+
+    def test_classes_patch_alls_host_and_worker_parity(self):
+        from app.vendors.hailo import patch_alls_nms_postprocess
+        import converter as worker_conv
+
+        base = "normalization1 = normalization([0, 0, 0], [255, 255, 255])"
+        for patch_fn in (patch_alls_nms_postprocess, worker_conv.patch_alls_nms_postprocess):
+            # Set classes -> appended
+            out_set = patch_fn(
+                base,
+                {"meta_arch": "yolov8", "bbox_decoding_only": False, "nms_scores_th": 0.25, "classes": 20},
+            )
+            self.assertIn(
+                "nms_postprocess(meta_arch=yolov8, engine=cpu, nms_scores_th=0.25, classes=20)",
+                out_set,
+            )
+
+            # None / empty -> omitted
+            for empty_val in (None, ""):
+                out_empty = patch_fn(
+                    base,
+                    {"meta_arch": "yolov8", "bbox_decoding_only": False, "classes": empty_val},
+                )
+                self.assertIn("nms_postprocess(meta_arch=yolov8, engine=cpu)", out_empty)
+                self.assertNotIn("classes=", out_empty)
+
+
 if __name__ == "__main__":
     unittest.main()

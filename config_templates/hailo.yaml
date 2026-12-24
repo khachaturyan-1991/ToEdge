@@ -51,6 +51,7 @@ optimize:
     bbox_decoding_only: false
     nms_scores_th: null
     nms_iou_th: null
+    classes: null
 
 compile:
   compiler_optimization_level: max
