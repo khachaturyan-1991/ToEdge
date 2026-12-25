@@ -153,11 +153,44 @@ class HailoNmsConfigTests(unittest.TestCase):
             self.assertEqual(patch_fn(base, {"meta_arch": ""}), base)
             self.assertIsNone(payload_fn({"meta_arch": ""}))
 
-            # Existing nms_postprocess -> not duplicated
-            with_existing = f"{base}\nnms_postprocess(meta_arch=yolov8, engine=cpu)"
-            self.assertEqual(
-                patch_fn(with_existing, {"meta_arch": "yolov5", "nms_scores_th": 0.3}),
+            # Existing active nms_postprocess -> replaced in place preserving comments/surrounding lines
+            with_existing = f"# keep comment\n{base}\nnms_postprocess(meta_arch=yolov5, engine=cpu)\n# trailing"
+            replaced = patch_fn(
                 with_existing,
+                {"meta_arch": "yolov5", "bbox_decoding_only": False, "nms_scores_th": 0.001, "nms_iou_th": 0.7},
+            )
+            self.assertEqual(
+                replaced,
+                f"# keep comment\n{base}\nnms_postprocess(meta_arch=yolov5, engine=cpu, nms_scores_th=0.001, nms_iou_th=0.7)\n# trailing",
+            )
+
+            # Multi-line nms_postprocess with JSON path -> replaced in place cleanly
+            with_multiline = (
+                f"{base}\n"
+                "nms_postprocess(\n"
+                '    "nms_config.json",\n'
+                "    meta_arch=yolov5,\n"
+                "    engine=cpu,\n"
+                ")"
+            )
+            replaced_ml = patch_fn(
+                with_multiline,
+                {"meta_arch": "yolov5", "bbox_decoding_only": False, "nms_scores_th": 0.001},
+            )
+            self.assertEqual(
+                replaced_ml,
+                f"{base}\nnms_postprocess(meta_arch=yolov5, engine=cpu, nms_scores_th=0.001)",
+            )
+
+            # Commented nms_postprocess -> preserved while appending active call
+            with_commented = f"{base}\n# nms_postprocess(meta_arch=yolov5, engine=cpu)"
+            appended = patch_fn(
+                with_commented,
+                {"meta_arch": "yolov5", "bbox_decoding_only": False, "nms_scores_th": 0.001},
+            )
+            self.assertEqual(
+                appended,
+                f"{base}\n# nms_postprocess(meta_arch=yolov5, engine=cpu)\nnms_postprocess(meta_arch=yolov5, engine=cpu, nms_scores_th=0.001)",
             )
 
             # bbox_decoding_only=True -> emits bbox_decoding_only=True, omits thresholds

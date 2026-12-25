@@ -1257,8 +1257,8 @@ def patch_alls_nms_postprocess(
     config_json_path: str | Path | None = None,
 ) -> str:
     """
-    Append `nms_postprocess(...)` when `optimize.nms.meta_arch` is set and no active
-    `nms_postprocess(...)` directive is already present.
+    Replace an existing active `nms_postprocess(...)` call in place, or append one,
+    when `optimize.nms.meta_arch` is set. Preserves comments and surrounding lines.
     """
     if not isinstance(nms_cfg, dict):
         return script_text
@@ -1268,10 +1268,6 @@ def patch_alls_nms_postprocess(
     err = validate_hailo_nms_config(nms_cfg)
     if err:
         raise ValueError(err)
-
-    cleaned = _strip_alls_comments(script_text or "")
-    if re.search(r"\bnms_postprocess\s*\(", cleaned):
-        return script_text
 
     bbox_decoding_only = bool(nms_cfg.get("bbox_decoding_only"))
     raw_classes = nms_cfg.get("classes")
@@ -1295,6 +1291,11 @@ def patch_alls_nms_postprocess(
         if classes_part:
             parts.append(classes_part)
         line = f"nms_postprocess({', '.join(parts)})"
+
+    existing = _find_active_alls_call(script_text or "", "nms_postprocess")
+    if existing is not None:
+        s_idx, e_idx = existing
+        return (script_text[:s_idx] + line + script_text[e_idx:]).strip()
 
     stripped = (script_text or "").strip()
     return f"{stripped}\n{line}" if stripped else line
