@@ -1012,6 +1012,28 @@ def patch_alls_determinism(script_text: str, det_cfg: dict | None) -> str:
     return f"{stripped}\n{stmt}" if stripped else stmt
 
 
+def extract_alls_nms_json_path(script_text: str) -> str | None:
+    """Extract the first positional quoted string path from an active `nms_postprocess(...)` call."""
+    span = _find_active_alls_call(script_text or "", "nms_postprocess")
+    if span is None:
+        return None
+    s_idx, e_idx = span
+    call_text = script_text[s_idx:e_idx]
+    open_idx = call_text.find("(")
+    close_idx = call_text.rfind(")")
+    if open_idx < 0 or close_idx <= open_idx:
+        return None
+    args = _split_top_level_args(call_text, open_idx + 1, close_idx)
+    if not args:
+        return None
+    first = args[0][2].strip()
+    if len(first) >= 2 and first[0] in ("'", '"') and first[-1] == first[0]:
+        candidate = first[1:-1].strip()
+        if candidate:
+            return candidate
+    return None
+
+
 def _on_input_conversion_mode_change(val: object) -> dict[str, object]:
     """Keep calibration color_format aligned with optimize.input_conversion.mode."""
     mode = str(val or "").strip().lower()
@@ -1995,6 +2017,7 @@ class HailoAdapter(VendorAdapter):
                 "optional": True,
                 "required": False,
                 "advanced": True,
+                "warning_when": self._nms_json_replacement_warning,
                 "help": "Select the detector head architecture to enable Hailo NMS post-processing.",
                 "section": "NMS Post-Processing",
                 "icon": "tune",
@@ -2218,6 +2241,25 @@ class HailoAdapter(VendorAdapter):
             nms_err = validate_hailo_nms_config(opt_cfg.get("nms"))
             if nms_err:
                 return nms_err
+        nms_cfg = opt_cfg.get("nms") if isinstance(opt_cfg, dict) else None
+        meta_arch = str((nms_cfg or {}).get("meta_arch") or "").strip() if isinstance(nms_cfg, dict) else ""
+        if not meta_arch:
+            json_rel = extract_alls_nms_json_path(self._read_uploaded_alls_text(config))
+            if json_rel:
+                try:
+                    resolved_json = resolve_cmon_path(self.cmon_dir, json_rel)
+                except ValueError:
+                    return (
+                        f"Uploaded .alls references nms_postprocess('{json_rel}', ...) outside "
+                        "the Hailo cmon workspace. Place the JSON file inside "
+                        "vendor_containers/hailo/cmon/ or configure NMS Meta-Architecture in the UI."
+                    )
+                if not resolved_json.is_file():
+                    return (
+                        f"Uploaded .alls references missing NMS config JSON '{json_rel}'. "
+                        "Place the file in vendor_containers/hailo/cmon/ or configure "
+                        "NMS Meta-Architecture in the UI instead."
+                    )
         analytics_cfg = (config or {}).get("analytics")
         if analytics_cfg is not None:
             if not isinstance(analytics_cfg, dict):
@@ -2548,6 +2590,39 @@ class HailoAdapter(VendorAdapter):
             requested_level=req_level,
             dataset_size=dataset_size,
             gpu_available=gpu_avail,
+        )
+
+    def _read_uploaded_alls_text(self, config: dict | None) -> str:
+        opt_cfg = (config or {}).get("optimize") or {}
+        if not isinstance(opt_cfg, dict):
+            return ""
+        raw_script = str(opt_cfg.get("model_script") or "").strip()
+        if not raw_script:
+            return ""
+        try:
+            alls_path = resolve_cmon_path(self.cmon_dir, raw_script)
+        except ValueError:
+            return ""
+        if not alls_path.is_file():
+            return ""
+        try:
+            return alls_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+
+    def _nms_json_replacement_warning(self, config: dict) -> str | None:
+        opt_cfg = (config or {}).get("optimize") or {}
+        nms_cfg = opt_cfg.get("nms") if isinstance(opt_cfg, dict) else None
+        meta_arch = str((nms_cfg or {}).get("meta_arch") or "").strip() if isinstance(nms_cfg, dict) else ""
+        if not meta_arch:
+            return None
+        json_rel = extract_alls_nms_json_path(self._read_uploaded_alls_text(config))
+        if not json_rel:
+            return None
+        return (
+            f'UI NMS settings will replace the uploaded .alls JSON-backed nms_postprocess("{json_rel}", ...) '
+            "call, dropping custom anchors/layer bindings from that JSON "
+            "(DFC does not allow mixing a JSON path with inline NMS arguments)."
         )
 
     def build_effective_script(self, config: dict) -> dict | None:

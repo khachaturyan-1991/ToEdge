@@ -242,6 +242,54 @@ class HailoNmsConfigTests(unittest.TestCase):
         self.assertNotIn("NMS", self.adapter.summarize_settings(self._base_config({"meta_arch": ""})))
         self.assertIn("NMS yolov8", self.adapter.summarize_settings(self._base_config({"meta_arch": "yolov8"})))
 
+    def test_json_backed_nms_validation_and_warning(self) -> None:
+        from unittest.mock import patch
+        from app.services.workspace import field_warning
+        from app.vendors.hailo import extract_alls_nms_json_path
+
+        cmon = Path(self.tmp.name)
+        alls = cmon / "model_script.alls"
+        alls.write_text('nms_postprocess("configs/nms_yolov5.json", meta_arch=yolov5, engine=cpu)\n', encoding="utf-8")
+
+        self.assertEqual(
+            extract_alls_nms_json_path(alls.read_text(encoding="utf-8")),
+            "configs/nms_yolov5.json",
+        )
+        self.assertIsNone(
+            extract_alls_nms_json_path('# nms_postprocess("ignored.json", meta_arch=yolov5)\n')
+        )
+
+        cfg_disabled = self._base_config({"meta_arch": ""})
+        cfg_disabled["optimize"]["model_script"] = "model_script.alls"
+        with patch.object(HailoAdapter, "cmon_dir", new=cmon):
+            # Missing JSON triggers config_error
+            err = self.adapter.config_error(cfg_disabled)
+            self.assertIsNotNone(err)
+            self.assertIn("configs/nms_yolov5.json", err)
+            self.assertIn("NMS Meta-Architecture", err)
+
+            # Path traversal blocked
+            alls.write_text('nms_postprocess("../escape.json", meta_arch=yolov5)\n', encoding="utf-8")
+            trav_err = self.adapter.config_error(cfg_disabled)
+            self.assertIsNotNone(trav_err)
+            self.assertIn("outside", trav_err)
+
+            # Existing JSON inside cmon passes validation
+            alls.write_text('nms_postprocess("configs/nms_yolov5.json", meta_arch=yolov5)\n', encoding="utf-8")
+            json_path = cmon / "configs" / "nms_yolov5.json"
+            json_path.parent.mkdir(parents=True, exist_ok=True)
+            json_path.write_text("{}", encoding="utf-8")
+            self.assertIsNone(self.adapter.config_error(cfg_disabled))
+
+            # UI meta_arch set + JSON-backed .alls triggers replacement warning
+            cfg_enabled = self._base_config({"meta_arch": "yolov5"})
+            cfg_enabled["optimize"]["model_script"] = "model_script.alls"
+            fields = {f["key"]: f for f in self.adapter.config_fields}
+            warn = field_warning(cfg_enabled, fields["optimize.nms.meta_arch"])
+            self.assertIsNotNone(warn)
+            self.assertIn("configs/nms_yolov5.json", warn)
+            self.assertIn("replace", warn)
+
 
 if __name__ == "__main__":
     unittest.main()
