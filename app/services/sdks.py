@@ -115,7 +115,7 @@ def build_target_tag(target: SdkTarget, version: str | None = None) -> tuple[str
         build_arg = _PACKAGES[target.slug][1]
         buildargs = {build_arg: package}
         if target.slug == "hailo" and is_docker_gpu_available():
-            buildargs["BASE_IMAGE"] = "nvidia/cuda:12.5.1-cudnn-runtime-ubuntu22.04"
+            buildargs["BASE_IMAGE"] = "nvidia/cuda:12.5.1-cudnn-devel-ubuntu22.04"
         return target.image_for_version(_package_version(target, package)), buildargs
     if target.slug == "nxp":
         chosen = (

@@ -1,5 +1,5 @@
 # Optional GPU host requirements: NVIDIA driver 555+, CUDA 12.5.1, cuDNN 9.10
-# Example GPU build: --build-arg BASE_IMAGE=nvidia/cuda:12.5.1-cudnn-runtime-ubuntu22.04
+# Example GPU build: --build-arg BASE_IMAGE=nvidia/cuda:12.5.1-cudnn-devel-ubuntu22.04
 ARG BASE_IMAGE=ubuntu:22.04
 FROM ${BASE_IMAGE}
 

@@ -1787,7 +1787,7 @@ class HailoAdditionalAllsOptionsTests(unittest.TestCase):
             patch.object(sdks, "is_docker_gpu_available", return_value=True),
         ):
             _, gpu_args = sdks.build_target_tag(hailo_target)
-        self.assertEqual(gpu_args.get("BASE_IMAGE"), "nvidia/cuda:12.5.1-cudnn-runtime-ubuntu22.04")
+        self.assertEqual(gpu_args.get("BASE_IMAGE"), "nvidia/cuda:12.5.1-cudnn-devel-ubuntu22.04")
         with (
             patch.object(sdks, "_detected_package", return_value="hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl"),
             patch.object(sdks, "is_docker_gpu_available", return_value=False),

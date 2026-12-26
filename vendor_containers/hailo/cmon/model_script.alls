@@ -1,6 +1,3 @@
-# Default model-agnostic Hailo Dataflow Compiler (.alls) script.
-# Applies standard RGB [0, 255] -> [0.0, 1.0] normalization on-chip.
-# Upload a custom .alls script if your model requires layer-specific directives
-# (such as change_output_activation or quantization_param on named nodes).
 normalization1 = normalization([0.0, 0.0, 0.0], [255.0, 255.0, 255.0])
-model_optimization_flavor(optimization_level=2, compression_level=1)
+change_output_activation(sigmoid)
+nms_postprocess(meta_arch=yolov5, engine=cpu)
