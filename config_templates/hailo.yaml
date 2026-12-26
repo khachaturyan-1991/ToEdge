@@ -55,8 +55,8 @@ optimize:
     compression_level: 1
   layer_overrides: []
   calibration_params:
-    calibset_size: 64
-    batch_size: 8
+    calibset_size: null
+    batch_size: null
   compression_params:
     auto_4bit_weights_ratio: 0.0
     auto_16bit_weights_ratio: 0.0

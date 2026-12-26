@@ -10,6 +10,7 @@ from uuid import uuid4
 from app.core.docker_runner import (
     check_docker_daemon,
     check_vendor_image,
+    is_docker_gpu_available,
     list_installed_vendor_versions,
     remove_vendor_images,
 )
@@ -112,7 +113,10 @@ def build_target_tag(target: SdkTarget, version: str | None = None) -> tuple[str
         if not package:
             raise ValueError(f"Upload the {target.title} SDK package (.{target.package_ext}) first.")
         build_arg = _PACKAGES[target.slug][1]
-        return target.image_for_version(_package_version(target, package)), {build_arg: package}
+        buildargs = {build_arg: package}
+        if target.slug == "hailo" and is_docker_gpu_available():
+            buildargs["BASE_IMAGE"] = "nvidia/cuda:12.5.1-cudnn-runtime-ubuntu22.04"
+        return target.image_for_version(_package_version(target, package)), buildargs
     if target.slug == "nxp":
         chosen = (
             str(version if version is not None else (os.environ.get("EIQ_NEUTRON_SDK_VERSION") or "")).strip()

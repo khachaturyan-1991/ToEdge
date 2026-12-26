@@ -34,6 +34,7 @@ from app.core.docker_runner import (
     check_vendor_image,
     format_docker_error,
     inspect_image_provenance,
+    is_docker_gpu_available,
     normalize_workspace_ownership,
 )
 from app.core.model_inputs import config_with_inputs, inspect_inputs, local_model_path
@@ -797,6 +798,8 @@ class AnalyticsJob:
             )
             if isinstance(runner, DockerRunner) or (getattr(runner, "supports_labels", None) is True):
                 run_kwargs["labels"] = labels
+            if slug == "hailo" and isinstance(runner, DockerRunner):
+                run_kwargs["use_gpu"] = is_docker_gpu_available(getattr(runner, "client", None))
 
             resolved_digest: str | None = None
             try:

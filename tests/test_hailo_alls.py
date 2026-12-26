@@ -1630,7 +1630,7 @@ class HailoAdditionalAllsOptionsTests(unittest.TestCase):
         adapter = HailoAdapter()
         tpl = yaml.safe_load(adapter.config_template_path.read_text(encoding="utf-8"))
         opt = tpl["optimize"]
-        self.assertEqual(opt["calibration_params"], {"calibset_size": 64, "batch_size": 8})
+        self.assertEqual(opt["calibration_params"], {"calibset_size": None, "batch_size": None})
         self.assertEqual(
             opt["compression_params"],
             {"auto_4bit_weights_ratio": 0.0, "auto_16bit_weights_ratio": 0.0},
@@ -1715,6 +1715,46 @@ class HailoAdditionalAllsOptionsTests(unittest.TestCase):
             ),
             "normalization1 = normalization([0, 0, 0], [255, 255, 255])",
         )
+
+        # Calibration params null/empty leaves uploaded .alls untouched (host/worker parity)
+        existing_cal = "model_optimization_config(calibration, batch_size=2, calibset_size=1024)\n# keep"
+        self.assertEqual(
+            patch_alls_calibration_params(existing_cal, {"calibset_size": None, "batch_size": None}),
+            existing_cal,
+        )
+        self.assertEqual(
+            worker_conv.patch_alls_calibration_params(existing_cal, {"calibset_size": "", "batch_size": None}),
+            existing_cal,
+        )
+
+        # model_optimization_flavor replaced in place (no duplicate), preserving comments
+        from app.vendors.hailo import patch_alls_flavor
+        existing_flavor = "# header\nmodel_optimization_flavor(optimization_level=0, compression_level=0)\n# footer"
+        expected_flavor = "# header\nmodel_optimization_flavor(optimization_level=2, compression_level=1)\n# footer"
+        self.assertEqual(
+            patch_alls_flavor(existing_flavor, {"optimization_level": 2, "compression_level": 1}),
+            expected_flavor,
+        )
+        self.assertEqual(
+            worker_conv.patch_alls_flavor(existing_flavor, {"optimization_level": 2, "compression_level": 1}),
+            expected_flavor,
+        )
+
+        # build_target_tag sets CUDA BASE_IMAGE for hailo only when GPU is available
+        from app.services import sdks
+        hailo_target = sdks.sdk_targets()["hailo"]
+        with (
+            patch.object(sdks, "_detected_package", return_value="hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl"),
+            patch.object(sdks, "is_docker_gpu_available", return_value=True),
+        ):
+            _, gpu_args = sdks.build_target_tag(hailo_target)
+        self.assertEqual(gpu_args.get("BASE_IMAGE"), "nvidia/cuda:12.5.1-cudnn-runtime-ubuntu22.04")
+        with (
+            patch.object(sdks, "_detected_package", return_value="hailo_dataflow_compiler-5.3.0-py3-none-linux_x86_64.whl"),
+            patch.object(sdks, "is_docker_gpu_available", return_value=False),
+        ):
+            _, cpu_args = sdks.build_target_tag(hailo_target)
+        self.assertNotIn("BASE_IMAGE", cpu_args)
         # Replaced in place when already present
         existing_comp = "model_optimization_config(compression_params, auto_4bit_weights_ratio=0.5)"
         self.assertEqual(

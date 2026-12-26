@@ -25,6 +25,7 @@ from app.core.docker_runner import (
     DockerRunner,
     format_docker_error,
     inspect_image_provenance,
+    is_docker_gpu_available,
     normalize_workspace_ownership,
 )
 from app.core.file_cache import StatCache, file_stat_key, tree_stat_key
@@ -1378,6 +1379,8 @@ class ConversionJob:
             )
             if isinstance(runner, DockerRunner) or (getattr(runner, 'supports_labels', None) is True):
                 run_kwargs['labels'] = labels
+            if self.vendor_slug == 'hailo' and isinstance(runner, DockerRunner):
+                run_kwargs['use_gpu'] = is_docker_gpu_available(getattr(runner, 'client', None))
 
             self.container_id = runner.run_container(target_image, **run_kwargs)
 

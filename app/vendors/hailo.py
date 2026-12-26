@@ -912,16 +912,53 @@ def validate_hailo_resources_config(res_cfg: dict | None) -> str | None:
 
 
 def patch_alls_calibration_params(script_text: str, calib_params: dict | None) -> str:
-    """Replace or append `model_optimization_config(calibration, batch_size=..., calibset_size=...)`."""
+    """
+    Replace or append `model_optimization_config(calibration, ...)` only when
+    at least one of `calibset_size` or `batch_size` is explicitly set.
+    Leaves uploaded `.alls` calibration config untouched when both are null/empty.
+    """
     if not isinstance(calib_params, dict):
         return script_text
     err = validate_hailo_calibration_params(calib_params)
     if err:
         raise ValueError(err)
-    cs = int(calib_params.get("calibset_size") if calib_params.get("calibset_size") not in (None, "") else 64)
-    bs = int(calib_params.get("batch_size") if calib_params.get("batch_size") not in (None, "") else 8)
-    stmt = f"model_optimization_config(calibration, batch_size={bs}, calibset_size={cs})"
+    cs_raw = calib_params.get("calibset_size")
+    bs_raw = calib_params.get("batch_size")
+    has_cs = cs_raw not in (None, "")
+    has_bs = bs_raw not in (None, "")
+    if not has_cs and not has_bs:
+        return script_text
+    parts = ["calibration"]
+    if has_bs:
+        parts.append(f"batch_size={int(bs_raw)}")
+    if has_cs:
+        parts.append(f"calibset_size={int(cs_raw)}")
+    stmt = f"model_optimization_config({', '.join(parts)})"
     existing = _find_active_alls_moc(script_text or "", "calibration")
+    if existing is not None:
+        s_idx, e_idx = existing
+        return (script_text[:s_idx] + stmt + script_text[e_idx:]).strip()
+    stripped = (script_text or "").strip()
+    return f"{stripped}\n{stmt}" if stripped else stmt
+
+
+def patch_alls_flavor(script_text: str, flavor: dict | None) -> str:
+    """
+    Replace an existing active `model_optimization_flavor(...)` call in place,
+    preserving comments and surrounding lines; append only if none exists.
+    Kept in sync with `vendor_containers/hailo/cmon/app/converter.py`.
+    """
+    if not isinstance(flavor, dict) or not flavor:
+        return script_text
+    optimization_level = flavor.get("optimization_level", 2)
+    compression_level = flavor.get("compression_level", 1)
+    stmt = (
+        "model_optimization_flavor("
+        f"optimization_level={optimization_level}, "
+        f"compression_level={compression_level}"
+        ")"
+    )
+    existing = _find_active_alls_call(script_text or "", "model_optimization_flavor")
     if existing is not None:
         s_idx, e_idx = existing
         return (script_text[:s_idx] + stmt + script_text[e_idx:]).strip()
@@ -1759,10 +1796,11 @@ class HailoAdapter(VendorAdapter):
                 "type": "number",
                 "min": 1,
                 "step": 1,
-                "default": 64,
+                "default": None,
+                "optional": True,
                 "required": False,
                 "advanced": True,
-                "help": "Number of calibration images used per optimization step (DFC default: 64).",
+                "help": "Optional override for calibration images per optimization step. Leave blank to keep .alls / DFC default.",
                 "section": "Calibration Params",
                 "icon": "tune",
             },
@@ -1772,10 +1810,11 @@ class HailoAdapter(VendorAdapter):
                 "type": "number",
                 "min": 1,
                 "step": 1,
-                "default": 8,
+                "default": None,
+                "optional": True,
                 "required": False,
                 "advanced": True,
-                "help": "Batch size for calibration optimization (DFC default: 8).",
+                "help": "Optional override for calibration batch size. Leave blank to keep .alls / DFC default.",
                 "section": "Calibration Params",
                 "icon": "tune",
             },
@@ -2528,22 +2567,11 @@ class HailoAdapter(VendorAdapter):
         if opt_cfg.get("nms"):
             base_script = patch_alls_nms_postprocess(base_script, opt_cfg.get("nms"))
 
-        script_parts: list[str] = []
-        if base_script:
-            script_parts.append(base_script)
-
         flavor = opt_cfg.get("flavor") or {}
         if isinstance(flavor, dict) and flavor:
-            opt_level = flavor.get("optimization_level", 2)
-            comp_level = flavor.get("compression_level", 1)
-            script_parts.append(
-                "model_optimization_flavor("
-                f"optimization_level={opt_level}, "
-                f"compression_level={comp_level}"
-                ")"
-            )
+            base_script = patch_alls_flavor(base_script, flavor)
 
-        effective_text = ("\n".join(part for part in script_parts if part) + "\n") if script_parts else ""
+        effective_text = (base_script + "\n") if base_script else ""
         compile_reconciled = reconcile_hailo_compile_script(
             uploaded_text,
             (config or {}).get("compile") if isinstance(config, dict) else None,
