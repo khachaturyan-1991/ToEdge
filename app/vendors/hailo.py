@@ -1012,6 +1012,29 @@ def patch_alls_determinism(script_text: str, det_cfg: dict | None) -> str:
     return f"{stripped}\n{stmt}" if stripped else stmt
 
 
+def _on_input_conversion_mode_change(val: object) -> dict[str, object]:
+    """Keep calibration color_format aligned with optimize.input_conversion.mode."""
+    mode = str(val or "").strip().lower()
+    if mode == "bgr_to_rgb":
+        return {"calibration.preprocessing.color_format": "bgr"}
+    return {"calibration.preprocessing.color_format": "rgb"}
+
+
+def _bgr_to_rgb_color_warning(config: dict) -> str | None:
+    opt_cfg = (config or {}).get("optimize") or {}
+    ic_cfg = opt_cfg.get("input_conversion") if isinstance(opt_cfg, dict) else None
+    mode = str((ic_cfg or {}).get("mode") or "").strip().lower() if isinstance(ic_cfg, dict) else ""
+    cal_cfg = (config or {}).get("calibration") or {}
+    prep_cfg = cal_cfg.get("preprocessing") if isinstance(cal_cfg, dict) else None
+    color_fmt = str((prep_cfg or {}).get("color_format") or "rgb").strip().lower() if isinstance(prep_cfg, dict) else "rgb"
+    if mode == "bgr_to_rgb" and color_fmt != "bgr":
+        return (
+            "input_conversion(bgr_to_rgb) with RGB calibration swaps R/B channels "
+            "during quantization. Set Color Format to BGR."
+        )
+    return None
+
+
 HAILO_NMS_META_ARCHS: tuple[str, ...] = (
     "yolov8",
     "yolov5",
@@ -1609,7 +1632,12 @@ class HailoAdapter(VendorAdapter):
             self.calibration_folder_field(
                 "Optional folder of .png, .jpg, or .jpeg calibration images (synthetic calibration data is generated automatically if no folder is uploaded)."
             ),
-            *self.preprocessing_config_fields(),
+            *[
+                {**f, "warning_when": _bgr_to_rgb_color_warning}
+                if f["key"] == "calibration.preprocessing.color_format"
+                else f
+                for f in self.preprocessing_config_fields()
+            ],
             {
                 "key": "optimize.normalization.mode",
                 "label": "Insert normalization from UI",
@@ -1881,6 +1909,8 @@ class HailoAdapter(VendorAdapter):
                 "optional": True,
                 "required": False,
                 "advanced": True,
+                "on_change_updates": _on_input_conversion_mode_change,
+                "warning_when": _bgr_to_rgb_color_warning,
                 "help": "Optional on-chip color-space conversion inserted immediately after the input layer.",
                 "section": "Input Modifications",
                 "icon": "tune",

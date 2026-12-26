@@ -1537,6 +1537,45 @@ class HailoInputModificationsTests(unittest.TestCase):
         self.assertEqual(mock_gen.call_args.kwargs["target_h"], 720)
         self.assertEqual(mock_gen.call_args.kwargs["target_w"], 1280)
 
+    def test_input_conversion_color_format_sync_and_warning(self):
+        from app.services.workspace import field_warning
+
+        adapter = HailoAdapter()
+        fields = {f["key"]: f for f in adapter.config_fields}
+        ic_field = fields["optimize.input_conversion.mode"]
+        cf_field = fields["calibration.preprocessing.color_format"]
+
+        # Selecting bgr_to_rgb auto-sets color_format to bgr
+        self.assertEqual(
+            ic_field["on_change_updates"]("bgr_to_rgb"),
+            {"calibration.preprocessing.color_format": "bgr"},
+        )
+        # Clearing / disabling resets color_format to rgb
+        for val in ("", None, "none", "nv12_to_rgb", "yuy2_to_rgb"):
+            self.assertEqual(
+                ic_field["on_change_updates"](val),
+                {"calibration.preprocessing.color_format": "rgb"},
+            )
+
+        # Mismatched bgr_to_rgb + rgb triggers warning on both fields
+        mismatched = {
+            "optimize": {"input_conversion": {"mode": "bgr_to_rgb"}},
+            "calibration": {"preprocessing": {"color_format": "rgb"}},
+        }
+        warn_ic = field_warning(mismatched, ic_field)
+        warn_cf = field_warning(mismatched, cf_field)
+        self.assertIsNotNone(warn_ic)
+        self.assertIn("swaps R/B", warn_ic)
+        self.assertEqual(warn_ic, warn_cf)
+
+        # Matching bgr_to_rgb + bgr clears warning
+        matched = {
+            "optimize": {"input_conversion": {"mode": "bgr_to_rgb"}},
+            "calibration": {"preprocessing": {"color_format": "bgr"}},
+        }
+        self.assertIsNone(field_warning(matched, ic_field))
+        self.assertIsNone(field_warning(matched, cf_field))
+
     def test_worker_optimize_stage_wires_input_modifications_and_preserves_alls(self):
         import numpy as np
         import yaml

@@ -142,8 +142,11 @@ def is_field_disabled(config: dict, fdef: dict) -> bool:
 
 
 def field_warning(config: dict, fdef: dict) -> str | None:
-    """Evaluate a field's `warning_when=(key, expected, message)` rule against `config`."""
+    """Evaluate a field's `warning_when=(key, expected, message)` rule or callable against `config`."""
     rule = fdef.get("warning_when")
+    if callable(rule):
+        msg = rule(config)
+        return str(msg) if msg else None
     if isinstance(rule, (tuple, list)) and len(rule) == 3 and _matches(get_nested(config, rule[0]), rule[1]):
         return str(rule[2])
     return None
