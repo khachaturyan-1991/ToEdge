@@ -13,6 +13,7 @@ from app.core.normalization import (
     validate_normalization_config,
 )
 from app.core.onnx_profiler import onnx_docker_image
+from app.core.workspace_paths import resolve_cmon_path
 from app.vendors.base import (
     VendorAdapter,
     onnx_analytics_config_fields,
@@ -52,7 +53,7 @@ def _parse_strict_int(value: object, field_name: str, *, min_val: int | None = N
     return parsed, None
 
 
-def validate_ppu_config(ppu_cfg: object) -> str | None:
+def validate_ppu_config(ppu_cfg: object, *, cmon_dir: Path | None = None) -> str | None:
     """Validate DEEPX `ppu` configuration matching `dx_com.PPUConfig` (v2.4.1)."""
     if ppu_cfg is None:
         return None
@@ -99,11 +100,35 @@ def validate_ppu_config(ppu_cfg: object) -> str | None:
     if isinstance(raw_layer, str):
         s = raw_layer.strip()
         if not s:
-            return "DEEPX 'ppu.layer' JSON mapping is required when PPU is enabled."
-        try:
-            layer_obj = json.loads(s)
-        except (json.JSONDecodeError, ValueError) as exc:
-            return f"DEEPX 'ppu.layer' must be valid JSON: {exc}"
+            return "DEEPX 'ppu.layer' JSON file or mapping is required when PPU is enabled."
+        if s.startswith(("{", "[")):
+            try:
+                layer_obj = json.loads(s)
+            except (json.JSONDecodeError, ValueError) as exc:
+                return f"DEEPX 'ppu.layer' must be valid JSON: {exc}"
+        else:
+            layer_path = Path(s)
+            if layer_path.suffix.lower() != ".json":
+                return f"DEEPX 'ppu.layer' file must have a .json extension (got '{layer_path.name}')."
+            if cmon_dir is not None:
+                try:
+                    resolved = resolve_cmon_path(cmon_dir, s)
+                except ValueError as exc:
+                    return f"Invalid DEEPX 'ppu.layer' path '{s}': {exc}"
+                if not resolved.is_file():
+                    return f"DEEPX 'ppu.layer' JSON file not found: '{s}'."
+                try:
+                    content = resolved.read_text(encoding="utf-8")
+                except OSError as exc:
+                    return f"Could not read DEEPX 'ppu.layer' JSON file '{s}': {exc}"
+                if not content.strip():
+                    return f"DEEPX 'ppu.layer' JSON file '{s}' is empty."
+                try:
+                    layer_obj = json.loads(content)
+                except (json.JSONDecodeError, ValueError) as exc:
+                    return f"Invalid JSON syntax in '{layer_path.name}': {exc}"
+            else:
+                return None
     else:
         layer_obj = raw_layer
 
@@ -298,14 +323,17 @@ class DeepxAdapter(VendorAdapter):
             {
                 "key": "ppu.layer",
                 "label": "Detection Head Layer Map (JSON)",
-                "type": "text",
+                "type": "file",
+                "accept": ".json",
+                "dest": "ppu_layer.json",
+                "accept_json_types": (dict, list),
                 "default": "",
                 "optional": True,
                 "required": False,
                 "advanced": True,
                 "visible_when": ("ppu.enabled", True),
                 "help": (
-                    "JSON detection head tensor mapping required by dx_com PPUConfig: list of head objects "
+                    "Upload a .json detection head tensor mapping required by dx_com PPUConfig: list of head objects "
                     "with 'cls_conf' and 'bbox' for types 1/2 (e.g. [{\"cls_conf\": [\"out0\"], \"bbox\": [\"out1\"]}]), "
                     "or a dict with 'num_anchors' for type 0."
                 ),
@@ -346,7 +374,7 @@ class DeepxAdapter(VendorAdapter):
             if dc_err:
                 return dc_err
         if isinstance(config, dict) and "ppu" in config:
-            ppu_err = validate_ppu_config(config.get("ppu"))
+            ppu_err = validate_ppu_config(config.get("ppu"), cmon_dir=self.cmon_dir)
             if ppu_err:
                 return ppu_err
         return None

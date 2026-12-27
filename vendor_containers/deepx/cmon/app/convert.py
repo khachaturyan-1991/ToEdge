@@ -288,7 +288,21 @@ def _resolve_ppu_config(ppu_cfg: dict | None) -> dict | None:
         s = raw_layer.strip()
         if not s:
             raise ValueError("DEEPX 'ppu.layer' is required when PPU is enabled.")
-        layer_obj = json.loads(s)
+        if s.startswith(("{", "[")):
+            layer_obj = json.loads(s)
+        else:
+            layer_path = resolve_path(s)
+            if layer_path.suffix.lower() != ".json":
+                raise ValueError(f"DEEPX 'ppu.layer' must be a .json file (got '{layer_path.name}').")
+            if not layer_path.is_file():
+                raise FileNotFoundError(f"DEEPX 'ppu.layer' JSON file not found: {layer_path}")
+            content = layer_path.read_text(encoding="utf-8")
+            if not content.strip():
+                raise ValueError(f"DEEPX 'ppu.layer' JSON file is empty: {layer_path}")
+            try:
+                layer_obj = json.loads(content)
+            except (json.JSONDecodeError, ValueError) as exc:
+                raise ValueError(f"Invalid JSON in DEEPX 'ppu.layer' file '{layer_path}': {exc}") from exc
     else:
         layer_obj = raw_layer
     if not layer_obj:

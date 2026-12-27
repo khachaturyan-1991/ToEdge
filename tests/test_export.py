@@ -492,6 +492,102 @@ class ExportTests(unittest.TestCase):
                 },
             )
 
+    def test_deepx_ppu_layer_json_file_upload_and_dxcom_generation(self):
+        import sys
+        from unittest.mock import patch
+        from app.vendors.deepx import DeepxAdapter
+
+        deepx_worker_dir = Path(__file__).resolve().parents[1] / 'vendor_containers' / 'deepx' / 'cmon' / 'app'
+        if str(deepx_worker_dir) not in sys.path:
+            sys.path.insert(0, str(deepx_worker_dir))
+        import importlib
+        deepx_convert = importlib.import_module('convert')
+
+        adapter = DeepxAdapter()
+        ppu_layer_field = next(f for f in adapter.config_fields if f['key'] == 'ppu.layer')
+        self.assertEqual(ppu_layer_field['type'], 'file')
+        self.assertEqual(ppu_layer_field['accept'], '.json')
+        self.assertEqual(ppu_layer_field['dest'], 'ppu_layer.json')
+        self.assertEqual(ppu_layer_field['accept_json_types'], (dict, list))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cmon = Path(tmpdir)
+            with patch.object(DeepxAdapter, 'cmon_dir', new=cmon), patch.object(deepx_convert, 'CMON_ROOT', new=cmon):
+                # Valid list JSON for PPU types 1/2
+                list_path = cmon / 'ppu_layer.json'
+                list_data = [{'cls_conf': ['out0'], 'bbox': ['out1']}]
+                list_path.write_text(json.dumps(list_data), encoding='utf-8')
+                cfg_list = {
+                    'target': {'npu': 'DX-M1'},
+                    'ppu': {'enabled': True, 'type': 1, 'num_classes': 80, 'conf_thres': 0.25, 'activation': 'Sigmoid', 'topk': 100, 'layer': 'ppu_layer.json'},
+                }
+                self.assertIsNone(adapter.config_error(cfg_list))
+                dx_list = deepx_convert.build_dxcom_config(
+                    input_name='images',
+                    input_shape=[1, 3, 640, 640],
+                    height=640,
+                    width=640,
+                    dataset_dir=cmon / 'ds',
+                    calibration_method='ema',
+                    calibration_num=32,
+                    ppu=cfg_list['ppu'],
+                )
+                self.assertEqual(dx_list['ppu']['layer'], list_data)
+
+                # Valid dict JSON for PPU type 0
+                dict_data = {'cls_conf': {'name': ['a'], 'num_anchors': 3}}
+                list_path.write_text(json.dumps(dict_data), encoding='utf-8')
+                cfg_dict = {
+                    'target': {'npu': 'DX-M1'},
+                    'ppu': {'enabled': True, 'type': 0, 'num_classes': 80, 'conf_thres': 0.25, 'activation': 'None', 'topk': 100, 'layer': 'ppu_layer.json'},
+                }
+                self.assertIsNone(adapter.config_error(cfg_dict))
+                dx_dict = deepx_convert.build_dxcom_config(
+                    input_name='images',
+                    input_shape=[1, 3, 640, 640],
+                    height=640,
+                    width=640,
+                    dataset_dir=cmon / 'ds',
+                    calibration_method='ema',
+                    calibration_num=32,
+                    ppu=cfg_dict['ppu'],
+                )
+                self.assertEqual(dx_dict['ppu']['layer'], dict_data)
+
+                # Non-.json extension rejected
+                bad_ext = cmon / 'ppu_layer.txt'
+                bad_ext.write_text(json.dumps(list_data), encoding='utf-8')
+                self.assertIsNotNone(adapter.config_error({'target': {'npu': 'DX-M1'}, 'ppu': {'enabled': True, 'type': 1, 'layer': 'ppu_layer.txt'}}))
+
+                # Missing JSON rejected
+                self.assertIsNotNone(adapter.config_error({'target': {'npu': 'DX-M1'}, 'ppu': {'enabled': True, 'type': 1, 'layer': 'missing.json'}}))
+                with self.assertRaises(FileNotFoundError):
+                    deepx_convert.build_dxcom_config(
+                        input_name='images',
+                        input_shape=[1, 3, 640, 640],
+                        height=640,
+                        width=640,
+                        dataset_dir=cmon / 'ds',
+                        calibration_method='ema',
+                        calibration_num=32,
+                        ppu={'enabled': True, 'type': 1, 'layer': 'missing.json'},
+                    )
+
+                # Invalid JSON syntax rejected
+                list_path.write_text('{bad json', encoding='utf-8')
+                self.assertIsNotNone(adapter.config_error(cfg_list))
+                with self.assertRaises(ValueError):
+                    deepx_convert.build_dxcom_config(
+                        input_name='images',
+                        input_shape=[1, 3, 640, 640],
+                        height=640,
+                        width=640,
+                        dataset_dir=cmon / 'ds',
+                        calibration_method='ema',
+                        calibration_num=32,
+                        ppu=cfg_list['ppu'],
+                    )
+
     def test_f05_effective_precision_and_target_validation(self):
         # 1. QaiHubAdapter does not expose unused calibration or quantization controls
         qai = QaiHubAdapter()

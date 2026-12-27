@@ -383,8 +383,11 @@ async def upload_script(
                 parsed_json = json.loads(raw_text)
             except ValueError as exc:
                 raise ValueError(f"Invalid JSON syntax: {exc}") from exc
-            if not isinstance(parsed_json, dict):
-                raise ValueError("Uploaded JSON file must contain a top-level JSON object ({...}).")
+            allowed_types = field.get("accept_json_types") or (dict,)
+            if not isinstance(parsed_json, allowed_types):
+                if allowed_types == (dict,):
+                    raise ValueError("Uploaded JSON file must contain a top-level JSON object ({...}).")
+                raise ValueError("Uploaded JSON file must contain a top-level JSON object ({...}) or array ([...]).")
         tmp_path.replace(dest_path)
     except ValueError as exc:
         tmp_path.unlink(missing_ok=True)

@@ -45,7 +45,7 @@ function JsonFileControl({ slug, field, disabled }: { slug: string; field: Confi
       queryClient.setQueryData(queryKeys.workspace(slug), workspace)
       queryClient.invalidateQueries({ queryKey: ["script-content", slug, field.key] })
       queryClient.invalidateQueries({ queryKey: ["effective-script", slug] })
-      toast.success("NMS JSON config uploaded")
+      toast.success(`${field.label} uploaded`)
     },
     onError: (err) => toast.error("JSON upload failed", { description: errorMessage(err) }),
   })
@@ -56,7 +56,7 @@ function JsonFileControl({ slug, field, disabled }: { slug: string; field: Confi
       queryClient.setQueryData(queryKeys.workspace(slug), workspace)
       queryClient.invalidateQueries({ queryKey: ["script-content", slug, field.key] })
       queryClient.invalidateQueries({ queryKey: ["effective-script", slug] })
-      toast.success("NMS JSON config removed")
+      toast.success(`${field.label} removed`)
     },
     onError: (err) => toast.error("Could not remove JSON config", { description: errorMessage(err) }),
   })
