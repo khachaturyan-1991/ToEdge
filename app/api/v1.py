@@ -10,6 +10,7 @@ from other sites against the unauthenticated loopback mode.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import shutil
 from threading import Thread
@@ -374,6 +375,16 @@ async def upload_script(
         await uploads.stream_to_file(
             request.stream(), tmp_path, max_bytes=10 * 1024 * 1024, label="script file"
         )
+        if accept_ext == ".json":
+            raw_text = tmp_path.read_text(encoding="utf-8")
+            if not raw_text.strip():
+                raise ValueError("Uploaded JSON file is empty.")
+            try:
+                parsed_json = json.loads(raw_text)
+            except ValueError as exc:
+                raise ValueError(f"Invalid JSON syntax: {exc}") from exc
+            if not isinstance(parsed_json, dict):
+                raise ValueError("Uploaded JSON file must contain a top-level JSON object ({...}).")
         tmp_path.replace(dest_path)
     except ValueError as exc:
         tmp_path.unlink(missing_ok=True)
@@ -402,6 +413,57 @@ async def upload_script(
 
     script_payload = await run_in_threadpool(_apply_hook)
     return {"script": script_payload, "workspace": workspace_payload(ws)}
+
+
+@router.get("/vendors/{slug}/script/content")
+def get_script_content(slug: str, key: str = Query(...)) -> dict:
+    """Return the content of a vendor uploaded file config field (e.g. NMS JSON config)."""
+    adapter = _adapter_or_404(slug)
+    field = next((f for f in adapter.config_fields if f.get("key") == key and f.get("type") == "file"), None)
+    if field is None:
+        raise HTTPException(status_code=400, detail=f"Unknown script field '{key}'.")
+    ws = ws_service.open_workspace(adapter, persist=False)
+    rel_path = str(get_nested(ws.config, key) or "").strip()
+    if not rel_path:
+        return {"key": key, "filename": None, "path": "", "content": "", "exists": False}
+    try:
+        file_path = local_model_path(adapter.cmon_dir, rel_path)
+    except ValueError as exc:
+        raise _bad_request(exc)
+    if not file_path.is_file():
+        return {"key": key, "filename": file_path.name, "path": rel_path, "content": "", "exists": False}
+    try:
+        raw = file_path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Could not read file: {exc}")
+    formatted = raw
+    if file_path.suffix.lower() == ".json":
+        try:
+            formatted = json.dumps(json.loads(raw), indent=2)
+        except ValueError:
+            formatted = raw
+    return {"key": key, "filename": file_path.name, "path": rel_path, "content": formatted, "exists": True}
+
+
+@router.delete("/vendors/{slug}/script", dependencies=mutating)
+def clear_script(slug: str, key: str = Query(...)) -> dict:
+    """Clear an uploaded vendor file config field and remove the file inside cmon."""
+    adapter = _adapter_or_404(slug)
+    if exports.is_workspace_busy(adapter):
+        raise HTTPException(status_code=409, detail=f"Cannot clear file while a {adapter.name} job is running.")
+    field = next((f for f in adapter.config_fields if f.get("key") == key and f.get("type") == "file"), None)
+    if field is None:
+        raise HTTPException(status_code=400, detail=f"Unknown script field '{key}'.")
+    ws = ws_service.open_workspace(adapter)
+    rel_path = str(get_nested(ws.config, key) or "").strip()
+    if rel_path:
+        try:
+            file_path = local_model_path(adapter.cmon_dir, rel_path)
+            file_path.unlink(missing_ok=True)
+        except ValueError:
+            pass
+    ws_service.apply_field_change(ws, key, "")
+    return {"workspace": workspace_payload(ws)}
 
 
 # ---------------------------------------------------------------------------- preflight

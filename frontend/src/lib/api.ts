@@ -117,6 +117,12 @@ export const api = {
       file,
       onProgress,
     ),
+  scriptContent: (slug: string, key: string) =>
+    request<{ key: string; filename: string | null; path: string; content: string; exists: boolean }>(
+      `/vendors/${enc(slug)}/script/content?key=${enc(key)}`,
+    ),
+  clearScript: (slug: string, key: string) =>
+    request<{ workspace: Workspace }>(`/vendors/${enc(slug)}/script?key=${enc(key)}`, { method: "DELETE" }),
 
   preflight: (slug: string, refresh = false) =>
     request<PreflightSnapshot>(`/vendors/${enc(slug)}/preflight?refresh=${refresh}`),

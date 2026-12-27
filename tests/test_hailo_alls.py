@@ -1914,5 +1914,104 @@ class HailoAdditionalAllsOptionsTests(unittest.TestCase):
             self.assertEqual(alls_file.read_text(encoding="utf-8"), original_alls)
 
 
+class HailoNmsConfigJsonTests(unittest.TestCase):
+    def test_validate_nms_config_json_file(self):
+        from app.vendors.hailo import validate_nms_config_json_file
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+
+            # Valid JSON object
+            valid = root / "nms.json"
+            valid.write_text('{"nms_scores_th": 0.25, "nms_iou_th": 0.65}', encoding="utf-8")
+            self.assertIsNone(validate_nms_config_json_file(valid))
+
+            # Non-.json extension
+            bad_ext = root / "nms.txt"
+            bad_ext.write_text("{}", encoding="utf-8")
+            self.assertIsNotNone(validate_nms_config_json_file(bad_ext))
+
+            # Empty file
+            empty = root / "empty.json"
+            empty.write_text("   \n", encoding="utf-8")
+            self.assertIsNotNone(validate_nms_config_json_file(empty))
+
+            # Invalid JSON syntax
+            bad_syntax = root / "bad.json"
+            bad_syntax.write_text("{not valid json", encoding="utf-8")
+            self.assertIsNotNone(validate_nms_config_json_file(bad_syntax))
+
+            # Non-object top-level JSON
+            array_json = root / "array.json"
+            array_json.write_text("[1, 2, 3]", encoding="utf-8")
+            self.assertIsNotNone(validate_nms_config_json_file(array_json))
+
+            # Missing file
+            self.assertIsNotNone(validate_nms_config_json_file(root / "missing.json"))
+
+    def test_patch_alls_with_config_json_omits_inline_args_and_matches_worker(self):
+        from unittest.mock import patch
+        import converter as worker_conv
+        from app.services.workspace import is_field_disabled
+        from app.vendors.hailo import patch_alls_nms_postprocess
+
+        base = "# comment\nnms_postprocess(meta_arch=yolov5, engine=cpu, nms_scores_th=0.5)\n# end"
+        nms_cfg = {
+            "meta_arch": "yolov8",
+            "config_json": "nms_config.json",
+            "bbox_decoding_only": False,
+            "nms_scores_th": 0.1,
+            "nms_iou_th": 0.4,
+            "classes": 80,
+        }
+
+        host_out = patch_alls_nms_postprocess(base, nms_cfg, config_json_path="/workspace/cmon/nms_config.json")
+        worker_out = worker_conv.patch_alls_nms_postprocess(
+            base, nms_cfg, config_json_path="/workspace/cmon/nms_config.json"
+        )
+        self.assertEqual(host_out, worker_out)
+        self.assertEqual(
+            host_out,
+            '# comment\nnms_postprocess("/workspace/cmon/nms_config.json", meta_arch=yolov8, engine=cpu)\n# end',
+        )
+        self.assertNotIn("nms_scores_th", host_out)
+        self.assertNotIn("nms_iou_th", host_out)
+        self.assertNotIn("classes=", host_out)
+
+        # With bbox_decoding_only=True
+        nms_decode = {**nms_cfg, "bbox_decoding_only": True}
+        self.assertIn(
+            'nms_postprocess("/workspace/cmon/nms_config.json", meta_arch=yolov8, engine=cpu, bbox_decoding_only=True)',
+            patch_alls_nms_postprocess(base, nms_decode, config_json_path="/workspace/cmon/nms_config.json"),
+        )
+
+        # Inline fields disabled when config_json is attached
+        adapter = HailoAdapter()
+        fields_by_key = {f["key"]: f for f in adapter.config_fields}
+        cfg = {"optimize": {"nms": nms_cfg}}
+        for k in ("optimize.nms.nms_scores_th", "optimize.nms.nms_iou_th", "optimize.nms.classes"):
+            self.assertTrue(is_field_disabled(cfg, fields_by_key[k]))
+
+        # build_effective_script resolves container path cleanly
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cmon = Path(tmpdir)
+            (cmon / "nms_config.json").write_text('{"nms_scores_th": 0.3}', encoding="utf-8")
+            with patch.object(HailoAdapter, "cmon_dir", new=cmon):
+                preview = adapter.build_effective_script(
+                    {
+                        "hardware": {"hw_arch": "hailo10h"},
+                        "optimize": {
+                            "normalization": {"mode": "ui", "preset": "zero_one"},
+                            "flavor": {"optimization_level": 2, "compression_level": 1},
+                            "nms": nms_cfg,
+                        },
+                    }
+                )
+            self.assertIn(
+                'nms_postprocess("/workspace/cmon/nms_config.json", meta_arch=yolov8, engine=cpu)',
+                preview["effective_text"],
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
