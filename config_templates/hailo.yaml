@@ -65,6 +65,7 @@ optimize:
     seed: 42
   nms:
     meta_arch: ""
+    config_json: ""
     bbox_decoding_only: false
     nms_scores_th: null
     nms_iou_th: null

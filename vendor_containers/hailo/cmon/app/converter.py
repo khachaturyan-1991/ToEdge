@@ -1295,6 +1295,8 @@ def patch_alls_nms_postprocess(
     """
     Replace an existing active `nms_postprocess(...)` call in place, or append one,
     when `optimize.nms.meta_arch` is set. Preserves comments and surrounding lines.
+    When `config_json_path` (or `nms_cfg["config_json"]`) is set, omits inline
+    `nms_scores_th`, `nms_iou_th`, `classes`, and `image_dims` (DFC forbids mixing them).
     """
     if not isinstance(nms_cfg, dict):
         return script_text
@@ -1306,27 +1308,29 @@ def patch_alls_nms_postprocess(
         raise ValueError(err)
 
     bbox_decoding_only = bool(nms_cfg.get("bbox_decoding_only"))
-    raw_classes = nms_cfg.get("classes")
-    classes_part = f"classes={int(raw_classes)}" if raw_classes is not None and raw_classes != "" else None
-    if bbox_decoding_only:
-        parts = [f"meta_arch={meta_arch}", "engine=cpu", "bbox_decoding_only=True"]
-        if classes_part:
-            parts.append(classes_part)
-        line = f"nms_postprocess({', '.join(parts)})"
-    elif config_json_path is not None:
-        parts = [f'"{config_json_path}"', f"meta_arch={meta_arch}", "engine=cpu"]
-        if classes_part:
-            parts.append(classes_part)
+    raw_json = str(config_json_path).strip() if config_json_path is not None else str(nms_cfg.get("config_json") or "").strip()
+    if raw_json:
+        parts = [f'"{raw_json}"', f"meta_arch={meta_arch}", "engine=cpu"]
+        if bbox_decoding_only:
+            parts.append("bbox_decoding_only=True")
         line = f"nms_postprocess({', '.join(parts)})"
     else:
-        parts = [f"meta_arch={meta_arch}", "engine=cpu"]
-        for key in ("nms_scores_th", "nms_iou_th"):
-            raw = nms_cfg.get(key)
-            if raw is not None and raw != "":
-                parts.append(f"{key}={float(raw):g}")
-        if classes_part:
-            parts.append(classes_part)
-        line = f"nms_postprocess({', '.join(parts)})"
+        raw_classes = nms_cfg.get("classes")
+        classes_part = f"classes={int(raw_classes)}" if raw_classes is not None and raw_classes != "" else None
+        if bbox_decoding_only:
+            parts = [f"meta_arch={meta_arch}", "engine=cpu", "bbox_decoding_only=True"]
+            if classes_part:
+                parts.append(classes_part)
+            line = f"nms_postprocess({', '.join(parts)})"
+        else:
+            parts = [f"meta_arch={meta_arch}", "engine=cpu"]
+            for key in ("nms_scores_th", "nms_iou_th"):
+                raw = nms_cfg.get(key)
+                if raw is not None and raw != "":
+                    parts.append(f"{key}={float(raw):g}")
+            if classes_part:
+                parts.append(classes_part)
+            line = f"nms_postprocess({', '.join(parts)})"
 
     existing = _find_active_alls_call(script_text or "", "nms_postprocess")
     if existing is not None:
@@ -2640,7 +2644,20 @@ class Converter:
             base_script = patch_alls_determinism(base_script, opt_cfg.get("determinism"))
 
         if opt_cfg.get("nms"):
-            base_script = patch_alls_nms_postprocess(base_script, opt_cfg.get("nms"))
+            nms_cfg = opt_cfg.get("nms")
+            cfg_json_path: str | None = None
+            if isinstance(nms_cfg, dict):
+                raw_json = str(nms_cfg.get("config_json") or "").strip()
+                if raw_json:
+                    resolved_json = self._resolve(raw_json)
+                    if resolved_json is None or not resolved_json.is_file():
+                        raise FileNotFoundError(f"NMS config JSON not found: {resolved_json}")
+                    try:
+                        rel_json = resolved_json.resolve().relative_to(ROOT.resolve()).as_posix()
+                        cfg_json_path = f"/workspace/cmon/{rel_json}"
+                    except ValueError:
+                        cfg_json_path = str(resolved_json)
+            base_script = patch_alls_nms_postprocess(base_script, nms_cfg, config_json_path=cfg_json_path)
 
         flavor = opt_cfg.get("flavor", {})
         if flavor:

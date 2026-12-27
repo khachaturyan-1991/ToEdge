@@ -1143,6 +1143,32 @@ def build_nms_config_payload(nms_cfg: dict | None) -> dict[str, float] | None:
     return payload or None
 
 
+def _has_nms_config_json(config: dict) -> bool:
+    nms_cfg = ((config or {}).get("optimize") or {}).get("nms")
+    return isinstance(nms_cfg, dict) and bool(str(nms_cfg.get("config_json") or "").strip())
+
+
+def validate_nms_config_json_file(path: Path) -> str | None:
+    """Validate that an NMS config JSON file exists, is non-empty, and parses to a JSON object."""
+    if path.suffix.lower() != ".json":
+        return f"NMS config file must have a .json extension (got '{path.name}')."
+    if not path.is_file():
+        return f"NMS config JSON file not found: '{path.name}'."
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return f"Could not read NMS config JSON '{path.name}': {exc}"
+    if not raw.strip():
+        return f"NMS config JSON '{path.name}' is empty."
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        return f"Invalid JSON syntax in '{path.name}': {exc}"
+    if not isinstance(data, dict):
+        return f"NMS config JSON '{path.name}' must contain a top-level JSON object ({{...}})."
+    return None
+
+
 def patch_alls_nms_postprocess(
     script_text: str,
     nms_cfg: dict | None,
@@ -1152,6 +1178,8 @@ def patch_alls_nms_postprocess(
     """
     Replace an existing active `nms_postprocess(...)` call in place, or append one,
     when `optimize.nms.meta_arch` is set. Preserves comments and surrounding lines.
+    When `config_json_path` (or `nms_cfg["config_json"]`) is set, omits inline
+    `nms_scores_th`, `nms_iou_th`, `classes`, and `image_dims` (DFC forbids mixing them).
     Kept in sync with `converter.py`.
     """
     if not isinstance(nms_cfg, dict):
@@ -1164,27 +1192,29 @@ def patch_alls_nms_postprocess(
         raise ValueError(err)
 
     bbox_decoding_only = bool(nms_cfg.get("bbox_decoding_only"))
-    raw_classes = nms_cfg.get("classes")
-    classes_part = f"classes={int(raw_classes)}" if raw_classes is not None and raw_classes != "" else None
-    if bbox_decoding_only:
-        parts = [f"meta_arch={meta_arch}", "engine=cpu", "bbox_decoding_only=True"]
-        if classes_part:
-            parts.append(classes_part)
-        line = f"nms_postprocess({', '.join(parts)})"
-    elif config_json_path is not None:
-        parts = [f'"{config_json_path}"', f"meta_arch={meta_arch}", "engine=cpu"]
-        if classes_part:
-            parts.append(classes_part)
+    raw_json = str(config_json_path).strip() if config_json_path is not None else str(nms_cfg.get("config_json") or "").strip()
+    if raw_json:
+        parts = [f'"{raw_json}"', f"meta_arch={meta_arch}", "engine=cpu"]
+        if bbox_decoding_only:
+            parts.append("bbox_decoding_only=True")
         line = f"nms_postprocess({', '.join(parts)})"
     else:
-        parts = [f"meta_arch={meta_arch}", "engine=cpu"]
-        for key in ("nms_scores_th", "nms_iou_th"):
-            raw = nms_cfg.get(key)
-            if raw is not None and raw != "":
-                parts.append(f"{key}={float(raw):g}")
-        if classes_part:
-            parts.append(classes_part)
-        line = f"nms_postprocess({', '.join(parts)})"
+        raw_classes = nms_cfg.get("classes")
+        classes_part = f"classes={int(raw_classes)}" if raw_classes is not None and raw_classes != "" else None
+        if bbox_decoding_only:
+            parts = [f"meta_arch={meta_arch}", "engine=cpu", "bbox_decoding_only=True"]
+            if classes_part:
+                parts.append(classes_part)
+            line = f"nms_postprocess({', '.join(parts)})"
+        else:
+            parts = [f"meta_arch={meta_arch}", "engine=cpu"]
+            for key in ("nms_scores_th", "nms_iou_th"):
+                raw = nms_cfg.get(key)
+                if raw is not None and raw != "":
+                    parts.append(f"{key}={float(raw):g}")
+            if classes_part:
+                parts.append(classes_part)
+            line = f"nms_postprocess({', '.join(parts)})"
 
     existing = _find_active_alls_call(script_text or "", "nms_postprocess")
     if existing is not None:
@@ -2023,6 +2053,21 @@ class HailoAdapter(VendorAdapter):
                 "icon": "tune",
             },
             {
+                "key": "optimize.nms.config_json",
+                "label": "NMS Config JSON",
+                "type": "file",
+                "accept": ".json",
+                "dest": "nms_config.json",
+                "default": "",
+                "optional": True,
+                "required": False,
+                "advanced": True,
+                "visible_when": ("optimize.nms.meta_arch", list(HAILO_NMS_META_ARCHS)),
+                "help": "Optional Hailo NMS post-processing config JSON. When attached, inline score/IoU/classes thresholds are disabled and read from this file.",
+                "section": "NMS Post-Processing",
+                "icon": "description",
+            },
+            {
                 "key": "optimize.nms.bbox_decoding_only",
                 "label": "BBox Decoding Only",
                 "type": "checkbox",
@@ -2053,6 +2098,7 @@ class HailoAdapter(VendorAdapter):
                 "disabled_when": [
                     ("optimize.nms.meta_arch", ("", None)),
                     ("optimize.nms.bbox_decoding_only", True),
+                    _has_nms_config_json,
                 ],
                 "help": "Minimum confidence score to keep a detection (0.0–1.0).",
                 "section": "NMS Post-Processing",
@@ -2073,6 +2119,7 @@ class HailoAdapter(VendorAdapter):
                 "disabled_when": [
                     ("optimize.nms.meta_arch", ("", None)),
                     ("optimize.nms.bbox_decoding_only", True),
+                    _has_nms_config_json,
                 ],
                 "help": "Intersection-over-Union threshold for suppressing overlapping boxes (0.0–1.0).",
                 "section": "NMS Post-Processing",
@@ -2091,6 +2138,7 @@ class HailoAdapter(VendorAdapter):
                 "disabled_when": [
                     ("optimize.nms.meta_arch", ("", None)),
                     ("optimize.nms.bbox_decoding_only", True),
+                    _has_nms_config_json,
                 ],
                 "help": "Number of classes. Leave blank to auto-detect or use the DFC default (80).",
                 "section": "NMS Post-Processing",
@@ -2242,6 +2290,15 @@ class HailoAdapter(VendorAdapter):
             if nms_err:
                 return nms_err
         nms_cfg = opt_cfg.get("nms") if isinstance(opt_cfg, dict) else None
+        raw_cfg_json = str((nms_cfg or {}).get("config_json") or "").strip() if isinstance(nms_cfg, dict) else ""
+        if raw_cfg_json:
+            try:
+                resolved_cfg_json = resolve_cmon_path(self.cmon_dir, raw_cfg_json)
+            except ValueError as exc:
+                return f"Invalid NMS config JSON path '{raw_cfg_json}': {exc}"
+            json_err = validate_nms_config_json_file(resolved_cfg_json)
+            if json_err:
+                return json_err
         meta_arch = str((nms_cfg or {}).get("meta_arch") or "").strip() if isinstance(nms_cfg, dict) else ""
         if not meta_arch:
             json_rel = extract_alls_nms_json_path(self._read_uploaded_alls_text(config))
@@ -2613,6 +2670,15 @@ class HailoAdapter(VendorAdapter):
     def _nms_json_replacement_warning(self, config: dict) -> str | None:
         opt_cfg = (config or {}).get("optimize") or {}
         nms_cfg = opt_cfg.get("nms") if isinstance(opt_cfg, dict) else None
+        raw_cfg_json = str((nms_cfg or {}).get("config_json") or "").strip() if isinstance(nms_cfg, dict) else ""
+        if raw_cfg_json:
+            try:
+                resolved_cfg_json = resolve_cmon_path(self.cmon_dir, raw_cfg_json)
+            except ValueError as exc:
+                return f"Invalid NMS config JSON path '{raw_cfg_json}': {exc}"
+            json_err = validate_nms_config_json_file(resolved_cfg_json)
+            if json_err:
+                return json_err
         meta_arch = str((nms_cfg or {}).get("meta_arch") or "").strip() if isinstance(nms_cfg, dict) else ""
         if not meta_arch:
             return None
@@ -2670,7 +2736,18 @@ class HailoAdapter(VendorAdapter):
             base_script = patch_alls_determinism(base_script, opt_cfg.get("determinism"))
 
         if opt_cfg.get("nms"):
-            base_script = patch_alls_nms_postprocess(base_script, opt_cfg.get("nms"))
+            nms_cfg = opt_cfg.get("nms")
+            cfg_json_path: str | None = None
+            if isinstance(nms_cfg, dict):
+                raw_json = str(nms_cfg.get("config_json") or "").strip()
+                if raw_json:
+                    try:
+                        resolved_json = resolve_cmon_path(self.cmon_dir, raw_json)
+                        rel_json = resolved_json.relative_to(self.cmon_dir.resolve()).as_posix()
+                        cfg_json_path = f"/workspace/cmon/{rel_json}"
+                    except ValueError:
+                        cfg_json_path = raw_json
+            base_script = patch_alls_nms_postprocess(base_script, nms_cfg, config_json_path=cfg_json_path)
 
         flavor = opt_cfg.get("flavor") or {}
         if isinstance(flavor, dict) and flavor:

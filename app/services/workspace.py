@@ -115,12 +115,17 @@ def _matches(actual: object, expected: object) -> bool:
 
 
 def _eval_rule(config: dict, rule: object, *, mode: str) -> bool:
+    if callable(rule):
+        return bool(rule(config))
     if isinstance(rule, (tuple, list)) and len(rule) == 2 and isinstance(rule[0], str):
         return _matches(get_nested(config, rule[0]), rule[1])
     if isinstance(rule, (tuple, list)) and all(
-        isinstance(r, (tuple, list)) and len(r) == 2 and isinstance(r[0], str) for r in rule
+        callable(r) or (isinstance(r, (tuple, list)) and len(r) == 2 and isinstance(r[0], str)) for r in rule
     ):
-        checks = (_matches(get_nested(config, r[0]), r[1]) for r in rule)
+        checks = (
+            bool(r(config)) if callable(r) else _matches(get_nested(config, r[0]), r[1])
+            for r in rule
+        )
         return all(checks) if mode == "all" else any(checks)
     return mode == "all"
 
