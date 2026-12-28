@@ -5,6 +5,7 @@ import { toast } from "sonner"
 
 import { FileDrop } from "@/components/file-drop"
 import { SectionCard } from "@/components/section-card"
+import { Button } from "@/components/ui/button"
 import { Field, FieldContent, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -38,20 +39,42 @@ export function ModelSection({ ws, disabled }: { ws: Workspace; disabled: boolea
     onError: (err) => toast.error("Model upload failed", { description: errorMessage(err) }),
   })
 
+  const clear = useMutation({
+    mutationFn: () => api.clearModel(slug),
+    onSuccess: (workspace) => {
+      queryClient.setQueryData(queryKeys.workspace(slug), workspace)
+      toast.success("Model cleared")
+    },
+    onError: (err) => toast.error("Failed to clear model", { description: errorMessage(err) }),
+  })
+
   const fileName = ws.model.path?.split("/").pop()
   const needsModel = !fileName || Boolean(ws.model.error)
+  const busy = progress != null || upload.isPending
 
   return (
     <SectionCard title="Model" description="The ONNX model to convert">
       <FileDrop
         icon={<Box aria-hidden />}
         accept=".onnx"
-        disabled={disabled}
+        disabled={disabled || clear.isPending}
         progress={progress}
         title={fileName ?? "Drop an .onnx file"}
         hint={fileName ? "Drop another to replace it" : "or pick one from disk"}
         action={fileName ? "Replace" : "Browse"}
         actionVariant={needsModel ? "default" : "soft"}
+        extraActions={
+          fileName ? (
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={disabled || busy || clear.isPending}
+              onClick={() => clear.mutate()}
+            >
+              Clear
+            </Button>
+          ) : undefined
+        }
         onFiles={([file]) => {
           if (/\.onnx$/i.test(file.name)) upload.mutate(file)
           else toast.error("Only .onnx models can be converted.")

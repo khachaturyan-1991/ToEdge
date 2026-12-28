@@ -254,6 +254,83 @@ class ApiV1Tests(unittest.TestCase):
         idle = self.client.get("/api/v1/vendors/nxp/export").json()
         self.assertIsNone(idle["started_at"])
 
+    def test_clear_model_leaves_calibration_intact(self):
+        up = self.client.put(
+            "/api/v1/vendors/nxp/model?filename=net.onnx",
+            content=_onnx_bytes(),
+            headers={**HEADERS, "Content-Type": "application/octet-stream"},
+        )
+        self.assertEqual(up.status_code, 200, up.text)
+        model_rel = up.json()["result"]["model_path"]
+        model_file = self.root / model_rel
+        self.assertTrue(model_file.is_file())
+
+        # Create calibration directory & marker image
+        cal_images = self.root / "calibration" / "images"
+        cal_images.mkdir(parents=True, exist_ok=True)
+        marker = cal_images / "sample.png"
+        marker.write_bytes(b"fake-png")
+
+        # Ensure calibration.input_shape and calibration.dtype exist in config.yaml
+        cfg_path = self.root / "config.yaml"
+        cfg = load_config(str(cfg_path))
+        cfg.setdefault("calibration", {})["input_shape"] = [1, 3, 32, 32]
+        cfg["calibration"]["dtype"] = "float32"
+        cfg["calibration"]["directory"] = "calibration/"
+        from app.core.config import save_config
+        save_config(cfg, str(cfg_path))
+
+        res = self.client.delete("/api/v1/vendors/nxp/model", headers=HEADERS)
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertIsNone(body["model"]["path"])
+        self.assertEqual(body["model"]["inputs"], [])
+        self.assertFalse(model_file.exists())
+        # Calibration untouched
+        self.assertTrue(marker.is_file())
+        saved = load_config(str(cfg_path))
+        self.assertEqual(saved["model"]["path"], "")
+        self.assertEqual(saved["model"]["inputs"], [])
+        self.assertNotIn("input_shape", saved.get("calibration", {}))
+        self.assertNotIn("dtype", saved.get("calibration", {}))
+        self.assertEqual(saved["calibration"]["directory"], "calibration/")
+
+    def test_clear_calibration_falls_back_to_synthetic(self):
+        cal_images = self.root / "calibration" / "images"
+        cal_images.mkdir(parents=True, exist_ok=True)
+        (cal_images / "sample.png").write_bytes(b"fake-png")
+        (self.root / "calibration" / "data.npy").write_bytes(b"fake-npy")
+
+        cfg_path = self.root / "config.yaml"
+        self.client.patch("/api/v1/vendors/nxp/config", json={"key": "output.name", "value": "m"}, headers=HEADERS)
+        cfg = load_config(str(cfg_path))
+        cfg.setdefault("calibration", {})["directory"] = "calibration/"
+        from app.core.config import save_config
+        save_config(cfg, str(cfg_path))
+
+        res = self.client.delete("/api/v1/vendors/nxp/calibration", headers=HEADERS)
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertFalse((self.root / "calibration").exists())
+        self.assertNotEqual(body["calibration"]["source"], "uploaded")
+        self.assertEqual(body["calibration"]["image_count"], 0)
+        saved = load_config(str(cfg_path))
+        self.assertEqual(saved["calibration"]["directory"], "")
+
+    def test_clear_endpoints_return_409_when_busy_or_locked(self):
+        with patch("app.api.v1.exports.is_workspace_busy", return_value=True):
+            self.assertEqual(self.client.delete("/api/v1/vendors/nxp/model", headers=HEADERS).status_code, 409)
+            self.assertEqual(self.client.delete("/api/v1/vendors/nxp/calibration", headers=HEADERS).status_code, 409)
+
+        from app.core.converter import get_export_lock
+        lock = get_export_lock("nxp")
+        self.assertTrue(lock.acquire(blocking=False))
+        try:
+            self.assertEqual(self.client.delete("/api/v1/vendors/nxp/model", headers=HEADERS).status_code, 409)
+            self.assertEqual(self.client.delete("/api/v1/vendors/nxp/calibration", headers=HEADERS).status_code, 409)
+        finally:
+            lock.release()
+
 
 class WorkspaceServiceTests(unittest.TestCase):
     def test_visibility_and_warning_rules(self):

@@ -18,6 +18,8 @@ type FileDropProps = {
   /** Label of the browse button. */
   action: string
   actionVariant?: React.ComponentProps<typeof Button>["variant"]
+  /** Optional secondary actions rendered next to the browse button. */
+  extraActions?: React.ReactNode
   /** Upload progress from 0 to 1; null when idle. */
   progress?: number | null
   onFiles: (files: File[]) => void
@@ -33,6 +35,7 @@ export function FileDrop({
   hint,
   action,
   actionVariant = "outline",
+  extraActions,
   progress,
   onFiles,
 }: FileDropProps) {
@@ -67,6 +70,7 @@ export function FileDrop({
         )}
       </ItemContent>
       <ItemActions>
+        {extraActions}
         <FileButton
           accept={accept}
           directory={directory}

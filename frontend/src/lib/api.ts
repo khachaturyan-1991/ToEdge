@@ -94,11 +94,15 @@ export const api = {
       file,
       onProgress,
     ),
+  clearModel: (slug: string) =>
+    request<Workspace>(`/vendors/${enc(slug)}/model`, { method: "DELETE" }),
   uploadCalibration: (slug: string, files: File[], onProgress?: UploadProgress) => {
     const form = new FormData()
     files.forEach((f) => form.append("files", f, f.name))
     return upload<{ processed: number; workspace: Workspace }>("POST", `/vendors/${enc(slug)}/calibration`, form, onProgress)
   },
+  clearCalibration: (slug: string) =>
+    request<Workspace>(`/vendors/${enc(slug)}/calibration`, { method: "DELETE" }),
   calibrationPreview: (slug: string, sampleIndex = 0) =>
     request<{ preview: CalibrationPreview | null }>(`/vendors/${enc(slug)}/calibration/preview?sample_index=${sampleIndex}`),
 

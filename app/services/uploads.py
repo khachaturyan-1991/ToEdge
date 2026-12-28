@@ -14,9 +14,9 @@ import shutil
 from uuid import uuid4
 
 from app.core.calibration_pipeline import ALLOWED_IMAGE_EXTS, deduplicate_image_filename
-from app.core.config import save_config, set_nested
+from app.core.config import get_nested, save_config, set_nested
 from app.core.converter import get_export_lock
-from app.core.model_inputs import inspect_inputs
+from app.core.model_inputs import inspect_inputs, local_model_path
 from app.core.onnx_profiler import run_onnx_profiler
 from app.core.upload_limits import (
     ensure_free_disk_space,
@@ -146,6 +146,32 @@ def select_model(ws: Workspace, model_path: str, inputs: list[dict]) -> str | No
     return error
 
 
+def clear_model(ws: Workspace) -> None:
+    """Remove the selected ONNX model and reset model metadata while keeping calibration data intact."""
+    adapter = ws.adapter
+    lock = get_export_lock(adapter.slug)
+    if not lock.acquire(blocking=False):
+        raise RuntimeError(f"Cannot clear model while a {adapter.name} job is running.")
+    try:
+        raw_path = str(get_nested(ws.config, "model.path") or "").strip()
+        if raw_path:
+            try:
+                model_file = local_model_path(adapter.cmon_dir, raw_path)
+            except ValueError:
+                model_file = None
+            if model_file is not None and model_file.is_file():
+                model_file.unlink(missing_ok=True)
+        set_nested(ws.config, "model.path", "")
+        set_nested(ws.config, "model.inputs", [])
+        cal_cfg = ws.config.get("calibration")
+        if isinstance(cal_cfg, dict):
+            cal_cfg.pop("input_shape", None)
+            cal_cfg.pop("dtype", None)
+        ws.config_mtime_ns = save_config(ws.config, ws.config_path)
+    finally:
+        lock.release()
+
+
 def _prepare_calibration_if_images(ws: Workspace) -> None:
     adapter = ws.adapter
     lock = get_export_lock(adapter.slug)
@@ -232,6 +258,22 @@ def publish_calibration(ws: Workspace, staging_dir: Path) -> int:
     set_nested(ws.config, "calibration.directory", "calibration/")
     ws.config_mtime_ns = save_config(ws.config, ws.config_path)
     return int(processed or 0)
+
+
+def clear_calibration(ws: Workspace) -> None:
+    """Remove uploaded calibration data so the workspace falls back to synthetic calibration."""
+    adapter = ws.adapter
+    lock = get_export_lock(adapter.slug)
+    if not lock.acquire(blocking=False):
+        raise RuntimeError(f"Cannot clear calibration while a {adapter.name} job is running.")
+    try:
+        cal_dir = adapter.cmon_dir / "calibration"
+        if cal_dir.exists():
+            shutil.rmtree(cal_dir)
+        set_nested(ws.config, "calibration.directory", "")
+        ws.config_mtime_ns = save_config(ws.config, ws.config_path)
+    finally:
+        lock.release()
 
 
 def calibration_status(ws: Workspace) -> dict:

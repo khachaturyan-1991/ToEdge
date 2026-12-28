@@ -248,6 +248,20 @@ async def upload_model(
     return {"result": result, "workspace": workspace_payload(ws)}
 
 
+@router.delete("/vendors/{slug}/model", dependencies=mutating)
+async def clear_model(slug: str) -> dict:
+    """Clear the selected ONNX model while keeping calibration data intact."""
+    adapter = _adapter_or_404(slug)
+    if exports.is_workspace_busy(adapter):
+        raise HTTPException(status_code=409, detail=f"Cannot clear model while a {adapter.name} job is running.")
+    ws = await run_in_threadpool(ws_service.open_workspace, adapter)
+    try:
+        await run_in_threadpool(uploads.clear_model, ws)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return workspace_payload(ws)
+
+
 @router.post("/vendors/{slug}/calibration", dependencies=mutating)
 async def upload_calibration(slug: str, request: Request) -> dict:
     """Replace the calibration set with the uploaded images (multipart `files`)."""
@@ -283,6 +297,20 @@ async def upload_calibration(slug: str, request: Request) -> dict:
         if staging is not None:
             shutil.rmtree(staging, ignore_errors=True)
     return {"processed": processed, "workspace": workspace_payload(ws)}
+
+
+@router.delete("/vendors/{slug}/calibration", dependencies=mutating)
+async def clear_calibration(slug: str) -> dict:
+    """Clear uploaded calibration data so the workspace falls back to synthetic calibration."""
+    adapter = _adapter_or_404(slug)
+    if exports.is_workspace_busy(adapter):
+        raise HTTPException(status_code=409, detail=f"Cannot clear calibration while a {adapter.name} job is running.")
+    ws = await run_in_threadpool(ws_service.open_workspace, adapter)
+    try:
+        await run_in_threadpool(uploads.clear_calibration, ws)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return workspace_payload(ws)
 
 
 @router.get("/vendors/{slug}/calibration/preview")
