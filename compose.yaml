@@ -41,7 +41,17 @@ services:
       retries: 3
       start_period: 10s
 
+  onnx:
+    build:
+      context: ./vendor_containers/onnx
+      dockerfile: Dockerfile
+    platform: ${TARGET_PLATFORM:-linux/amd64}
+    image: ${ONNX_IMAGE:-onnx-local:1.0}
+    command: ["true"]
+    restart: "no"
+
   nxp:
+    profiles: ["nxp"]
     build:
       context: ./vendor_containers/nxp
       dockerfile: Dockerfile
@@ -53,6 +63,7 @@ services:
     restart: "no"
 
   axelera:
+    profiles: ["axelera"]
     build:
       context: ./vendor_containers/axelera
       dockerfile: Dockerfile
