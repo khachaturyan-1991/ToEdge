@@ -14,7 +14,6 @@ import numpy as np
 from PIL import Image
 
 from app.core.model_inputs import extract_shape_hw_and_layout, inspect_inputs, resolve_effective_shape
-from app.core.normalization import apply_normalization, resolve_normalization_params
 from app.core.workspace_paths import resolve_cmon_path
 
 ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg"}
@@ -249,9 +248,8 @@ def build_preprocessing_preview(
     target_h: int,
     target_w: int,
     preprocessing_cfg: dict | None = None,
-    dtype: str = "float32",
+    dtype: str = "uint8",
     sample_index: int = 0,
-    normalization_cfg: dict | None = None,
 ) -> dict | None:
     """
     Build a side-by-side Original vs. Preprocessed preview payload for one image in `images_dir`.
@@ -312,24 +310,10 @@ def build_preprocessing_preview(
         )
 
     display_prep = np.ascontiguousarray(prep_arr[..., ::-1]) if color_fmt == "bgr" else prep_arr
-    eff_dtype = str(dtype or "float32").strip() or "float32"
-
-    norm_cfg_safe = normalization_cfg if isinstance(normalization_cfg, dict) else None
-    try:
-        norm_preset, _, _ = resolve_normalization_params(norm_cfg_safe)
-    except ValueError:
-        norm_cfg_safe = None
-        norm_preset, _, _ = resolve_normalization_params(None)
-
-    if eff_dtype == "uint8":
-        norm_arr = prep_arr
-        tensor_range = f"{int(prep_arr.min())}–{int(prep_arr.max())}"
-    else:
-        norm_arr = apply_normalization(prep_arr, norm_cfg_safe, color_format=color_fmt)
-        tensor_range = f"{float(norm_arr.min()):.3f}–{float(norm_arr.max()):.3f}"
-
     orig_h, orig_w = orig_rgb.shape[:2]
     prep_h, prep_w = prep_arr.shape[:2]
+    pixel_min = int(prep_arr.min())
+    pixel_max = int(prep_arr.max())
 
     return {
         "original_data_uri": _encode_rgb_png_data_uri(orig_rgb),
@@ -342,13 +326,8 @@ def build_preprocessing_preview(
         },
         "preprocessed_meta": {
             "shape": f"{prep_h} x {prep_w} x 3",
-            "dtype": eff_dtype,
-            "value_range": f"{int(prep_arr.min())}–{int(prep_arr.max())}",
-            "tensor_dtype": eff_dtype,
-            "tensor_min": float(norm_arr.min()),
-            "tensor_max": float(norm_arr.max()),
-            "tensor_value_range": tensor_range,
-            "normalization_preset": norm_preset,
+            "dtype": "uint8",
+            "value_range": f"{pixel_min}–{pixel_max}",
             "resize_strategy": strategy,
             "interpolation": interp,
             "pad_value": pad_val,
@@ -452,13 +431,13 @@ def compute_calibration_spec_hash(
     color_format: str = "rgb",
     normalization: dict | None = None,
 ) -> str:
-    """Compute a deterministic cache key over the selected image files and preprocessing spec."""
+    """Compute a deterministic cache key over the selected image files and geometric preprocessing spec."""
     digest = hashlib.sha256()
-    norm_preset, norm_mean, norm_std = resolve_normalization_params(normalization)
     spec_meta = {
         "target_h": int(target_h),
         "target_w": int(target_w),
-        "dtype": str(dtype),
+        "dtype": "uint8",
+        "normalized": False,
         "fmt": str(fmt),
         "max_samples": int(max_samples),
         "seed": int(seed),
@@ -469,9 +448,6 @@ def compute_calibration_spec_hash(
         "pad_value": int(pad_value),
         "pad_position": str(pad_position).strip().lower(),
         "color_format": str(color_format).strip().lower(),
-        "normalization_preset": norm_preset,
-        "normalization_mean": norm_mean,
-        "normalization_std": norm_std,
     }
     digest.update(json.dumps(spec_meta, sort_keys=True).encode("utf-8"))
     for img_path in images:
@@ -597,12 +573,11 @@ def generate_calibration_dataset(
 
     sample_count = min(len(images), max_samples)
     selected = sorted(random.Random(seed).sample(images, sample_count))
-    norm_preset, norm_mean, norm_std = resolve_normalization_params(normalization)
     spec_hash = compute_calibration_spec_hash(
         selected,
         target_h=target_h,
         target_w=target_w,
-        dtype=dtype,
+        dtype="uint8",
         fmt=fmt,
         max_samples=max_samples,
         seed=seed,
@@ -612,7 +587,6 @@ def generate_calibration_dataset(
         pad_value=pad_value,
         pad_position=pad_position,
         color_format=color_format,
-        normalization=normalization,
     )
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -667,7 +641,6 @@ def generate_calibration_dataset(
                     )
             np.save(out_path, dataset)
     else:
-        np_dtype = np.float16 if dtype == "float16" else np.float32
         use_nhwc = (layout == "NHWC") or (fmt == "individual_nhwc_float")
         expected_shape = (1, target_h, target_w, 3) if use_nhwc else (1, 3, target_h, target_w)
         for index, path in enumerate(selected):
@@ -682,11 +655,10 @@ def generate_calibration_dataset(
                     pad_position=pad_position,
                     color_format=color_format,
                 )
-            norm = apply_normalization(arr, normalization, color_format=color_format)
             if use_nhwc:
-                tensor = np.ascontiguousarray(norm[None]).astype(np_dtype)
+                tensor = np.ascontiguousarray(arr[None], dtype=np.uint8)
             else:
-                tensor = np.ascontiguousarray(norm.transpose(2, 0, 1)[None]).astype(np_dtype)
+                tensor = np.ascontiguousarray(arr.transpose(2, 0, 1)[None], dtype=np.uint8)
             if tensor.shape != expected_shape:
                 raise ValueError(f"Unexpected tensor shape for {path}: {tensor.shape}")
             np.save(output_dir / f"{index:05d}.npy", tensor)
@@ -701,7 +673,8 @@ def generate_calibration_dataset(
                     "sample_count": sample_count,
                     "target_h": target_h,
                     "target_w": target_w,
-                    "dtype": dtype,
+                    "dtype": "uint8",
+                    "normalized": False,
                     "fmt": fmt,
                     "layout": layout,
                     "preprocessing": {
@@ -710,11 +683,6 @@ def generate_calibration_dataset(
                         "pad_value": int(pad_value),
                         "pad_position": str(pad_position).strip().lower(),
                         "color_format": str(color_format).strip().lower(),
-                    },
-                    "normalization": {
-                        "preset": norm_preset,
-                        "mean": norm_mean,
-                        "std": norm_std,
                     },
                 },
                 indent=2,

@@ -325,19 +325,17 @@ def get_calibration_preview(slug: str, sample_index: int = Query(0)) -> dict:
         return {"preview": None}
     images_dir = cal_dir / "images"
     try:
-        target_h, target_w, dtype, _ = resolve_target_hw_dtype_and_layout(ws.config, adapter.cmon_dir)
+        target_h, target_w, _dtype, _ = resolve_target_hw_dtype_and_layout(ws.config, adapter.cmon_dir)
     except Exception:
-        target_h, target_w, dtype = 224, 224, "float32"
+        target_h, target_w = 224, 224
     prep_cfg = get_nested(ws.config, "calibration.preprocessing")
-    norm_cfg = get_nested(ws.config, "calibration.normalization")
     preview = build_preprocessing_preview(
         images_dir=images_dir,
         target_h=target_h,
         target_w=target_w,
         preprocessing_cfg=prep_cfg if isinstance(prep_cfg, dict) else {},
-        dtype=dtype,
+        dtype="uint8",
         sample_index=sample_index,
-        normalization_cfg=norm_cfg if isinstance(norm_cfg, dict) else None,
     )
     return {"preview": preview}
 

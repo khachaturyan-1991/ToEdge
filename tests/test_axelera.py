@@ -460,7 +460,7 @@ class AxeleraWorkerConvertTests(unittest.TestCase):
                     )
                 self.assertFalse(stale_axm.exists())
 
-    def test_preview_normalization_parity_imagenet_neg_one_one_and_none(self):
+    def test_preview_returns_unnormalized_uint8_metadata(self):
         from app.core.calibration_pipeline import build_preprocessing_preview
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -474,27 +474,13 @@ class AxeleraWorkerConvertTests(unittest.TestCase):
             Image.fromarray(arr, mode="RGB").save(imgs_dir / "sample.png")
 
             prep = {"resize_strategy": "stretch", "interpolation": "nearest", "color_format": "rgb"}
-
-            p_imgnet = build_preprocessing_preview(
-                imgs_dir, 8, 8, preprocessing_cfg=prep, dtype="float32", normalization_cfg={"preset": "imagenet"}
-            )
-            assert p_imgnet is not None
-            self.assertAlmostEqual(p_imgnet["preprocessed_meta"]["tensor_min"], -123.675 / 58.395, places=3)
-            self.assertAlmostEqual(p_imgnet["preprocessed_meta"]["tensor_max"], (255.0 - 116.28) / 57.12, places=3)
-
-            p_neg = build_preprocessing_preview(
-                imgs_dir, 8, 8, preprocessing_cfg=prep, dtype="float32", normalization_cfg={"preset": "neg_one_one"}
-            )
-            assert p_neg is not None
-            self.assertAlmostEqual(p_neg["preprocessed_meta"]["tensor_min"], -1.0, places=4)
-            self.assertAlmostEqual(p_neg["preprocessed_meta"]["tensor_max"], 1.0, places=4)
-
-            p_none = build_preprocessing_preview(
-                imgs_dir, 8, 8, preprocessing_cfg=prep, dtype="float32", normalization_cfg={"preset": "none"}
-            )
-            assert p_none is not None
-            self.assertAlmostEqual(p_none["preprocessed_meta"]["tensor_min"], 0.0, places=4)
-            self.assertAlmostEqual(p_none["preprocessed_meta"]["tensor_max"], 255.0, places=4)
+            preview = build_preprocessing_preview(imgs_dir, 8, 8, preprocessing_cfg=prep, dtype="uint8")
+            assert preview is not None
+            pmeta = preview["preprocessed_meta"]
+            self.assertEqual(pmeta["dtype"], "uint8")
+            self.assertEqual(pmeta["value_range"], "0–255")
+            self.assertNotIn("tensor_value_range", pmeta)
+            self.assertNotIn("normalization_preset", pmeta)
 
 
 if __name__ == "__main__":

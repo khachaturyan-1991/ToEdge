@@ -128,39 +128,11 @@ def _letterbox_rgb(
 def _prepare_calibration_images(cal_dir: Path, out_dir: Path, height: int, width: int) -> tuple[Path, int]:
     """
     Return `(dataset_dir, image_count)` containing letterboxed `(width, height)` `.png` files for dx-com.
-    Prefers prepared `calibration/*.npy` tensors when present, otherwise letterboxes raw images from `calibration/images/`.
+    Prefers raw images in `calibration/images/` (or `calibration/`), falling back to unnormalized `uint8` `calibration/*.npy` tensors.
     """
     synth_dir = out_dir / ".dx_calib_images"
     if synth_dir.is_dir():
         shutil.rmtree(synth_dir)
-
-    npy_files = sorted(cal_dir.glob("*.npy")) if cal_dir.is_dir() else []
-    if npy_files:
-        synth_dir.mkdir(parents=True, exist_ok=True)
-        written = 0
-        for npy_path in npy_files:
-            arr = np.load(str(npy_path))
-            if arr.ndim == 4 and arr.shape[0] >= 1:
-                samples = [arr[i] for i in range(arr.shape[0])]
-            elif arr.ndim == 3:
-                samples = [arr]
-            else:
-                continue
-            for sample in samples:
-                # Convert NCHW (3, H, W) -> HWC (H, W, 3)
-                if sample.ndim == 3 and sample.shape[0] == 3 and sample.shape[2] != 3:
-                    sample = np.transpose(sample, (1, 2, 0))
-                if sample.dtype != np.uint8:
-                    max_val = float(np.max(sample)) if sample.size else 1.0
-                    scaled = sample * 255.0 if max_val <= 1.5 else sample
-                    uint8_img = np.clip(np.round(scaled), 0, 255).astype(np.uint8)
-                else:
-                    uint8_img = sample
-                img = _letterbox_rgb(Image.fromarray(uint8_img), size=(width, height))
-                img.save(synth_dir / f"{written:05d}.png")
-                written += 1
-        if written > 0:
-            return synth_dir, written
 
     images_dir = cal_dir / "images"
     source_imgs: list[Path] = []
@@ -181,6 +153,29 @@ def _prepare_calibration_images(cal_dir: Path, out_dir: Path, height: int, width
                 letterboxed = _letterbox_rgb(im, size=(width, height))
                 letterboxed.save(synth_dir / f"{idx:05d}.png")
         return synth_dir, len(source_imgs)
+
+    npy_files = sorted(cal_dir.glob("*.npy")) if cal_dir.is_dir() else []
+    if npy_files:
+        synth_dir.mkdir(parents=True, exist_ok=True)
+        written = 0
+        for npy_path in npy_files:
+            arr = np.load(str(npy_path))
+            if arr.ndim == 4 and arr.shape[0] >= 1:
+                samples = [arr[i] for i in range(arr.shape[0])]
+            elif arr.ndim == 3:
+                samples = [arr]
+            else:
+                continue
+            for sample in samples:
+                # Convert NCHW (3, H, W) -> HWC (H, W, 3)
+                if sample.ndim == 3 and sample.shape[0] == 3 and sample.shape[2] != 3:
+                    sample = np.transpose(sample, (1, 2, 0))
+                uint8_img = sample if sample.dtype == np.uint8 else np.clip(np.round(sample), 0, 255).astype(np.uint8)
+                img = _letterbox_rgb(Image.fromarray(uint8_img), size=(width, height))
+                img.save(synth_dir / f"{written:05d}.png")
+                written += 1
+        if written > 0:
+            return synth_dir, written
 
     raise FileNotFoundError(
         f"No calibration images found in {images_dir} (or .npy tensors in {cal_dir}). "

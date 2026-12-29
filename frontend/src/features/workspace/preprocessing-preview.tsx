@@ -14,7 +14,7 @@ export function PreprocessingPreview({ ws }: { ws: Workspace }) {
 
   const prepKey = JSON.stringify(
     ws.fields
-      .filter((f) => f.key.startsWith("calibration.preprocessing.") || f.key.startsWith("calibration.normalization."))
+      .filter((f) => f.key.startsWith("calibration.preprocessing."))
       .map((f) => [f.key, f.value]),
   )
 
@@ -61,14 +61,11 @@ export function PreprocessingPreview({ ws }: { ws: Workspace }) {
           title={`Preprocessed — ${processed.resize_strategy.replace("_", " ")} · ${
             processed.color_format === "bgr" ? "BGR shown as RGB" : "RGB"
           }`}
-          lines={
-            [
-              processed.shape,
-              processed.dtype,
-              `display ${processed.value_range}`,
-              processed.tensor_value_range && `tensor ${processed.tensor_value_range}`,
-            ].filter(Boolean) as string[]
-          }
+          lines={[
+            processed.shape,
+            processed.dtype,
+            `display ${processed.value_range}`,
+          ]}
         />
       </div>
     </section>

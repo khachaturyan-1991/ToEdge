@@ -527,13 +527,11 @@ class CalibrationTests(unittest.TestCase):
             self.assertEqual(preview["original_meta"]["dtype"], "uint8")
             self.assertEqual(preview["original_meta"]["value_range"], "10–220")
             self.assertEqual(preview["preprocessed_meta"]["shape"], "16 x 16 x 3")
-            self.assertEqual(preview["preprocessed_meta"]["dtype"], "float32")
+            self.assertEqual(preview["preprocessed_meta"]["dtype"], "uint8")
             self.assertEqual(preview["preprocessed_meta"]["color_format"], "bgr")
             self.assertEqual(preview["preprocessed_meta"]["value_range"], "10–220")
-            self.assertEqual(preview["preprocessed_meta"]["tensor_dtype"], "float32")
-            self.assertGreaterEqual(preview["preprocessed_meta"]["tensor_min"], 0.0)
-            self.assertLessEqual(preview["preprocessed_meta"]["tensor_max"], 1.0)
-            self.assertAlmostEqual(preview["preprocessed_meta"]["tensor_max"], 220.0 / 255.0, places=4)
+            self.assertNotIn("tensor_dtype", preview["preprocessed_meta"])
+            self.assertNotIn("tensor_value_range", preview["preprocessed_meta"])
 
             # Sample index wraps across multiple images
             wrapped = build_preprocessing_preview(
@@ -550,9 +548,7 @@ class CalibrationTests(unittest.TestCase):
             self.assertEqual(wrapped["original_meta"]["filename"], "b_second.png")
             self.assertEqual(wrapped["preprocessed_meta"]["shape"], "12 x 12 x 3")
             self.assertEqual(wrapped["preprocessed_meta"]["dtype"], "uint8")
-            self.assertEqual(wrapped["preprocessed_meta"]["tensor_dtype"], "uint8")
-            self.assertEqual(wrapped["preprocessed_meta"]["tensor_min"], 10.0)
-            self.assertEqual(wrapped["preprocessed_meta"]["tensor_max"], 180.0)
+            self.assertEqual(wrapped["preprocessed_meta"]["value_range"], "10–180")
 
     def test_normalization_parity_across_host_preview_nxp_qualcomm_and_onnx(self):
         from app.vendors.nxp import NxpAdapter
@@ -611,7 +607,8 @@ class CalibrationTests(unittest.TestCase):
                 )
                 for name, norm_cfg, cfmt in cases
             }
-            self.assertEqual(len(set(hashes.values())), len(cases))
+            # Host .npy tensors are unnormalized uint8: hash varies by color_format (rgb vs bgr), not normalization.
+            self.assertEqual(len(set(hashes.values())), 2)
 
             for name, norm_cfg, cfmt in cases:
                 with self.subTest(case=name):
@@ -645,7 +642,7 @@ class CalibrationTests(unittest.TestCase):
                     expected_nchw = np.transpose(expected_hwc, (2, 0, 1))[None].astype(np.float32)
                     expected_nhwc = expected_hwc[None].astype(np.float32)
 
-                    # 1. Host .npy generation
+                    # 1. Host .npy generation stores unnormalized uint8 [0, 255]
                     host_cal = root / f"host_{name}"
                     generate_calibration_dataset(
                         images_dir=imgs_dir,
@@ -661,25 +658,25 @@ class CalibrationTests(unittest.TestCase):
                         normalization=norm_cfg,
                     )
                     host_npy = np.load(host_cal / "00000.npy")
-                    np.testing.assert_allclose(host_npy, expected_nchw, rtol=1e-5, atol=1e-5)
+                    self.assertEqual(host_npy.dtype, np.uint8)
+                    expected_host_nchw = np.transpose(raw_arr.astype(np.uint8), (2, 0, 1))[None]
+                    np.testing.assert_array_equal(host_npy, expected_host_nchw)
 
-                    # 2. Preview metadata reports normalized tensor min/max separately from uint8 display
+                    # 2. Preview metadata reports unnormalized uint8 display range only
                     preview = build_preprocessing_preview(
                         imgs_dir,
                         target_h=8,
                         target_w=8,
                         preprocessing_cfg=prep_cfg,
-                        dtype="float32",
-                        normalization_cfg=norm_cfg,
+                        dtype="uint8",
                     )
                     self.assertIsNotNone(preview)
                     assert preview is not None
                     pmeta = preview["preprocessed_meta"]
+                    self.assertEqual(pmeta["dtype"], "uint8")
                     self.assertEqual(pmeta["value_range"], "20–200")
-                    self.assertEqual(pmeta["tensor_dtype"], "float32")
-                    self.assertEqual(pmeta["normalization_preset"], norm_cfg["preset"])
-                    self.assertAlmostEqual(pmeta["tensor_min"], float(expected_hwc.min()), places=4)
-                    self.assertAlmostEqual(pmeta["tensor_max"], float(expected_hwc.max()), places=4)
+                    self.assertNotIn("tensor_dtype", pmeta)
+                    self.assertNotIn("normalization_preset", pmeta)
 
                     # 3. NXP dataloader raw-image fallback
                     nxp_cal = root / f"nxp_{name}"
@@ -995,7 +992,8 @@ class CalibrationTests(unittest.TestCase):
                         )()
                     )
                     self.assertEqual(len(dl_samples), 1)
-                    np.testing.assert_allclose(dl_samples[0][0], host_tensor, rtol=1e-6, atol=1e-6)
+                    self.assertEqual(host_tensor.dtype, np.uint8)
+                    np.testing.assert_allclose(dl_samples[0][0], host_tensor.astype(np.float32) / 255.0, rtol=1e-6, atol=1e-6)
 
 
 if __name__ == '__main__':

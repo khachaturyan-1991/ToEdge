@@ -368,17 +368,8 @@ def load_calibration_batches(
                     batches.append(_apply_normalization_and_layout(hwc_f, layout, preset, mean, std, color_format=color_fmt))
                 else:
                     hwc_f = hwc.astype(np.float32)
-                    needs_norm = False
-                    if isinstance(spec_norm, dict) and spec_norm.get("preset"):
-                        spec_preset = str(spec_norm.get("preset")).strip()
-                        if spec_preset == "zero_one" and preset != "zero_one":
-                            hwc_f = hwc_f * 255.0
-                            needs_norm = True
-                    elif spec_source == "synthetic" and preset != "zero_one":
+                    if spec_source == "synthetic" and preset != "zero_one":
                         hwc_f = hwc_f * 255.0
-                        needs_norm = True
-
-                    if needs_norm:
                         batches.append(_apply_normalization_and_layout(hwc_f, layout, preset, mean, std, color_format=color_fmt))
                     else:
                         out_t = np.transpose(hwc_f, (2, 0, 1)) if layout == "NCHW" else hwc_f

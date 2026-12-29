@@ -52,10 +52,37 @@ def main():
     raw_dir = output / 'calibration_raw'
     raw_dir.mkdir(parents=True, exist_ok=True)
     lines = []
+    prep_cfg = calibration.get('preprocessing') if isinstance(calibration, dict) else None
+    norm_cfg = calibration.get('normalization') if isinstance(calibration, dict) else None
+    color_fmt = str((prep_cfg or {}).get('color_format') or 'rgb').strip().lower() if isinstance(prep_cfg, dict) else 'rgb'
     if files:
+        mod_2npy = None
+        preset = mean = std = None
         for i, file in enumerate(files):
             x = np.load(file, allow_pickle=False)
-            if x.shape != tuple(shape) or x.dtype != np.dtype(dtype):
+            if x.shape != tuple(shape):
+                raise ValueError(f'{file}: expected shape {shape}, got {x.shape}')
+            if x.dtype == np.uint8:
+                if mod_2npy is None:
+                    mod_2npy = _load_2npy_module()
+                    preset, mean, std = mod_2npy.resolve_normalization_params(norm_cfg)
+                x_f = x.astype(np.float32)
+                if preset != 'none' and mean is not None and std is not None:
+                    if color_fmt == 'bgr':
+                        m_vals = list(reversed(mean))
+                        s_vals = list(reversed(std))
+                    else:
+                        m_vals = list(mean)
+                        s_vals = list(std)
+                    if x_f.ndim == 4 and x_f.shape[1] == 3 and x_f.shape[3] != 3:
+                        m_arr = np.asarray(m_vals, dtype=np.float32).reshape(1, 3, 1, 1)
+                        s_arr = np.asarray(s_vals, dtype=np.float32).reshape(1, 3, 1, 1)
+                    else:
+                        m_arr = np.asarray(m_vals, dtype=np.float32).reshape(1, 1, 1, 3)
+                        s_arr = np.asarray(s_vals, dtype=np.float32).reshape(1, 1, 1, 3)
+                    x_f = (x_f - m_arr) / s_arr
+                x = x_f.astype(np.dtype(dtype))
+            elif x.dtype != np.dtype(dtype):
                 raise ValueError(f'{file}: expected {shape} {dtype}, got {x.shape} {x.dtype}')
             dest = raw_dir / f'{i:05d}.raw'
             np.ascontiguousarray(x).tofile(dest)

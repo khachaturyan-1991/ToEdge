@@ -282,8 +282,11 @@ def create_representative_dataset(
 
     def representative_dataset() -> Iterator[list[np.ndarray]]:
         if npy_paths:
+            color_fmt = str((prep_cfg or {}).get("color_format") or "rgb").strip().lower() if isinstance(prep_cfg, dict) else "rgb"
             for npy_path in npy_paths:
-                arr = np.load(npy_path).astype(np.float32)
+                raw_arr = np.load(npy_path)
+                is_uint8 = raw_arr.dtype == np.uint8
+                arr = raw_arr.astype(np.float32)
                 eff_layout = source_layout
                 if eff_layout is None and arr.ndim == 4:
                     if arr.shape[1] == 3:
@@ -297,7 +300,9 @@ def create_representative_dataset(
                         f"NXP calibration tensor {npy_path.name} has shape {arr.shape}; "
                         f"expected (1, {target_h}, {target_w}, 3)"
                     )
-                yield [np.ascontiguousarray(arr)]
+                if is_uint8:
+                    arr = _apply_normalization(arr[0], norm_cfg, color_format=color_fmt)[None]
+                yield [np.ascontiguousarray(arr, dtype=np.float32)]
         else:
             for img_path in image_paths:
                 with Image.open(img_path) as img:
