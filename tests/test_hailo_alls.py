@@ -1794,12 +1794,12 @@ class HailoAdditionalAllsOptionsTests(unittest.TestCase):
         ):
             _, cpu_args = sdks.build_target_tag(hailo_target)
         self.assertNotIn("BASE_IMAGE", cpu_args)
-        # Replaced in place when already present
+        # Explicitly clear both uploaded ratios
         existing_comp = "model_optimization_config(compression_params, auto_4bit_weights_ratio=0.5)"
         self.assertEqual(
             patch_alls_compression_params(
                 existing_comp,
-                {"auto_4bit_weights_ratio": 0.0, "auto_16bit_weights_ratio": 0.0},
+                {"clear_uploaded_ratios": True, "auto_4bit_weights_ratio": 0.0, "auto_16bit_weights_ratio": 0.0},
             ),
             "model_optimization_config(compression_params, auto_4bit_weights_ratio=0, auto_16bit_weights_ratio=0)",
         )

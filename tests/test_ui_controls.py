@@ -61,3 +61,14 @@ class ControlTests(unittest.TestCase):
             flavor = "model_optimization_flavor(optimization_level=1, custom=f(1, 2))"
             out = module.patch_alls_flavor(flavor, {"optimization_level": 3, "compression_level": 0})
             self.assertEqual(out, "model_optimization_flavor(optimization_level=3, custom=f(1, 2), compression_level=0)")
+
+    def test_hailo_inherits_or_explicitly_clears_compression(self):
+        from app.vendors import hailo
+        from vendor_containers.hailo.cmon.app import converter
+        script = "model_optimization_config(compression_params, auto_4bit_weights_ratio=0.25, extra=7)"
+        defaults = dict(auto_4bit_weights_ratio=0.0, auto_16bit_weights_ratio=0.0)
+        for module in (hailo, converter):
+            patch = module.patch_alls_compression_params
+            self.assertEqual(patch(script, defaults), script)
+            self.assertIn("auto_4bit_weights_ratio=0, extra=7", patch(script, dict(defaults, clear_uploaded_ratios=True)))
+            self.assertIn("auto_4bit_weights_ratio=0.5, extra=7", patch(script, dict(defaults, auto_4bit_weights_ratio=0.5)))

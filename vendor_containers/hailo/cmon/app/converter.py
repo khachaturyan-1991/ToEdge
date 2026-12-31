@@ -1183,7 +1183,7 @@ def patch_alls_flavor(script_text: str, flavor: dict | None) -> str:
 def patch_alls_compression_params(script_text: str, comp_params: dict | None) -> str:
     """
     Replace or append `model_optimization_config(compression_params, ...)`.
-    Only emits when at least one ratio is non-zero or the statement already exists in `script_text`.
+    Zero defaults inherit uploaded ratios unless the user explicitly clears them.
     """
     if not isinstance(comp_params, dict):
         return script_text
@@ -1195,7 +1195,7 @@ def patch_alls_compression_params(script_text: str, comp_params: dict | None) ->
     r4 = float(r4_raw if r4_raw not in (None, "") else 0.0)
     r16 = float(r16_raw if r16_raw not in (None, "") else 0.0)
     existing = _find_active_alls_moc(script_text or "", "compression_params")
-    if r4 == 0.0 and r16 == 0.0 and existing is None:
+    if r4 == 0.0 and r16 == 0.0 and (existing is None or not comp_params.get("clear_uploaded_ratios")):
         return script_text
     stmt = (
         "model_optimization_config(compression_params, "
@@ -1203,6 +1203,9 @@ def patch_alls_compression_params(script_text: str, comp_params: dict | None) ->
     )
     if existing is not None:
         s_idx, e_idx = existing
+        stmt = _merge_alls_kwargs(script_text[s_idx:e_idx], {
+            "auto_4bit_weights_ratio": f"{r4:g}", "auto_16bit_weights_ratio": f"{r16:g}",
+        })
         return (script_text[:s_idx] + stmt + script_text[e_idx:]).strip()
     stripped = (script_text or "").strip()
     return f"{stripped}\n{stmt}" if stripped else stmt
