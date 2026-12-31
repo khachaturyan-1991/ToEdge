@@ -60,7 +60,7 @@ export function PendingSavesProvider({
       if (!flush()) valid = false
     }
     if (!valid) {
-      toast.error("Fix invalid setting before exporting")
+      toast.error("Fix invalid settings before continuing")
       return false
     }
     while (inFlightRef.current.size > 0) {

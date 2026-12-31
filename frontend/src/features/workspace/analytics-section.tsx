@@ -16,6 +16,7 @@ import type { AnalyticsSnapshot, AnalyticsSummary, ConfigField, Workspace } from
 
 import { FieldGrid } from "./field-controls"
 import type { OnFieldChange } from "./fields"
+import { usePendingSaves } from "./pending-saves"
 
 function formatSampleStatus(summary: AnalyticsSummary | null): string {
   if (!summary) return "No analysis report generated yet."
@@ -47,9 +48,13 @@ export function AnalyticsSection({
   const queryClient = useQueryClient()
 
   const query = useAnalytics(ws)
+  const { flushAndWait } = usePendingSaves()
 
   const start = useMutation({
-    mutationFn: () => api.startAnalytics(slug),
+    mutationFn: async () => {
+      if (!(await flushAndWait())) throw new Error("Save settings before running analysis.")
+      return api.startAnalytics(slug)
+    },
     onSuccess: (snap) => {
       queryClient.setQueryData(queryKeys.analytics(slug), snap)
       queryClient.invalidateQueries({ queryKey: queryKeys.workspace(slug) })
