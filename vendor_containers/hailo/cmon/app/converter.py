@@ -1100,6 +1100,28 @@ def validate_hailo_resources_config(res_cfg: dict | None) -> str | None:
     return None
 
 
+def _merge_alls_kwargs(call: str, changes: dict[str, str]) -> str:
+    """Edit only top-level keyword values, retaining comments and nested arguments."""
+    pending = changes.copy()
+    start, end = call.index("(") + 1, call.rindex(")")
+    args = _split_top_level_args(call, start, end)
+    edits = []
+    for left, right, raw in args:
+        clean = _strip_alls_comments(raw)
+        key, sep, value = clean.partition("=")
+        if sep and key.strip() in pending:
+            first = left + len(key) + 1 + len(value) - len(value.lstrip())
+            edits.append((first, left + len(clean.rstrip()), pending.pop(key.strip())))
+    if pending:
+        added = ", ".join(f"{key}={value}" for key, value in pending.items())
+        inner = _strip_alls_comments(call[start:end]).rstrip()
+        prefix = ", " if inner and not inner.endswith(",") else ""
+        edits.append((end, end, prefix + added))
+    for left, right, replacement in reversed(edits):
+        call = call[:left] + replacement + call[right:]
+    return call
+
+
 def patch_alls_calibration_params(script_text: str, calib_params: dict | None) -> str:
     """
     Replace or append `model_optimization_config(calibration, ...)` only when
@@ -1126,6 +1148,8 @@ def patch_alls_calibration_params(script_text: str, calib_params: dict | None) -
     existing = _find_active_alls_moc(script_text or "", "calibration")
     if existing is not None:
         s_idx, e_idx = existing
+        changes = {k: str(int(v)) for k, v in (("batch_size", bs_raw), ("calibset_size", cs_raw)) if v not in (None, "")}
+        stmt = _merge_alls_kwargs(script_text[s_idx:e_idx], changes)
         return (script_text[:s_idx] + stmt + script_text[e_idx:]).strip()
     stripped = (script_text or "").strip()
     return f"{stripped}\n{stmt}" if stripped else stmt
@@ -1149,6 +1173,8 @@ def patch_alls_flavor(script_text: str, flavor: dict | None) -> str:
     existing = _find_active_alls_call(script_text or "", "model_optimization_flavor")
     if existing is not None:
         s_idx, e_idx = existing
+        changes = {"optimization_level": str(optimization_level), "compression_level": str(compression_level)}
+        stmt = _merge_alls_kwargs(script_text[s_idx:e_idx], changes)
         return (script_text[:s_idx] + stmt + script_text[e_idx:]).strip()
     stripped = (script_text or "").strip()
     return f"{stripped}\n{stmt}" if stripped else stmt

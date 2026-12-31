@@ -50,3 +50,14 @@ class ControlTests(unittest.TestCase):
                                      color_format="bgr", normalization=dict(preset="custom", mean=[1, 2, 3], std=[4, 5, 6]))
             self.assertEqual(cfg["default_loader"]["preprocessings"][2]["normalize"],
                              {"mean": [3, 2, 1], "std": [6, 5, 4]})
+
+    def test_hailo_preserves_other_arguments(self):
+        from app.vendors import hailo
+        from vendor_containers.hailo.cmon.app import converter
+        for module in (hailo, converter):
+            original = "model_optimization_config(calibration, calibset_size=128, # retained\n batch_size=4, extra=[1, 2])"
+            self.assertEqual(module.patch_alls_calibration_params(original, {"batch_size": 8}),
+                             original.replace("batch_size=4", "batch_size=8"))
+            flavor = "model_optimization_flavor(optimization_level=1, custom=f(1, 2))"
+            out = module.patch_alls_flavor(flavor, {"optimization_level": 3, "compression_level": 0})
+            self.assertEqual(out, "model_optimization_flavor(optimization_level=3, custom=f(1, 2), compression_level=0)")
