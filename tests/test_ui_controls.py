@@ -164,3 +164,53 @@ class ControlTests(unittest.TestCase):
                 response = client.patch(url + "/config", json={"key": key, "value": None})
                 fields = {f["key"]: f for f in response.json()["fields"]}
                 self.assertFalse(fields[key]["visible"])
+
+    def test_deepx_method_from_api_to_dxcom_argument(self):
+        import json
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from PIL import Image
+        from onnx import TensorProto, helper, save
+        from app.api import v1
+        from app.vendors.deepx import DeepxAdapter
+        from vendor_containers.deepx.cmon.app import convert
+
+        app = FastAPI()
+        app.include_router(v1.router)
+        client = TestClient(app, headers={"X-ToEdge-Client": "web"})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            images = root / "calibration" / "images"
+            images.mkdir(parents=True)
+            Image.new("RGB", (4, 8), "red").save(images / "image.png")
+            x = helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 3, 8, 8])
+            y = helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 3, 8, 8])
+            graph = helper.make_graph([helper.make_node("Identity", ["x"], ["y"])], "sample", [x], [y])
+            save(helper.make_model(graph), root / "sample.onnx")
+
+            def fake_dxcom(cmd, **kwargs):
+                consumed = json.loads(Path(cmd[cmd.index("-c") + 1]).read_text())
+                self.assertEqual(consumed["calibration_method"], method)
+                self.assertEqual(consumed["calibration_num"], 1)
+                (Path(cmd[cmd.index("-o") + 1]) / "sample.dxnn").write_bytes(b"test")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with (patch.object(DeepxAdapter, "cmon_dir", root),
+                  patch.object(DeepxAdapter, "active_config_path", root / "config.yaml"),
+                  patch.object(v1.ws_service, "list_installed_vendor_versions", return_value=[]),
+                  patch.object(v1.ws_service, "check_vendor_image", return_value=None),
+                  patch.object(convert, "CMON_ROOT", root)):
+                for method in ("minmax", "ema"):
+                    response = client.patch("/api/v1/vendors/deepx/config",
+                                            json={"key": "calibration.method", "value": method})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    config = convert.load_yaml("config.yaml")
+                    config["model"]["path"] = "sample.onnx"
+                    with patch.object(convert.subprocess, "run", side_effect=fake_dxcom) as run:
+                        convert.run_deepx_compile(config)
+                        run.assert_called_once()
