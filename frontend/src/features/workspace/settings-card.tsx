@@ -189,5 +189,5 @@ function SectionedFields({ ws, fields, disabled, onChange }: PanelProps) {
 
 /** The generated script depends on the optimization settings, so it reloads when one of them changes. */
 function scriptRefreshKey(ws: Workspace): string {
-  return JSON.stringify(ws.fields.filter((f) => f.key.startsWith("optimize.")).map((f) => [f.key, f.value]))
+  return JSON.stringify(ws.fields.filter((f) => f.key.startsWith("optimize.") || f.key.startsWith("compile.")).map((f) => [f.key, f.value]))
 }

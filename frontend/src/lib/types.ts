@@ -181,6 +181,7 @@ export type CalibrationPreview = {
 export type EffectiveScriptPayload = {
   uploaded_text: string
   effective_text: string
+  compile_script: string
   changed: boolean
   filename: string
   error?: string

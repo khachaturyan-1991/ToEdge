@@ -143,21 +143,26 @@ function AllsScriptControl({
         {payload?.effective_text && (
           <Button asChild variant="outline">
             <a href={api.effectiveScriptDownloadUrl(slug)} download={payload.filename}>
-              <Download /> Download effective script
+              <Download /> Download optimization script
             </a>
           </Button>
         )}
         {payload?.changed && <Badge variant="warning">Modified by UI settings</Badge>}
       </div>
 
+      {scriptQuery.isError && <p role="alert">{errorMessage(scriptQuery.error)}</p>}
       {payload && (
         <Tabs defaultValue="effective">
           <TabsList>
-            <TabsTrigger value="effective">Sent to compiler</TabsTrigger>
+            <TabsTrigger value="effective">Optimization</TabsTrigger>
+            <TabsTrigger value="compile">Compilation</TabsTrigger>
             <TabsTrigger value="uploaded">As uploaded</TabsTrigger>
           </TabsList>
           <TabsContent value="effective">
             <ScriptText text={payload.effective_text} />
+          </TabsContent>
+          <TabsContent value="compile">
+            <ScriptText text={payload.compile_script} />
           </TabsContent>
           <TabsContent value="uploaded">
             <ScriptText text={payload.uploaded_text} />
