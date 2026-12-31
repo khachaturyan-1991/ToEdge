@@ -72,3 +72,17 @@ class ControlTests(unittest.TestCase):
             self.assertEqual(patch(script, defaults), script)
             self.assertIn("auto_4bit_weights_ratio=0, extra=7", patch(script, dict(defaults, clear_uploaded_ratios=True)))
             self.assertIn("auto_4bit_weights_ratio=0.5, extra=7", patch(script, dict(defaults, auto_4bit_weights_ratio=0.5)))
+
+    def test_hailo_script_level_controls_resource_policy(self):
+        from app.vendors import hailo
+        from vendor_containers.hailo.cmon.app import converter
+        for module in (hailo, converter):
+            for uploaded, ui, keep in (("1", "max", True), ("max", "1", False)):
+                script = (f"performance_param(compiler_optimization_level={uploaded})\n"
+                          "resources_param(max_utilization=0.7, other=42)")
+                cfg = {"compiler_optimization_level": ui, "resources": {"max_utilization": 0.8}}
+                result = module.reconcile_hailo_compile_script(script, cfg)
+                self.assertEqual(result["effective_compiler_optimization_level"], uploaded)
+                self.assertEqual("resources_param" in result["compile_script"], keep)
+                if keep:
+                    self.assertIn("max_utilization=0.8, other=42", result["compile_script"])

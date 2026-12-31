@@ -1357,6 +1357,18 @@ def extract_alls_compile_directives(script_text: str) -> list[dict]:
     return stmts
 
 
+def _uploaded_performance_level(directives: list[dict]) -> str | None:
+    for directive in reversed(directives):
+        if directive["name"] != "performance_param":
+            continue
+        args = _strip_alls_comments(directive["args_text"]).rstrip().removesuffix(")")
+        for _, _, arg in _split_top_level_args(args, 0, len(args)):
+            key, _, value = arg.partition("=")
+            if key.strip() == "compiler_optimization_level":
+                return value.strip().strip("'\"")
+    return None
+
+
 def reconcile_hailo_compile_script(
     uploaded_script: str,
     compile_cfg: dict | None = None,
@@ -1383,7 +1395,8 @@ def reconcile_hailo_compile_script(
         performance_source = "none"
 
     resources_cfg = cfg.get("resources")
-    is_perf_flow = ui_level in ("2", "max")
+    effective_level = _uploaded_performance_level(directives) if has_uploaded_perf else ui_level
+    is_perf_flow = effective_level in ("2", "max")
     if is_perf_flow:
         preserved_lines = [
             line for line in preserved_lines if not re.match(r"^\s*resources_param\s*\(", line)
@@ -1397,7 +1410,7 @@ def reconcile_hailo_compile_script(
         replaced = False
         for idx, line in enumerate(preserved_lines):
             if re.match(r"^\s*resources_param\s*\(", line):
-                preserved_lines[idx] = res_stmt
+                preserved_lines[idx] = _merge_alls_kwargs(line, {"max_utilization": f"{max_util:g}"})
                 replaced = True
                 break
         if not replaced:
@@ -1409,6 +1422,7 @@ def reconcile_hailo_compile_script(
         "directives": [d["statement"] for d in directives],
         "performance_source": performance_source,
         "ui_compiler_optimization_level": ui_level,
+        "effective_compiler_optimization_level": effective_level,
     }
 
 
@@ -1874,6 +1888,11 @@ class HailoAdapter(VendorAdapter):
             {
                 "key": "compile.compiler_optimization_level",
                 "label": "Compiler Optimization Level",
+                "disabled_when": lambda cfg: self._performance_override(cfg) is not None,
+                "warning_when": lambda cfg: (
+                    f"Uploaded performance_param controls this level ({level})."
+                    if (level := self._performance_override(cfg)) else None
+                ),
                 "type": "select",
                 "options": ["0", "1", "2", "max"],
                 "default": "max",
@@ -1894,7 +1913,9 @@ class HailoAdapter(VendorAdapter):
                 "optional": True,
                 "required": False,
                 "advanced": True,
-                "visible_when": ("compile.compiler_optimization_level", ("0", "1")),
+                "visible_when": lambda cfg: (
+                    self._performance_override(cfg) or str((cfg.get("compile") or {}).get("compiler_optimization_level"))
+                ) in ("0", "1"),
                 "help": "Resource utilization cap in (0.0, 1.0]. Leave blank for Auto (Performance Flow level 2/max requires Auto).",
                 "section": "Compile",
                 "icon": "speed",
@@ -2217,7 +2238,7 @@ class HailoAdapter(VendorAdapter):
             if (
                 isinstance(res_cfg, dict)
                 and res_cfg.get("max_utilization") not in (None, "")
-                and str(comp_lvl or "").strip() in ("2", "max")
+                and (self._performance_override(config) or str(comp_lvl or "").strip()) in ("2", "max")
             ):
                 return "Performance Flow (level 2/max) requires automatic resource utilization."
         opt_cfg = (config or {}).get("optimize") or {}
@@ -2689,6 +2710,18 @@ class HailoAdapter(VendorAdapter):
             gpu_available=gpu_avail,
         )
 
+    def _compile_source(self, config: dict) -> str:
+        compile_cfg = config.get("compile") or {}
+        if compile_cfg.get("model_script"):
+            return self._read_uploaded_alls_text({"optimize": compile_cfg})
+        return self._read_uploaded_alls_text(config)
+
+    def _performance_override(self, config: dict) -> str | None:
+        directives = extract_alls_compile_directives(self._compile_source(config))
+        if any(d["name"] == "performance_param" for d in directives):
+            return _uploaded_performance_level(directives) or "script default"
+        return None
+
     def _read_uploaded_alls_text(self, config: dict | None) -> str:
         opt_cfg = (config or {}).get("optimize") or {}
         if not isinstance(opt_cfg, dict):
@@ -2795,7 +2828,7 @@ class HailoAdapter(VendorAdapter):
 
         effective_text = (base_script + "\n") if base_script else ""
         compile_reconciled = reconcile_hailo_compile_script(
-            uploaded_text,
+            self._compile_source(config),
             (config or {}).get("compile") if isinstance(config, dict) else None,
         )
         return {
