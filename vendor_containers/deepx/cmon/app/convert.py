@@ -372,6 +372,16 @@ def build_dxcom_config(
     return dx_cfg
 
 
+def _sample_count(value: object) -> int:
+    if value is None:
+        return 32
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)) or (
+        isinstance(value, float) and not value.is_integer()
+    ) or int(value) < 1:
+        raise ValueError("calibration.num_samples must be a positive integer")
+    return int(value)
+
+
 def run_deepx_compile(cfg: dict) -> Path:
     """Generate dx_config.json, invoke `dxcom`, and return the compiled `.dxnn` path."""
     model_raw = str((cfg.get("model") or {}).get("path") or "").strip()
@@ -391,10 +401,7 @@ def run_deepx_compile(cfg: dict) -> Path:
     cal_method = str(cal_cfg.get("method") or "ema").strip().lower()
     if cal_method not in ("ema", "minmax"):
         raise ValueError(f"Unsupported DEEPX calibration method '{cal_method}'. Expected 'ema' or 'minmax'.")
-    try:
-        requested_num = max(1, int(cal_cfg.get("num_samples") or 32))
-    except (TypeError, ValueError):
-        requested_num = 32
+    requested_num = _sample_count(cal_cfg.get("num_samples"))
 
     out_cfg = cfg.get("output") or {}
     out_dir = resolve_path(str(out_cfg.get("directory") or "output/"))

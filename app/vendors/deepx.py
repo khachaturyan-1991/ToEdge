@@ -222,6 +222,8 @@ class DeepxAdapter(VendorAdapter):
             {
                 "key": "calibration.num_samples",
                 "label": "Calibration Samples",
+                "min": 1,
+                "step": 1,
                 "type": "number",
                 "default": 32,
                 "required": False,
@@ -357,6 +359,10 @@ class DeepxAdapter(VendorAdapter):
         if npu not in DEEPX_TARGET_NPUS:
             return f"Unsupported DEEPX target NPU '{npu}'. Only {', '.join(DEEPX_TARGET_NPUS)} is supported."
         cal = (config or {}).get("calibration") or {}
+        if cal.get("num_samples") is not None:
+            _, error = _parse_strict_int(cal["num_samples"], "calibration.num_samples", min_val=1)
+            if error:
+                return error
         method = str(cal.get("method") or "ema").strip().lower()
         if method not in ("ema", "minmax"):
             return f"Unsupported DEEPX calibration method '{method}' (expected 'ema' or 'minmax')."
