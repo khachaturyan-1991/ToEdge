@@ -19,3 +19,34 @@ class ControlTests(unittest.TestCase):
                 _sample_count(value)
         self.assertEqual(_sample_count(None), 32)
         self.assertEqual(_sample_count(7), 7)
+
+    def test_deepx_png_matches_preview_and_bgr_statistics(self):
+        import itertools
+        import tempfile
+        from pathlib import Path
+
+        import numpy as np
+        from PIL import Image
+        from app.core.calibration_pipeline import preprocess_image
+        from vendor_containers.deepx.cmon.app.convert import _prepare_calibration_images, build_dxcom_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "images").mkdir()
+            image = Image.fromarray(np.arange(45, dtype=np.uint8).reshape(3, 5, 3))
+            image.save(root / "images" / "test.png")
+            for strategy, method, position, color in itertools.product(
+                ("letterbox", "center_crop", "stretch"), ("nearest", "bilinear", "bicubic"),
+                ("center", "top_left"), ("rgb", "bgr")
+            ):
+                prep = dict(resize_strategy=strategy, interpolation=method, pad_position=position,
+                            pad_value=17, color_format=color)
+                folder, count = _prepare_calibration_images(root, root, 9, 8, prep)
+                self.assertEqual(count, 1)
+                with Image.open(folder / "00000.png") as png:
+                    np.testing.assert_array_equal(np.asarray(png), preprocess_image(image, 9, 8, **prep))
+            cfg = build_dxcom_config(input_name="x", input_shape=[1, 3, 9, 8], height=9, width=8,
+                                     dataset_dir=root, calibration_method="ema", calibration_num=1,
+                                     color_format="bgr", normalization=dict(preset="custom", mean=[1, 2, 3], std=[4, 5, 6]))
+            self.assertEqual(cfg["default_loader"]["preprocessings"][2]["normalize"],
+                             {"mean": [3, 2, 1], "std": [6, 5, 4]})

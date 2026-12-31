@@ -102,32 +102,37 @@ def _extract_input_spec(cfg: dict, model_path: Path) -> tuple[str, list[int], in
     return name, shape, height, width
 
 
-def _letterbox_rgb(
-    image: Image.Image,
-    size: tuple[int, int],
-    fill_value: int = 114,
-) -> Image.Image:
-    """Letterbox-resize a PIL image to `(target_width, target_height)` RGB with constant padding (114)."""
-    target_width, target_height = size
-    rgb_image = image.convert("RGB")
-    width, height = rgb_image.size
-    if (width, height) == (target_width, target_height):
-        return rgb_image
+def _prepare_pixels(image: Image.Image, width: int, height: int, prep: dict) -> Image.Image:
+    """Match the host preview. The standalone worker has no host app imports."""
+    rgb = image.convert("RGB")
+    strategy = str(prep.get("resize_strategy", "letterbox")).strip().lower()
+    mode = str(prep.get("interpolation", "bilinear")).strip().upper()
+    resample = Image.Resampling[mode]
+    if strategy == "stretch":
+        result = rgb.resize((width, height), resample)
+    elif strategy in ("center_crop", "letterbox"):
+        crop = strategy == "center_crop"
+        scale = (max if crop else min)(width / rgb.width, height / rgb.height)
+        w, h = max(1, round(rgb.width * scale)), max(1, round(rgb.height * scale))
+        resized = rgb.resize((w, h), resample)
+        if crop:
+            x, y = (w - width) // 2, (h - height) // 2
+            result = resized.crop((x, y, x + width, y + height))
+        else:
+            result = Image.new("RGB", (width, height), (int(prep.get("pad_value", 114)),) * 3)
+            offset = (0, 0) if prep.get("pad_position") == "top_left" else ((width - w) // 2, (height - h) // 2)
+            result.paste(resized, offset)
+    else:
+        raise ValueError(f"Unsupported resize strategy: {strategy}")
+    # dxcom decodes PNG as BGR then converts to RGB. Encode the desired tensor order.
+    if str(prep.get("color_format", "rgb")).strip().lower() == "bgr":
+        return Image.merge("RGB", result.split()[::-1])
+    return result
 
-    scale = min(target_width / width, target_height / height)
-    resized_width = min(max(1, round(width * scale)), target_width)
-    resized_height = min(max(1, round(height * scale)), target_height)
-    resized = rgb_image.resize((resized_width, resized_height), Image.Resampling.BILINEAR)
-    canvas = Image.new("RGB", (target_width, target_height), color=(fill_value, fill_value, fill_value))
-    dx = (target_width - resized_width) / 2
-    dy = (target_height - resized_height) / 2
-    canvas.paste(resized, (round(dx - 0.1), round(dy - 0.1)))
-    return canvas
 
-
-def _prepare_calibration_images(cal_dir: Path, out_dir: Path, height: int, width: int) -> tuple[Path, int]:
+def _prepare_calibration_images(cal_dir: Path, out_dir: Path, height: int, width: int, prep: dict | None = None) -> tuple[Path, int]:
     """
-    Return `(dataset_dir, image_count)` containing letterboxed `(width, height)` `.png` files for dx-com.
+    Return `(dataset_dir, image_count)` containing preprocessed `(width, height)` `.png` files for dx-com.
     Prefers raw images in `calibration/images/` (or `calibration/`), falling back to unnormalized `uint8` `calibration/*.npy` tensors.
     """
     synth_dir = out_dir / ".dx_calib_images"
@@ -150,8 +155,8 @@ def _prepare_calibration_images(cal_dir: Path, out_dir: Path, height: int, width
         synth_dir.mkdir(parents=True, exist_ok=True)
         for idx, img_path in enumerate(source_imgs):
             with Image.open(img_path) as im:
-                letterboxed = _letterbox_rgb(im, size=(width, height))
-                letterboxed.save(synth_dir / f"{idx:05d}.png")
+                prepared = _prepare_pixels(im, width, height, prep or {})
+                prepared.save(synth_dir / f"{idx:05d}.png")
         return synth_dir, len(source_imgs)
 
     npy_files = sorted(cal_dir.glob("*.npy")) if cal_dir.is_dir() else []
@@ -171,7 +176,7 @@ def _prepare_calibration_images(cal_dir: Path, out_dir: Path, height: int, width
                 if sample.ndim == 3 and sample.shape[0] == 3 and sample.shape[2] != 3:
                     sample = np.transpose(sample, (1, 2, 0))
                 uint8_img = sample if sample.dtype == np.uint8 else np.clip(np.round(sample), 0, 255).astype(np.uint8)
-                img = _letterbox_rgb(Image.fromarray(uint8_img), size=(width, height))
+                img = _prepare_pixels(Image.fromarray(uint8_img), width, height, {})
                 img.save(synth_dir / f"{written:05d}.png")
                 written += 1
         if written > 0:
@@ -335,6 +340,7 @@ def build_dxcom_config(
     calibration_num: int,
     normalization: dict | None = None,
     ppu: dict | None = None,
+    color_format: str = "rgb",
 ) -> dict:
     """Build the JSON configuration dictionary consumed by `dxcom -c dx_config.json`."""
     is_nchw = input_shape[1] in (1, 3) and input_shape[3] not in (1, 3)
@@ -348,6 +354,8 @@ def build_dxcom_config(
         preprocessings.append({"div": {"x": 255.0}})
     elif preset != "none":
         assert mean is not None and std is not None
+        if color_format.strip().lower() == "bgr":
+            mean, std = mean[::-1], std[::-1]
         preprocessings.append({"normalize": {"mean": mean, "std": std}})
 
     if is_nchw:
@@ -432,7 +440,8 @@ def run_deepx_compile(cfg: dict) -> Path:
     except Exception:
         compile_model_path = model_path
 
-    dataset_dir, available_count = _prepare_calibration_images(cal_dir, out_dir, height, width)
+    prep = cal_cfg.get("preprocessing") or {}
+    dataset_dir, available_count = _prepare_calibration_images(cal_dir, out_dir, height, width, prep)
     cal_num = min(requested_num, available_count)
 
     dx_config = build_dxcom_config(
@@ -445,6 +454,7 @@ def run_deepx_compile(cfg: dict) -> Path:
         calibration_num=cal_num,
         normalization=cal_cfg.get("normalization"),
         ppu=cfg.get("ppu"),
+        color_format=prep.get("color_format", "rgb"),
     )
     dx_config_path = out_dir / "dx_config.json"
     dx_config_path.write_text(json.dumps(dx_config, indent=2), encoding="utf-8")
