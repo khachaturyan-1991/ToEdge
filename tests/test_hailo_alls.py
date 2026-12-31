@@ -1951,7 +1951,7 @@ class HailoNmsConfigJsonTests(unittest.TestCase):
 
     def test_patch_alls_with_config_json_omits_inline_args_and_matches_worker(self):
         from unittest.mock import patch
-        import converter as worker_conv
+        from vendor_containers.hailo.cmon.app import converter as worker_conv
         from app.services.workspace import is_field_disabled
         from app.vendors.hailo import patch_alls_nms_postprocess
 

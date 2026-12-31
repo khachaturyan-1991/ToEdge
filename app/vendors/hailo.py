@@ -2743,7 +2743,7 @@ class HailoAdapter(VendorAdapter):
                 if raw_json:
                     try:
                         resolved_json = resolve_cmon_path(self.cmon_dir, raw_json)
-                        rel_json = resolved_json.relative_to(self.cmon_dir.resolve()).as_posix()
+                        rel_json = resolved_json.resolve().relative_to(self.cmon_dir.resolve()).as_posix()
                         cfg_json_path = f"/workspace/cmon/{rel_json}"
                     except ValueError:
                         cfg_json_path = raw_json
