@@ -32,12 +32,13 @@ export function WorkspaceHeader({ ws, fields }: { ws: Workspace; fields: ConfigF
     onError: (err) => toast.error("Recipe import failed", { description: errorMessage(err) }),
   })
 
+  const chipset = String(ws.fields.find((field) => field.key === "target.chipset")?.value ?? "").trim()
   return (
     <PageHeader
       icon={<TargetIcon slug={slug} />}
       title={targetMeta(slug)?.title ?? ws.vendor.title}
       description={ws.vendor.description}
-      titleAddon={fields.map((field) => (
+      titleAddon={chipset ? <span className="text-sm">Chipset {chipset}</span> : fields.map((field) => (
         <SelectControl
           key={field.key}
           className="max-w-64"

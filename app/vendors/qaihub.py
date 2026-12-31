@@ -67,6 +67,7 @@ class QaiHubAdapter(VendorAdapter):
             {
                 "key": "target.device",
                 "label": "Target Device",
+                "visible_when": lambda cfg: not str((cfg.get("target") or {}).get("chipset") or "").strip(),
                 "type": "select",
                 "options": list(QAIHUB_TARGET_DEVICES),
                 "default": QAIHUB_TARGET_DEVICES[0],
@@ -96,7 +97,7 @@ class QaiHubAdapter(VendorAdapter):
                 "optional": True,
                 "required": False,
                 "advanced": True,
-                "help": "Optional chipset override (leave empty to use the selected device's chipset).",
+                "help": "A chipset replaces the device name. The OS filter still applies. Clear to select a device.",
                 "section": "Target",
                 "icon": "memory",
             },
@@ -121,7 +122,7 @@ class QaiHubAdapter(VendorAdapter):
             return path_err
         target = (config or {}).get("target") or {}
         device = str(target.get("device") or "").strip()
-        if not device:
+        if not device and not str(target.get("chipset") or "").strip():
             return "Select a Qualcomm AI Hub target device (target.device) before exporting."
         runtime = str(target.get("runtime") or "qnn_dlc").strip()
         if runtime not in ("qnn_dlc", "precompiled_qnn_onnx", "tflite", "onnx"):
@@ -148,11 +149,12 @@ class QaiHubAdapter(VendorAdapter):
     def summarize_settings(self, config: dict) -> str:
         target_cfg = (config or {}).get("target", {}) or {}
         parts: list[str] = []
-        if target_cfg.get("device"):
+        chipset = str(target_cfg.get("chipset") or "").strip()
+        if chipset:
+            parts.append(f"chipset:{chipset}")
+        elif target_cfg.get("device"):
             parts.append(str(target_cfg["device"]))
-        if target_cfg.get("chipset"):
-            parts.append(f"chipset:{target_cfg['chipset']}")
-        elif target_cfg.get("os"):
+        if target_cfg.get("os"):
             parts.append(f"OS {target_cfg['os']}")
         if target_cfg.get("runtime"):
             parts.append(str(target_cfg["runtime"]))

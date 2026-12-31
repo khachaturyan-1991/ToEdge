@@ -111,3 +111,15 @@ class ControlTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 400, response.text)
                 self.assertIn("unknown", response.text)
                 self.assertEqual(script.read_text(), "original")
+
+    def test_ai_hub_chipset_replaces_only_device_name(self):
+        from app.services.workspace import is_field_visible
+        from app.vendors.qaihub import QaiHubAdapter
+        from vendor_containers.qaihub.cmon.app.convert import _device_filters
+
+        adapter = QaiHubAdapter()
+        config = {"target": {"device": "phone", "chipset": "soc", "os": "14"}}
+        self.assertFalse(is_field_visible(config, adapter.config_fields[0]))
+        self.assertEqual(adapter.summarize_settings(config), "chipset:soc · OS 14")
+        self.assertEqual(_device_filters("phone", "soc", "14"), {"attributes": ["chipset:soc"], "os": "14"})
+        self.assertEqual(_device_filters("phone", "", "14"), {"name": "phone", "os": "14"})

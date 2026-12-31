@@ -170,6 +170,13 @@ def _save_cloud_job_metadata(out_dir: Path, metadata: dict) -> Path:
     return meta_path
 
 
+def _device_filters(name: str, chipset: str, os_version: str) -> dict:
+    filters = {"attributes": [f"chipset:{chipset}"]} if chipset else {"name": name}
+    if os_version:
+        filters["os"] = os_version
+    return filters
+
+
 def run_qaihub_compile(cfg: dict) -> Path:
     """Submit a compilation job to Qualcomm AI Hub and download the target artifact."""
     ini = ensure_qaihub_token()
@@ -200,17 +207,13 @@ def run_qaihub_compile(cfg: dict) -> Path:
     import qai_hub as hub
 
     print(f"Using AI Hub config: {ini} (qai-hub v{hub.__version__})", flush=True)
-    if chipset:
-        device = hub.Device(attributes=[f"chipset:{chipset}"])
-    elif device_os:
-        device = hub.Device(name=device_name, os=device_os)
-    else:
-        device = hub.Device(name=device_name)
+    device = hub.Device(**_device_filters(device_name, chipset, device_os))
+    selected_target = f"chipset:{chipset}" if chipset else device_name
 
     options = f"--target_runtime {runtime}"
     input_specs = _build_input_specs(cfg, model_path=model_path)
     print(
-        f"Submitting compile job: model={model_path.name}, device={device_name!r}, "
+        f"Submitting compile job: model={model_path.name}, device={selected_target!r}, "
         f"os={device_os or 'default'}, chipset={chipset or 'auto'}, options={options!r}",
         flush=True,
     )
@@ -228,7 +231,8 @@ def run_qaihub_compile(cfg: dict) -> Path:
     job_meta = {
         "compile_job_id": compile_job_id,
         "profile_job_id": None,
-        "device": device_name,
+        "device": selected_target,
+        "os": device_os,
         "runtime": runtime,
     }
     _save_cloud_job_metadata(out_dir, job_meta)
@@ -259,7 +263,7 @@ def run_qaihub_compile(cfg: dict) -> Path:
             if latency_ms is not None or fps is not None:
                 lat_token = f"{latency_ms:.4f}" if latency_ms is not None else "na"
                 fps_token = f"{fps:.4f}" if fps is not None else "na"
-                safe_dev = device_name.replace(" ", "_")
+                safe_dev = selected_target.replace(" ", "_")
                 print(
                     f"Measured latency: {lat_token} ms | Throughput: {fps_token} FPS",
                     flush=True,
