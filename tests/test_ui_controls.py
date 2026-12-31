@@ -123,3 +123,44 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(adapter.summarize_settings(config), "chipset:soc · OS 14")
         self.assertEqual(_device_filters("phone", "soc", "14"), {"attributes": ["chipset:soc"], "os": "14"})
         self.assertEqual(_device_filters("phone", "", "14"), {"name": "phone", "os": "14"})
+
+    def test_hailo_upload_and_resource_recovery_via_api(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from app.api import v1
+        from app.vendors.hailo import HailoAdapter
+
+        app = FastAPI()
+        app.include_router(v1.router)
+        url = "/api/v1/vendors/hailo"
+        client = TestClient(app, headers={"X-ToEdge-Client": "web"})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with (patch.object(HailoAdapter, "cmon_dir", root),
+                  patch.object(HailoAdapter, "active_config_path", root / "config.yaml"),
+                  patch.object(v1.ws_service, "list_installed_vendor_versions", return_value=[]),
+                  patch.object(v1.ws_service, "check_vendor_image", return_value=None)):
+                script = ("model_optimization_flavor(optimization_level=1, compression_level=3)\n"
+                          "model_optimization_config(compression_params, auto_4bit_weights_ratio=0.25)\n"
+                          "performance_param(compiler_optimization_level=1)\n"
+                          "resources_param(max_utilization=0.7)")
+                response = client.put(url + "/script?filename=test.alls", content=script)
+                self.assertEqual(response.status_code, 200, response.text)
+                preview = response.json()["script"]
+                self.assertIn("auto_4bit_weights_ratio=0.25", preview["effective_text"])
+                self.assertIn("max_utilization=0.7", preview["compile_script"])
+                fields = {f["key"]: f for f in response.json()["workspace"]["fields"]}
+                self.assertEqual(fields["optimize.flavor.compression_level"]["value"], 3)
+                self.assertTrue(fields["compile.compiler_optimization_level"]["disabled"])
+                key = "compile.resources.max_utilization"
+                self.assertTrue(fields[key]["visible"])
+                self.assertEqual(client.patch(url + "/config", json={"key": key, "value": 0.6}).status_code, 200)
+                response = client.put(url + "/script?filename=test.alls", content=script.replace("compiler_optimization_level=1", "compiler_optimization_level=max"))
+                fields = {f["key"]: f for f in response.json()["workspace"]["fields"]}
+                self.assertTrue(fields[key]["visible"])
+                response = client.patch(url + "/config", json={"key": key, "value": None})
+                fields = {f["key"]: f for f in response.json()["fields"]}
+                self.assertFalse(fields[key]["visible"])

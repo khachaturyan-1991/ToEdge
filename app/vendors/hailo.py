@@ -1915,7 +1915,9 @@ class HailoAdapter(VendorAdapter):
                 "advanced": True,
                 "visible_when": lambda cfg: (
                     self._performance_override(cfg) or str((cfg.get("compile") or {}).get("compiler_optimization_level"))
-                ) in ("0", "1"),
+                ) in ("0", "1") or (
+                    ((cfg.get("compile") or {}).get("resources") or {}).get("max_utilization") not in (None, "")
+                ),
                 "help": "Resource utilization cap in (0.0, 1.0]. Leave blank for Auto (Performance Flow level 2/max requires Auto).",
                 "section": "Compile",
                 "icon": "speed",
