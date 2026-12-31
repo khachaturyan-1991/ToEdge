@@ -81,11 +81,9 @@ class AxeleraAdapter(VendorAdapter):
             {
                 "key": "target.resources_used",
                 "label": "Resources Used",
-                "type": "number",
+                "type": "select",
                 "default": 0.25,
-                "min": 0.05,
-                "max": 1.0,
-                "step": 0.05,
+                "options": [0.25, 0.5, 0.75, 1.0],
                 "required": True,
                 "advanced": True,
                 "help": (

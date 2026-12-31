@@ -76,6 +76,8 @@ class AxeleraAdapterTests(unittest.TestCase):
 
         self.assertEqual(res_field["section"], "Target")
         self.assertTrue(res_field["advanced"])
+        self.assertEqual(res_field["type"], "select")
+        self.assertEqual(res_field["options"], [0.25, 0.5, 0.75, 1.0])
         self.assertIn("total Metis device memory/resources", res_field["help"])
         self.assertNotIn("per-core", res_field["help"])
 
