@@ -13,7 +13,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import shutil
-from threading import Thread
+from threading import Lock, Thread
+from uuid import uuid4
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -375,6 +376,9 @@ def download_effective_script(slug: str):
     )
 
 
+_script_publish_lock = Lock()
+
+
 @router.put("/vendors/{slug}/script", dependencies=mutating)
 async def upload_script(
     slug: str,
@@ -396,7 +400,7 @@ async def upload_script(
     dest_rel = str(field.get("dest") or "model_script.alls")
     dest_path = local_model_path(adapter.cmon_dir, dest_rel)
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = dest_path.with_suffix(dest_path.suffix + ".tmp")
+    tmp_path = dest_path.with_name(f".{uuid4().hex}{dest_path.suffix}")
     try:
         await uploads.stream_to_file(
             request.stream(), tmp_path, max_bytes=10 * 1024 * 1024, label="script file"
@@ -414,24 +418,35 @@ async def upload_script(
                 if allowed_types == (dict,):
                     raise ValueError("Uploaded JSON file must contain a top-level JSON object ({...}).")
                 raise ValueError("Uploaded JSON file must contain a top-level JSON object ({...}) or array ([...]).")
-        tmp_path.replace(dest_path)
-    except ValueError as exc:
-        tmp_path.unlink(missing_ok=True)
-        raise _bad_request(exc)
-    except Exception as exc:
-        tmp_path.unlink(missing_ok=True)
-        raise HTTPException(status_code=500, detail=f"Script upload failed: {exc}")
-
-    def _apply_hook() -> dict:
-        ws_service.apply_field_change(ws, key, dest_rel)
-        hook = field.get("on_upload")
-        if callable(hook):
-            updates = hook(dest_path) or {}
-            for uk, uv in updates.items():
+        def publish() -> None:
+            hook = field.get("on_upload")
+            updates = (hook(tmp_path) or {}) if callable(hook) else {}
+            with _script_publish_lock:
+                backup = tmp_path.with_suffix(".backup")
+                if dest_path.is_file():
+                    backup.hardlink_to(dest_path)
                 try:
-                    ws_service.apply_field_change(ws, uk, uv)
+                    tmp_path.replace(dest_path)
+                    ws_service.apply_upload_fields(ws, {key: dest_rel, **updates})
                 except Exception:
-                    pass
+                    if backup.exists():
+                        backup.replace(dest_path)
+                    elif not tmp_path.exists():
+                        dest_path.unlink(missing_ok=True)
+                    raise
+                backup.unlink(missing_ok=True)
+
+        await run_in_threadpool(publish)
+    except ConfigConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (ValueError, KeyError) as exc:
+        raise _bad_request(exc) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Script upload failed: {exc}") from exc
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    def _preview() -> dict:
         build_fn = getattr(adapter, "build_effective_script", None)
         if callable(build_fn):
             try:
@@ -440,7 +455,7 @@ async def upload_script(
                 return {"error": str(exc)}
         return {}
 
-    script_payload = await run_in_threadpool(_apply_hook)
+    script_payload = await run_in_threadpool(_preview)
     return {"script": script_payload, "workspace": workspace_payload(ws)}
 
 

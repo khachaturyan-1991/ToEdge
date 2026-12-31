@@ -86,3 +86,28 @@ class ControlTests(unittest.TestCase):
                 self.assertEqual("resources_param" in result["compile_script"], keep)
                 if keep:
                     self.assertIn("max_utilization=0.8, other=42", result["compile_script"])
+
+    def test_failed_hailo_import_restores_previous_script(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from app.api import v1
+        from app.vendors.hailo import HailoAdapter
+
+        app = FastAPI()
+        app.include_router(v1.router)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "model_script.alls"
+            script.write_text("original")
+            with (patch.object(HailoAdapter, "cmon_dir", root),
+                  patch.object(HailoAdapter, "active_config_path", root / "config.yaml"),
+                  patch.object(v1.ws_service, "list_installed_vendor_versions", return_value=[]),
+                  patch.object(HailoAdapter, "apply_alls_flavor", return_value={"unknown": 2})):
+                response = TestClient(app).put("/api/v1/vendors/hailo/script?filename=x.alls",
+                                               content=b"replacement", headers={"X-ToEdge-Client": "web"})
+                self.assertEqual(response.status_code, 400, response.text)
+                self.assertIn("unknown", response.text)
+                self.assertEqual(script.read_text(), "original")

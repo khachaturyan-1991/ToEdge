@@ -258,8 +258,24 @@ def coerce_field_value(value: object) -> object:
 
 
 def apply_field_change(ws: Workspace, key: str, value: object) -> dict[str, object]:
+    changes = _stage_field_change(ws, key, value)
+    ws.config_mtime_ns = save_config(
+        ws.config, ws.config_path, expected_mtime_ns=ws.config_mtime_ns,
+        merge_key=key if len(changes) == 1 else None,
+    )
+    return changes
+
+
+def apply_upload_fields(ws: Workspace, values: dict[str, object]) -> None:
+    """Save file selection and parsed dependent settings together or fail the upload."""
+    for key, value in values.items():
+        _stage_field_change(ws, key, value)
+    ws.config_mtime_ns = save_config(ws.config, ws.config_path, expected_mtime_ns=ws.config_mtime_ns)
+
+
+def _stage_field_change(ws: Workspace, key: str, value: object) -> dict[str, object]:
     """
-    Set `key` in the workspace config, run the field's dependent updates and save.
+    Set `key` in the workspace config, run the field's dependent updates in memory.
 
     Returns every key that changed (including dependents) mapped to its new value. Raises
     `KeyError` for unknown keys so the API never writes arbitrary paths into the config.
@@ -291,12 +307,6 @@ def apply_field_change(ws: Workspace, key: str, value: object) -> dict[str, obje
                 if extra_key != key:
                     _set(extra_key, extra_val)
 
-    ws.config_mtime_ns = save_config(
-        ws.config,
-        ws.config_path,
-        expected_mtime_ns=ws.config_mtime_ns,
-        merge_key=key,
-    )
     return changes
 
 
