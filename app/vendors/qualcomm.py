@@ -56,7 +56,7 @@ class QualcommAdapter(VendorAdapter):
                 "calibration.normalization",
                 none_warning=(
                     "No --custom_io uint8 input or normalization op will be added. "
-                    "Calibration tensors stay [0, 1] float32/float16."
+                    "Uploaded image values remain on the [0, 255] scale after casting to the input dtype."
                 ),
             ),
             *self.quantization_fields(advanced=True),
